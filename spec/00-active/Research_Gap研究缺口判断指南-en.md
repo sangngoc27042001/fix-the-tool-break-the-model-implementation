@@ -47,19 +47,12 @@ Check what can be answered with better grounds once the study is done. For insta
 The phrasings below can point to a candidate gap. Whether one holds still has to be judged by going back to the relevant literature as a whole.
 
 | Candidate phrasing | The argument still needed |
-
 |---|---|
-
 | Few people have studied X. | Which unanswered question does existing research actually leave? The number of papers cannot by itself show whether the answer is adequate. |
-
 | Nobody has studied this city, school, or population. | What relevant characteristics does this setting have? What important uncertainty would a change of sample reduce? Under-representation, or an important local decision need, can also constitute a reason to study it. |
-
 | Earlier studies had small samples. | What specific problem did the small sample cause, for example imprecise estimates? What will the new study improve, and why is other existing research still insufficient to answer it? |
-
 | Others used questionnaires and I will use interviews or a new algorithm. | What information can the old method not supply? Why can the new one supply it? A change of method has to correspond to the problem that needs solving. |
-
 | A paper's future research section mentioned it. | Has later research already answered it? Is this one paper's limitation, or a problem that remains across the relevant literature as a whole? |
-
 | Different studies reach inconsistent conclusions. | First compare concepts, outcome measures, time points, objects, and settings. Which differences can already be explained, and which explanations still lack testing? |
 
 A single paper's limitation is a lead. One study has no long-term follow-up while another may already have done it; a comparison across the literature is needed to confirm whether the limitation still affects judgement on the target question.
@@ -69,21 +62,13 @@ A single paper's limitation is a lead. One study has no long-term follow-up whil
 The following demonstrates the argument only and does not represent a judgement on the actual state of the literature in AI writing. Suppose the set of studies you have organized shows that students' essay scores rise when they use AI, and that those studies mainly measure immediate performance while the tool is permitted.
 
 | Element | Example wording |
-
 |---|---|
-
 | What is known | Under the conditions of these studies, using AI is associated with better immediate essay performance. |
-
 | The research gap | Existing evidence cannot yet determine whether that improvement in performance carries over into independent writing ability once AI is taken away. |
-
 | Why the gap exists | Existing research mainly measures performance while the tool is present and lacks measurement of ability once the tool is removed. |
-
 | Research value | It helps clarify the relationship between immediate task performance and independent learning gains, and provides a basis for curriculum and assessment design. |
-
 | The research question | Compared with ordinary training under equivalent instructional conditions, does AI-assisted training improve students' delayed writing performance once the tool is taken away? |
-
 | Direction of the design | Set up appropriate comparison conditions and a pre-test before training, and add both immediate and delayed tests after the tool is removed; the specific design should consider comparability and other instructional differences. |
-
 | Expected contribution | It adds evidence about independent writing ability and the persistence of effects, and clarifies which judgements an improvement in immediate scores can support. |
 
 The three concepts each do their own work: the gap points at what existing knowledge cannot yet determine; the research question turns part of that into a definite question; the contribution states what evidence or understanding the study will add once it is done. An expected contribution may state a direction, but it must not presuppose that the result will be positive.
@@ -149,19 +134,12 @@ Research topic: ________________________________________________
 Search scope and most recent search date: ______________________________________
 
 | Check item | What to fill in, and on what basis |
-
 |---|---|
-
 | 1. What is known | The main conclusions and the literature supporting them: |
-
 | 2. The specific unknown | State in one sentence the question that still cannot be determined: |
-
 | 3. Basis for the gap | Why can the relevant literature as a whole still not answer it? |
-
 | 4. Research value | What understanding, method, or decision would the answer change? |
-
 | 5. The proposed study | The research question, the materials needed, the methods, and feasibility: |
-
 | 6. Reverse validation | The study most likely to have already answered this question; alternative explanations and what remains to be checked: |
 
 Current judgement: evidence sufficient / to be checked further / needs rewriting (mark each item separately)
