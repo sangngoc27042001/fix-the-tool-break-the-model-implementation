@@ -94,7 +94,7 @@ This single index is shared by both language versions of Paper 4. Quotes are Eng
 对象划界 / object boundary：excludes *"repositories that use MCP solely as a client, proxy, framework, or in tests"*。
 另两句第④篇让出用 / ceded claims：*"Removing the symptom instead of repairing the behavior."*；*"A patch can satisfy incomplete tests while failing to restore the behavior required by the original issue, a longstanding concern in automated program repair."*
 构造事实：Phase I 单位 = 一个 verified issue–repair record；221 fix-bearing issues → 197 可定位修复；10 groups × 60 action patterns；两次自陈不估计流行度。
-【◐ 抽读到可判层级（本项目一手）】
+【✓ 全文一手（本项目一手，30,808 词；见 `../10-literature/fulltext-four-missed-papers-2026-12-12.md` §二）】
 
 ### L7 · arXiv **2607.28871**, *Validation Evidence in LLM Repair Agents*
 
@@ -263,7 +263,9 @@ L3 的 prompt 模板把条件列为九项必填输出的第三项，并另有一
 | **L22** | arXiv **2506.10484**, *ExpeRepair* | 「具体案例 + 抽象经验并用」已经做过 —— 第④篇不得把它当新方法 | **✗ 未取全文** |
 | **L23** | Hongwei Li, Yongjun Wang, *Big Data and Cognitive Computing* 10(2):60, DOI 10.3390/bdcc10020060 | 原因索引的修复模式 + 静态 issue 上下文 + 自然语言建议 + 人工评价 | **✗ 未取全文** |
 
-**合起来的后果 / combined consequence：** L2 与 L3 本轮已读到全文（见上节），**三篇阻塞项解除**；仍未取全文的是 L4、L14、L20、L21、L22、L23。其中 **L20 与 L21 的优先级最高**：对比表「看的那次搬动是维护者自己做的吗」那一列上它们是唯一两个 ◐，而那一列是第④篇的落脚处。按本项目规则，对这几篇一律不写它们没有做什么。
+> **编号说明**：本文件的 L 编号**有缺号（无 L16、L17、L19）**。缺号来自取证过程中删除的三条候选，**不重编**，因为正文与其它引文索引已按现号交叉引用；缺号不代表遗漏内容。
+
+**合起来的后果 / combined consequence：** L2、L3 本轮已读到全文（见上节），第三篇 **L6（arXiv 2611.39113）**的解除记在第①篇那份引文索引里，**三篇阻塞项至此全部解除**；仍未取全文的是 L4、L14、L20、L21、L22、L23。其中 **L20 与 L21 的优先级最高**：对比表「看的那次搬动是维护者自己做的吗」那一列上它们是唯一两个 ◐，而那一列是第④篇的落脚处。按本项目规则，对这几篇一律不写它们没有做什么。
 
 ---
 
@@ -277,4 +279,3 @@ L3 的 prompt 模板把条件列为九项必填输出的第三项，并另有一
 
 **一条方法学纪律**（本项目既有教训）：引一个数字时，必须同时记下它是哪一步的输出、它的类别是否穷举、以及它原句在论证里承担什么。
 **One discipline carried over**: when quoting a number, record which pipeline step produced it, whether its categories are exhaustive, and what load its original sentence carries.
-</content>

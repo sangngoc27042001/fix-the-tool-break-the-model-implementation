@@ -74,9 +74,9 @@ harness 有一个不寻常的性质：**它的运行行为由三样东西共同�
 | Islam et al.（修复模式） | 部分（agent 项目，不限 harness） | 否 | 否 | 一个已合并的修复 | 属 23 种修复模式的哪一种 | 编码者自己的模式手册 | 否 | 全文 |
 | Pan et al.（测试实践，ASE'26） | **否**（明文排除框架与周边支撑设施，且只收 Python） | 否 | 否 | 一条测试实践 | 属 23 类测试实践的哪一类 | 编码者自己的分类手册 | 否（在本研究的总体上观测为零） | 全文 |
 | Chen et al.（agent 反应式缺陷） | 是 | **停在"存在一个合并的 PR"** | 否 | 一份缺陷报告 | 症状×触发的类别 + 修复落在哪一层（二元） | 报告正文与关联 PR 的人工读法 | 否 | 全文 |
-| Sghaier et al.（harness 演化，TOSEM） | 是 | 按 release | **否 —— 固定模型，把服务商变化当 confound 消掉** | 一个 harness release | 该 release 的任务解决率 / 按组件的行变动 | 基准自带的通过-失败判定（固定自托管模型） | 是（35 release × 50 任务） | 全文 |
+| Sghaier et al.（harness 演化，TOSEM） | 是 | 按 release | **否 —— 固定模型，把服务商变化当 confound 消掉** | 一个 harness release | 该 release 的任务解决率 / 按组件的行变动 | 基准自带的通过-失败判定（固定自托管模型） | 是（35 release × 50 任务） | ◐ 抽读到可判层级 |
 | Rahman et al.（代码存活） | 否（对象是 agent 写出的代码） | **是**（生存分析） | 否 | 一行 agent 写的代码 | 该行何时被修改 | **同一仓库此后的版本历史（内部）** | 是（代码行数） | 全文 |
-| Paixão et al.（release 普查） | 是（5 个 agent） | 按 release | 跨 agent，不跨服务商 | 一个被捕获的 release | 指令栈文本的字符数与段落增删 | 运行时捕获到的那一个请求（空目录、无交互） | 是（约 1,900 个 release） | 全文 |
+| Paixão et al.（release 普查） | 是（5 个 agent） | 按 release | 跨 agent，不跨服务商 | 一个被捕获的 release | 指令栈文本的字符数与段落增删 | 运行时捕获到的那一个请求（空目录、无交互） | 是（约 1,900 个 release） | ◐ 抽读到可判层级 |
 | **Kim（模型退役迁移，2026-09）** | **否**（对象是调用商用 API 的应用） | **是**（匹配到官方退役事件的迁移提交） | **是**（OpenAI / Anthropic / Google） | **应用代码里的模型标识字符串** | 写死占 94%；停服日后才迁移占 82%；迁移改动中位 6 → 近 700 行 | **服务商官方的退役公告与日期（外部日历）** | 是（22,555 提交 → 5,139 匹配，κ 0.89–0.95 重加权） | **全文（本人，2026-12-12）** |
 | **Weng et al.（守卫充分性）** | 是（40 个系统） | **否 —— 每个系统只分析一个提交，纯快照** | 否 | 一处调用点 | 该调用点是否满足期望契约（二元充分性） | **反推并经人工核验的规范性重构（内部）** | 是（近 500 个调用点） | **全文（项目一手）** |
 | ShellSieve | 是 | 否 | 否 | 一处命令调用点 | 该命令是否被判为危险 | 它自己的分类器；**判决过程声明为与其分析无关** | 是（调用点） | 全文 |
@@ -207,7 +207,7 @@ agent 的缺陷修复可以被归入一个闭合的模式集合，而且「这�
 | §8 三次收敛 / 57 个提交 | `git log -S'reasoning_content'` 命中 57 个 commit，跨度 2025-12-05 → 2026-12-11（12.2 个月）；其中 `7910a5bd4b`、`647500caf6`、`26fba7cd45` 为真正收敛 | 一手重查 |
 | §8 三条禁令的来源 | Weng et al. 2610.24545 的 "Path-dependent check"（101 gap / 81 site / 28 系统）及 *"without the sanitizer that an earlier XSS fix added to two sibling renderers"*；ShellSieve §5.1 *"bounded by whatever its authors thought to enumerate"*；Garware 2611.20514 的 control-gated 判据 | 三篇均读过 |
 | §7 Sghaier 那句的支撑情况 | 其摘要 *"consistently attribute them to the underlying model rather than the harness itself"* 在全文中出现 4 处**均为 motivation 散文**，唯一支撑是脚注 1 的 6 条手挑 URL；`questionnaire`/`interview`/`manually coded` 全文零命中。**可作前提引用，但必须标注未被测量** | 全文 |
-| **§4/§5 的词频缺席（旁证，正文不得使用）** | Paixão 2610.37332 全文零命中 `models.dev`（其 "catalog" 一词指提示词文本中的一个类别）；Weng 2610.24545 全文 `longitudinal` / `over time` / `commit history` 均 0 次，并自陈 *"analyzed at **one commit each**"*，`hardcoded` / `enumerat` / `subset` / `predicate` 亦 0 次。**这些计数是旁证：它们证明的是「那篇没讨论这个词」，不是「这个问题没被回答」** | 全文（命中计数） |
+| **§4/§5 的词频缺席（旁证，正文不得使用）** | Paixão 2610.37332 在本项目**抽读到的那几节 + 全文关键词穷尽搜索**下未命中 `models.dev`（**不是全文通读的零命中**）（其 "catalog" 一词指提示词文本中的一个类别）；Weng 2610.24545 全文 `longitudinal` / `over time` / `commit history` 均 0 次，并自陈 *"analyzed at **one commit each**"*，`hardcoded` / `enumerat` / `subset` / `predicate` 亦 0 次。**这些计数是旁证：它们证明的是「那篇没讨论这个词」，不是「这个问题没被回答」** | 全文（命中计数） |
 | **§4 Weng 非占位判定的性质** | 本轮新增的**非占位**判定，依据是已记录的全文事实（纯快照、规范性重构的参照系）。**若被推翻，受影响的是 §6 第一问的新颖性，第二问的覆盖率衰减不受影响** | 判定，非一手测量 |
 | **§3 与 D9 共享的那一个事件** | `26fba7cd45`（#11856）及其 84 天后续（身份字面量 20 → 25、第 34 天新建专属模块、注释 *"so a new region is added in one place"*）**同时出现在 `D9-v2-paper-shaped.md` §3 与 A8**。两篇承担不同论证（本篇：收敛产物仍按身份索引 → 覆盖率不因收敛改善；D9：收敛之后攒特例更省力 → 收敛不是终态）。**两篇都必须标成「同一事件，另一篇亦引」**，否则是评审眼里的重复计数。归属判定见 `../15-measurements/AHRQ-gap-rewrite-D1-D9-2026-12-12.md` | 一手，跨方向 |
 

@@ -13,6 +13,10 @@
 
 > **安全口径。** 只读公开 arXiv HTML 与公开 GitHub 页面；**未执行任何论文附带代码、未安装任何依赖**；下载分别落在 `/tmp/p4-fulltext-a|b|c`、`/tmp/p4-hfix-site`，转换脚本另放 `/tmp/p4-tools`，以 `python3 -I` 运行；未联系任何作者或维护者；未取得也未声称任何 live API 或 historical CI 记录。
 
+> **编号说明（2026-12-12 补）**：§二（L2）与§三（L3）的「问题 N」编号**都有缺号 —— 两节都没有「问题二」**（§二走 问题一→三→四→五→六；§三走 问题一→三→四）。**不重编**，因为正文与引文索引已按现号交叉引用。
+> **⚠️ 待核：原提问清单里的「问题二」是什么，以及它为什么没有在本文件里被回答（是被别处回答掉了，还是漏答了）？** 本次回核在本文件内找不到任何关于第二问的痕迹，**所以这里不替它补一个理由，也不虚构一个「问题二」**。在回核之前，**缺号只能读作「本文件没有回答一个编号为二的问题」，不得读作「该问题不存在」或「该问题已解决」。**
+> （缺号的处理口径同 `../05-proposal/PAPER4-repair-generalization-quotes.md` 对 L 编号缺号（无 L16/L17/L19）的处理：标出缺号、不重编、说明缺号不代表遗漏内容。）
+
 ---
 
 ## 一 · L1 = 2610.04921（HarnessTester）§6–§7
@@ -89,7 +93,9 @@
 2. **🔴 最锋利的一句 motivation：「第④篇要测的事件，在最近邻那里被当成假阳性处理掉」。** *"must not demand behavior beyond existing contracts"* —— 一个断言了「仓库从未实现过的那条合法义务」的测试，在 HarnessTester 的会计里是 FP。这与第④篇 §4.2 既有的那条（题库构造时把一个不满足应有行为的「已修复版本」丢弃）是**同一个机制的第二个实例，而且这一次是写在方法学规则里，不是写在一次个案处置里**。⚠️ 随身带的限定：它的两个 FP 实例都是 *undocumented fallback* 与 *normalized hostnames*，即**无文档依据的断言**；而第④篇的义务来自上游文档与协议规格。引这句时必须同时写出这个差别，否则是误引。
 3. **一条可以直接复用的方法学纪律（蒙眼规程）。** 逐字：*"we provide each technique with the buggy location (e.g., the functions or classes where the developer-submitted patch occurs) as the target code for test generation, **but without exposing the patch, bug description, or fixed-side implementation**."* —— 这正是第④篇 §7.2「第一位编码者在不看实现补丁的条件下重建义务」的已发表先例。**写成复用，不写成自创。**
 4. **§4.3 闸判定的措辞必须收紧。** 「方法那一半已被供掉」成立，但供掉的是**变体生成器**（contract-faithful setup + behavioral partition 多样性），**不是判定依据**。同时 §7 已经做过 baseline 对比**与成本效益对比**（$1.80/bug vs $10.84/bug），所以第④篇让出「不比较验证协议的成本效益」这一条是**必须的**，不是客气。
-5. **条件性限定可以撤掉。** 引文索引 L1 条下那句「§6–§7 读全之前这个判定是条件性的 / Until those sections are read in full, that verdict is conditional」—— **本次已读全，限定撤销**，层级改为「§3–§5、§6–§7、§8、§9 全文一手」。
+5. **条件性限定可以撤掉。** 引文索引 L1 条下那句「§6–§7 读全之前这个判定是条件性的 / Until those sections are read in full, that verdict is conditional」—— **本次 §6–§7 已读全，那条限定撤销。**
+   > 🔴 **层级口径更正（2026-12-12，只降不升）**：本条原来写「层级改为**§3–§5**、§6–§7、§8、§9 全文一手」，**比本文件开头表格自己记的宽** —— 开头表格记的是「**§6–§7 全文一手（§8.1/§8.2/§9 一并复核）**」，而**§3 与 §5 在本文件里没有任何证据**（§1.4 只逐字引到 §4、§4.2、§6、§8.1，§1.5 引到 §7 与 §9）。**现降回开头表格的口径。**
+   > **L1 的层级以开头表格为准：§6–§7 全文一手，§8.1/§8.2/§9 一并复核；§4/§4.2 有个别句子顺带复核（已列在 §1.4）。§3 与 §5 未声明读过。**
 
 ---
 
@@ -100,8 +106,8 @@
 | 构件 | 内容（一手） |
 |---|---|
 | **分析单位** | 三层并存，必须分开记：① 诊断单位 = 一个 **TraceStep**；② 修复单位 = 一条**合并后的 flaw record**（一个 recurring harness flaw pattern）；③ 结果单位 = 一个 (benchmark, harness 版本) 格 |
-| **结果变量** | **Task Completion Rate（TCR）** 在 held-out test split 上，三次独立运行的算术平均；**token 消耗（M）**；RQ2 = 五个维度的**诊断准确率**（Step / Cause / Anchor / Layer / Operator）；RQ4 = 换 task model 后的 TCR 差 |
-| **参照系（真值）** | ① 四个 benchmark 自己的任务完成判决（GAIA 公开 ground truth / SWE-Bench Verified / AppWorld / Terminal-Bench 2.0 Verified）；② RQ2 = **三名标注者裁决后的人工标签**（Fleiss' κ 总体：Step 0.76 / Cause 0.74 / Anchor 0.73 / Layer 0.80 / Edit scope 0.75，80 条轨迹）；③ 补丁接受 = 一个 held-out validation set 上的「目标改进达标 + 回归不超限」 |
+| **结果变量** | **Task Completion Rate（TCR）** 在 held-out test split 上，三次独立运行的算术平均；**token 消耗（M）**；RQ2 = 五个维度的**诊断准确率**（Step / Cause / Anchor / Layer / **第五维：本表两格给了两个名字 —— 这里写 `Operator`，下面「参照系」格的 Fleiss κ 清单写 `Edit scope`**）；RQ4 = 换 task model 后的 TCR 差<br>🔴 ⚠️ **待核（2026-12-12 核）：RQ2 第五个维度在原文里叫什么？** 同一张表里同一个维度出现两个名字，**必有一错**；本次无法判定是哪一个（两个名字在该文的词汇里都讲得通 —— §III-C 的 repair specification 既有 *selected repair operators* 也有 *Edit constraints*）。**在回核之前，引用 RQ2 五个维度时必须写「第五维（`Operator` / `Edit scope`，名称待核）」，不得择一。** |
+| **参照系（真值）** | ① 四个 benchmark 自己的任务完成判决（GAIA 公开 ground truth / SWE-Bench Verified / AppWorld / Terminal-Bench 2.0 Verified）；② RQ2 = **三名标注者裁决后的人工标签**（Fleiss' κ 总体：Step 0.76 / Cause 0.74 / Anchor 0.73 / Layer 0.80 / **`Edit scope`** 0.75，80 条轨迹 —— ⚠️ **第五维的名字与「结果变量」格写的 `Operator` 不一致，见上格的待核**）；③ 补丁接受 = 一个 held-out validation set 上的「目标改进达标 + 回归不超限」 |
 | **分母出处** | 四个 benchmark：GAIA 150 条抽样（60/30/60）、SWE-Bench Verified 250 条（100/50/100）、AppWorld 225 条（90/45/90）、TB2 85 条（34/17/34）；RQ2 = 80 条轨迹（每 benchmark 20 条）；**motivational study = 30 个 agent 系统 / 约 57,780 条开发记录 / 26,174 条 harness 相关记录（45.3%）/ 13,238 条关联到具体 fixing commit 或 PR 的 harness issue** |
 
 主结果逐字：*"it improves the performance over the initial harnesses by 6.3% to 18.4%"*；RQ4 = GAIA harness 用 GPT-5 mini 修好后直接搬给四个别的 task model，源模型 +18.4，四个目标模型 +5.5 / +7.8 / +9.5 / +8.9。
@@ -110,7 +116,9 @@
 
 **答：operator 上没有；memory record 上有，而且是自由文本。所以第④篇 RQ2 要重写措辞，不必重写问题。**
 
-**(a) 论文级 —— Table II 的 repair operator 是纯动作词汇表。** 七层 × 每层约六个操作，全部是动名词动作短语。抄录三层为证：
+**(a) 论文级 —— Table II 的 repair operator 是纯动作词汇表。** 七层 × 每层约六个操作（**≈42 个操作**），全部是动名词动作短语。抄录三层为证：
+
+> ⚠️ **「操作」与「operator family」是两个粒度，本记录没有把它们的关系钉住（2026-12-12 核）**：这里按论文 Table II 数的是 **≈42 个操作**，而 2.2(d) 的 artifact 级事实数的是 **18 个 operator family**（`OperatorDefinition.family`）。**18 与 42 相差一倍多，而换算关系原文与 artifact 都没给**，所以 **18 无法从本记录核出来**。⚠️ **待核：Table II 的「操作」与 registry 的 `family` 是什么对应关系（多个操作归一个 family？还是发布版只实现了 42 个中的 18 个？）？** **引用时两个数必须各自带单位**（「Table II 约 42 个**操作**」/「发布版 registry 有 18 个 **operator family**」），**不得混用，也不得由其中一个推出另一个**。七层本身是钉住的 —— 2.6 的层分布七项相加 25.4+21.5+18.1+13.2+9.3+7.0+5.5 = **100.0%**。
 
 > Tool Interface → *"Tool-schema narrowing; argument validation; tool-candidate ranking and retrieval; tool documentation and error-message repair; read/write tool separation; transactional tool wrapping."*
 > Lifecycle and Orchestration → *"Loop guarding; explicit task-state modeling; retry and timeout bounding; verification-gated finalization; workflow-state checkpointing; delegated-output validation."*
@@ -144,10 +152,14 @@ validation_thresholds
 
 按第④篇的两半对位：`family` + `summary` = **动作**；`*_allowed_paths` = **位置**（按 benchmark 各一张文件白名单）；`target_defect_classes` = **选择条件**（诊断出的缺陷类属于 X 时才用这个 operator）；`rollback_conditions` / `regression_risks` / `validation_thresholds` = **事后撤销与验收**。**没有一个字段是「这个动作在什么情况下才该生效」。**
 
-同一文件里两处与第④篇 §3 同形的源码事实（只陈述源码，不作可触发性判定）：
+**四条**与第④篇 §3 同形的源码事实，分布在**两个文件**里（只陈述源码，不作可触发性判定）。
+> **口径更正（2026-12-12）**：这句引导原写「**同一文件里两处**」，与下面列出的内容对不上 —— 实际是**四条**，且只有前两条在 `operator_registry.py`，**后两条在 `harness_memory.py`**。计数与范围都已改正。
+
+**`failure_analysis/operator_registry.py` 里的两条：**
 - `operator_allowed_paths(mode, family)`：`swe` / `gaia` / `appworld` 三个 mode 从 operator 自己的字段取白名单；**第四个 benchmark `terminal_bench` 的白名单写死在这个 dispatch 分支里、对 18 个 operator family 全部相同**；未知 mode 落到 `else:` 分支**静默取 appworld 的白名单**。
 - `format_operator_registry_for_prompt(mode)`：真正进到修复提示词里的 operator 只有三项 —— `family` / `target_defect_classes` / `allowed_paths`。`regression_risks`、`rollback_conditions`、`static_checks` **不进提示词**。
-- `harness_memory.py` 的 `build_memory_entry()` 产出的键：`timestamp, mode, version, outcome, plan_path, summary, defect_classes, operator_families, affected_components, changed_files, audit_passed, gate_passed, regression_causes, improved_ids, regressed_ids`。**没有「适用条件」这个字段**；最接近的是 `improved_ids` / `regressed_ids`（**一串任务 id**）与 `regression_causes`。`format_memories_for_prompt()` 搬给下一轮的是：outcome、version、operator_families、defect_classes、summary、regression_causes、changed_files。
+**`harness_memory.py` 里的两条：**
+- `build_memory_entry()` 产出的键：`timestamp, mode, version, outcome, plan_path, summary, defect_classes, operator_families, affected_components, changed_files, audit_passed, gate_passed, regression_causes, improved_ids, regressed_ids`。**没有「适用条件」这个字段**；最接近的是 `improved_ids` / `regressed_ids`（**一串任务 id**）与 `regression_causes`。`format_memories_for_prompt()` 搬给下一轮的是：outcome、version、operator_families、defect_classes、summary、regression_causes、changed_files。
 - `_score_memory()` 的检索打分按 (mode, affected_components, defect_classes, operator_families) 匹配，**operator 匹配权重最高（+3）** —— 即按**动作**与**位置**索引。
 
 ⚠️ **这条 artifact 级证据必须带两条限定才能用。** ① 它是 `main` 分支上的公开发布版本，**本项目无法核实它是不是产出论文结果的那一版**；② 论文 §III-D 的散文**声称**有一个 NL 适用条件字段，而发布版 schema 里没有 —— 这是**散文与制品之间的不一致**，而把它写成对作者的指责会越界。**建议的用法**：正文只引 §III-D 的散文（容器**有**槽、而且是自由文本），artifact 的 schema 事实放附录，作为「这个槽在落地时是一串任务 id 而不是一条规则」的旁证，并逐字带上两条限定。
@@ -321,7 +333,8 @@ validation_thresholds
 1. **🔴 §4.2 要加进第四种折叠，而且它是最硬的一种：下游修复成功率。** 现在 §4.2 写了三种（折叠成「有没有测试」、折叠成「能不能区分缺陷态与修复态」、折叠成「这个被报告的缺陷解没解开」）。RETRACE 的 Pass@1 是第四种，而且它的真值是**真正外部的**（完整 CI workflow 重跑），所以**不能用「用补丁检验补丁」打它** —— 只能用「这个结果变量在构造上不可分解」打它。这一条反而让 §4.2 更强：它证明即使换成一个真正外部的真值，那个量仍然不出现。
 2. **🔴 一条别人写下的、第④篇可以直接引为既成事实的句子**：*"Information originating from historical repairs is retained as guidance rather than treated as evidence that the same condition necessarily holds in the target repository."* —— **「历史修复的条件在新对象上成不成立，是未知的」这件事，已经被最近邻自己写下来了。** 第④篇不是提出者，是**第一个去量它的人**。这是比「没人做过」强得多的定位。
 3. **一条让出**：*"A concrete repair record preserves implementation details, but these details may not transfer when repositories use different files, symbols, dependencies, or code structures."* —— 「具体修复搬不动」这件事已被写下，第④篇不得把它当自己的发现。
-4. **RQ2 的第四个承载物（本次核查最有用的设计后果，见 §4 结论第 5 条）。**
+4. **RQ2 的第四个承载物（本次核查最有用的设计后果，见 **§4.3**）。**
+   > **交叉引用更正（2026-12-12）**：原写「见 §4 结论第 5 条」，指错了。第四个承载物的材料在 **§4.3「一处设计改动（本次核查最有用的后果）」**；而 §4.4 第 5 条讲的是另一件事（「对 L2 不能用『自陈强于词频』这条规则」），§4.2 第 5 条讲的是**第四种折叠**（Pass@1），都不是第四个承载物。
 5. **Repair Recurrence 的结构属性清单**（*"failure types, validation commands, dependencies, and modified files"*）是又一个「按失败类型 + 位置 + 动作索引、没有条件维」的一手实例，可进附录。
 
 ---

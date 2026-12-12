@@ -2,8 +2,12 @@
 
 **读的是什么**：`arXiv:2610.24545v1` · *When Code Becomes an LLM Call: An Empirical Study of Call-Site Contracts in Agentic Systems*
 **作者**：Shihao Weng, Longtian Wang（共同一作）, Yang Feng, Mingfei Cheng, Jia Liu, Chao Shen, **He Ye (UCL), Federica Sarro (UCL)**, Xiaofei Xie (SMU)
-**层级**：**全文**（14,686 词；§3 设计、§4.2–4.4、§5 implications、§6 threats 全部逐字读过）
+**层级**（2026-12-12 改写，**只降不升**）：**◐ 全文抽取文本在手（14,686 词），逐字读过的是列出的那几节** —— **§3 设计、§4.2–4.4、§5 implications、§6 threats 逐字读过**；**§1、§2、§4.1 不在那张清单上，本记录未声明读过**。
 **本地副本**：`/private/tmp/.../scratchpad/weng/full.txt`（会话目录，不持久）
+
+> 🔴 **「全文零命中」的口径（2026-12-12 补，适用于本文件全部 0 次计数）**：原来这里统一写「全文」，而括号只列了几节 —— **于是读者无法判断那些 0 次是「grep 跑过全部抽取文本」还是「只在抽读的那几节里没看见」。两者的证据强度差一个量级。**
+> **本次无法回核**（本地副本在会话目录，已不存在）。⚠️ **待核：§3 表与 §5 的关键词检索，是跑在 14,686 词的全部抽取文本上，还是只在逐字读过的那几节上？**
+> **在回核之前，本文件每一处「0 次」都按第七条更正的口径读：*本次检索所及，召回未知*。** 按本项目表三规则 2，这类计数**只能作旁证，不得进正文**；本文件的占位判定由 §1 的规模/方法与 §2 的逐字引文承重，不建立在任何 0 次上。
 
 > **结论与 D6 那次相反。** 这次全文核实的结果是**占位比我原先记录的大得多** ——
 > **我原先只记了「两条禁令」（fail-open、兄弟路径）。实际上它占掉的是 D7 的主干句本身。**
@@ -18,7 +22,7 @@
 | **系统名单** | OpenCode、Codex、Gemini CLI、OpenHands、Cline、Open Interpreter、Aider、CodeWhale、Continue、Qwen Code、Grok Build、Prime Agent、SWE-agent、Devika、Plandex、UI-TARS Desktop、Skyvern、Agent S、Magentic-UI、UFO、DeerFlow、GPT Researcher、RD-Agent、OpenManus、Goose、AgenticSeek、XAgent、OpenClaw、Nanobot、Khoj、OpenAgent、Strix、PentAGI、JARVIS、STORM… —— **是 D7 那 12 个 harness 的近超集** |
 | **方法** | 双盲双契约：`expected contract` 由一个**从不看代码**的 agent 从功能说明反推；`implemented contract` 由另一个**从不看 expected** 的 agent 从代码抽取；两者比对 |
 | **人工强度** | **17,428 条人工判定**，三名评审逐步核验，**Gwet's AC1 0.91–0.99** |
-| **运行验证** | **有。** Stage III：114 个 gap 落在威胁链上，60 个机制里 **38 个在运行时真触发**，而**一个小的代码级修复把 38 个全部挡住** |
+| **运行验证** | **有。** Stage III：**114 个 gap** 落在威胁链上 → **60 个机制** → 其中 **38 个在运行时真触发**（分母是 60，不是 114），而**一个小的代码级修复把 38 个全部挡住**。<br>⚠️ **链条缺一步（2026-12-12 核）**：**从 114 个 gap 到 60 个机制的那一步，本记录没有抄下聚合规则**，所以 **38 的分母追不回 114**。最可能是「多个 gap 合成一条威胁机制」，**但这是推断。** ⚠️ **待核：114 → 60 是怎么聚合的（去重？按威胁链合并？还是另一个子集判据）？** **在回核之前，引用时只能写「60 个机制里 38 个触发」，不得写成「114 个 gap 里 38 个触发」或任何以 114 为分母的比例。** |
 | **数据集** | 496 call site / 917 typed output / 5,017 implemented + 2,699 expected constraint，带源码证据与评审记录 |
 
 ## 2. 🔴 它占掉的（逐字）
@@ -58,7 +62,7 @@
 
 ## 3. ✅ 它**不**做的（这是诚实的残余，不是替 D7 找退路）
 
-| D7 的要素 | Weng 全文命中 | 说明 |
+| D7 的要素 | Weng 命中（**本次检索所及，召回未知**；口径见文件头） | 说明 |
 |---|---|---|
 | **外部确定的分母** | — | 他的参照是**反推出来的 expected contract**，而他自己的 construct threat 逐字承认：*"The expected contract is a **normative reconstruction**, so other analysts might admit slightly different constraints."* D7 的参照是**上游厂商文档确定的危险族边界** —— 两种 oracle 不同质 |
 | **跨系统集合比对** | `cross-system` 0 次、`subset` 0 次 | 他报每系统 gap 率（33%–85%，中位 64%），**从不把 A 覆盖的集合与 B 覆盖的集合求交**。「两家互不为子集」在他的设计里**结构上做不出来** —— 他的 expected contract 是按 call site 的，不是按危险族的 |
@@ -95,7 +99,8 @@
 
 ## 5. 对 D7+D8 合并的影响（这一条是正面的）
 
-**`snapshot` / `undo` / `rollback` / `revert` 在 Weng 全文各 0 次。**
+**`snapshot` / `undo` / `rollback` / `revert` 在 Weng 各 0 次（本次检索所及，召回未知 —— 口径见文件头）。**
+⚠️ 这一条是旁证。**承重的是构造理由**：他的分析单位是 LLM call site（*"a location in the code where the program builds a request, calls a model, and acts on the reply"*，见 §3 表末行），**「执行后能不能撤销」不在这个单位上** —— 这条不依赖任何 0 次。
 
 → agy 说 D7+D8 是「唯一有增量的合并」（沿同一操作路径对齐守卫覆盖与撤销捕获，量出两者都不覆盖的路径）。
 → **这个配对测量不被 Weng 占。** 他测的是 LLM call 前后的契约；**「执行后能不能撤销」整条不在他的单位里。**

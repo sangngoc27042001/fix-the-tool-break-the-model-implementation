@@ -2,10 +2,12 @@
 
 2026-12-12。**补读清单第 4 项。**
 
-| arXiv | 标题 | 原层级 | 现层级 |
-|---|---|---|---|
-| **2608.11803** | *Silent Updates: Measuring and Closing the Post-Deployment Disclosure Gap*（Abraham & Bucknall） | 我的审计记「未明确记录」—— **但 D5 自己的表格记的是「全文（本人）」，审计这一条记错了** | ✅ 全文（本次复核） |
-| **2609.31288** | *When the Model Retires: An Empirical Study of LLM Migration in Open-Source Applications*（Kim） | **摘要 + 方法（D5 自陈）** | ✅ 全文 |
+> **「原层级」列已拆开（2026-12-12 修）**：原来 A&B 那一格同时装着**两份不同的记录** —— 审计当时的误记，与被审计文件（D5）自己的正确记录 —— 一格两义，读者无法分辨哪一份是层级、哪一份是对层级的更正。现分为两列。
+
+| arXiv | 标题 | 原层级（**被审计文件 D5 自记**） | 审计当时的记载（**误记，已更正**） | 现层级 |
+|---|---|---|---|---|
+| **2608.11803** | *Silent Updates: Measuring and Closing the Post-Deployment Disclosure Gap*（Abraham & Bucknall） | **全文（本人）** —— D5 相关工作表第 77 行明写 | 「未明确记录」 ❌ **错**，审计凭记忆填的 | ✅ 全文（本次复核） |
+| **2609.31288** | *When the Model Retires: An Empirical Study of LLM Migration in Open-Source Applications*（Kim） | **摘要 + 方法（D5 自陈）** | —（无误记） | ✅ 全文 |
 
 > **审计自身的一处错误**：我把 A&B 列为「层级未记录」，而 D5 的相关工作表第 77 行明写「全文（本人）」。
 > **教训**：审计阅读层级时必须先读被审计文件自己的层级记录，不能凭记忆。
@@ -41,9 +43,10 @@ D5 对最硬那条反驳（「这不就是依赖升级滞后吗」）的防御�
 
 **→ D5 的「勿引」标注是对的，而且该标注应改为「C2 那一句内部自相矛盾」，不是「V3 与 C2 互相矛盾」。**
 
-A&B 另有两条可直接引用的支撑（本次新摘）：
-- DeepSeek changelog：`deepseek-chat`/`deepseek-coder` 为向后兼容保留**同时**被升级到 V2.5；
-- Anthropic 文档：alias 指向 recommended version 且 *"update over time"*；Google Vertex AI：*"the auto-updated alias of a Gemini model always points to the latest stable model"*。
+A&B 另有**三家厂商**的一手文档支撑可直接引用（本次新摘。**计数口径 2026-12-12 修**：原来这里写「两条支撑」，而第二个 bullet 里装了 Anthropic 与 Google Vertex AI 两家，与紧接的结论句「三家厂商」对不上 —— 现按**厂商**拆成三条，与结论句统一）：
+- **DeepSeek** changelog：`deepseek-chat`/`deepseek-coder` 为向后兼容保留**同时**被升级到 V2.5；
+- **Anthropic** 文档：alias 指向 recommended version 且 *"update over time"*；
+- **Google Vertex AI**：*"the auto-updated alias of a Gemini model always points to the latest stable model"*。
 → **「端点没有可钉的版本号」这条有三家厂商的一手文档支撑，不只一个评分。**
 
 ## 3. ⚠️ 但 Kim 比 D5 给它的一行字强得多，而它真正冲的是 **D1**
@@ -76,11 +79,14 @@ A&B 另有两条可直接引用的支撑（本次新摘）：
 - *"whether abstraction layers such as LiteLLM or provider gateways ... also reduce migration effort"* —— 他把抽象层当协变量测了，**结论是不减少停服后迁移的比例**。这与本项目把 adapter layer（litellm、Portkey）列为非 agent 对照类相关。
 - *"a non-trivial share of retirement-induced failures were themselves **silent**—caught by exception handlers and surfaced as if they were model output"* —— **这是一个 fail-open 形态的发现**，层级与 D7 不同（服务端退役 vs 守卫判据），但同族。
 
-## 4. 对 D5 的裁定（本次只能裁一半）
+## 4. 对 D5 的裁定
+
+> 🔴 **口径更正（2026-12-12）**：本节标题原为「**本次只能裁一半**」，判据 1 原记 `⏳ 本次未解决……须等第 5 项 Decan 自读复核`。**那个 ⏳ 已经作废** —— 它等的「第 5 项」**就是本文件自己的附录**（「附：第 5 项 Decan 自读复核（**同日完成**）」）。**附录在后、同日完成，所以主表的 ⏳ 是过时的**，下表判据 1 已按附录 §4 更新。
+> **留下这条说明的理由**：原先的 ⏳ 不是「当时未知」，而是「同一份文件里前后两处对同一条判据给出了相反裁定」。按本项目规矩，作废一条裁定必须写出它原先是什么、为什么作废，不能直接覆盖。
 
 | 判据 | 本次结论 |
 |---|---|
-| **1 重要** | ⏳ **本次未解决。** agy 的攻击（「technical lag 文献本来就在量发布后的滞后」）落点是 **Decan / Chinthanet**，不是这两篇。**须等第 5 项 Decan 自读复核。** |
+| **1 重要** | ✅ **已解决（2026-12-12 更新，见本文件附录 §4）。** agy 的攻击（「technical lag 文献本来就在量发布后的滞后」）落点是 **Decan / Chinthanet**，不是这两篇；**而第 5 项 Decan 自读复核已于同日完成，就在本文件的附录里** —— 结论：**agy 对判据 1 的攻击不成立**（技术滞后要的三个前提 —— 依赖方包、版本约束范围、允许版本集合 —— 在 D5 的对象上一个都不存在；且 Decan 的 threats 自己把用户显式选版本判为 out of scope 并自陈报的是下界）。**但 D5 自认的那条叙事层反驳（「装机版本分布只是技术滞后的一个更难测的下界」）仍未解决**，见附录 §3。 |
 | **2 gap** | ✅ **这两条腿上成立。** 硬计数确认两篇都零涉安装侧；D5 的刻画准确；核心防御引文逐字通过 |
 | **3 可测** | ⏳ **本次未涉及。** agy 的 65.3% / last-week-only / 端点漂移三条是可行性质疑，与这两篇无关 |
 | **4 motivation** | 不受影响 |

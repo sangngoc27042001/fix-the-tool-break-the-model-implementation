@@ -29,7 +29,13 @@ The three paths from an advisory to a fixing commit, and their yields:
 | P1, a commit message cites the project's own advisory id | 44 | 3.3% |
 | P2, the patched version matched against a tag | 949 | 71.5% |
 
-**The three yields differ by an order of magnitude.** Of the 301 P0 advisories, 160 (53.2%) carry a change to a test file, giving 274 fixing commits after deduplication. P2 has the widest coverage but what it produces is the haystack rather than the needle: over a sampled range the median is a dozen or so commits and a few dozen files.
+**The three paths are not exhaustive.** 301 + 44 + 949 = **1,294**, and the shares add to **97.5%**: of the 1,327 advisories, **33 (2.5%) match none of the three paths**, having no directly linked commit, no parsable patch reference and no tag that lines up. Those 33 **have not been excluded; the three paths simply cannot reach them**, and in the full study they are a class whose counting base has to be reported on its own.
+
+**The three yields differ by an order of magnitude.** Of the 301 P0 advisories, **160 (53.2%)** carry a change to a test file. The fixing commits referenced by those 301 P0 advisories come to **274** after deduplication.
+
+> **⚠️ The 274 and the 162 in §4 rest on different counting bases and are not comparable.** The base for 274 is every fixing commit referenced along **the single P0 path**; the base for 162 is **the five source classes taken together**, with the further filter "carries a change to a test file" applied (70+71+18+2+1=162). That 162, spanning more paths, is smaller than 274 on one path is exactly what shows the two are not filtering for the same thing. **The exact filter behind 274 (whether it covers the commits referenced by all 301 advisories, or only those referenced by the 160 among them) has not been checked item by item in this report, and it must be re-derived from the data before any use.**
+
+P2 has the widest coverage but what it produces is the haystack rather than the needle: over a sampled range the median is a dozen or so commits and a few dozen files.
 
 **For 15 repositories this search found no advisory at all.** Under this project's rule that is recorded as "this search found none, and the recall is unknown", not as "there are no security problems".
 
@@ -77,7 +83,7 @@ In the first batch of corpus material (556 advisories), **64** summaries contain
 
 | Item | How the predecessor put it | What we measured first-hand | Nature |
 |---|---|---|---|
-| whether an advisory carries a commit reference | "**0** across eight repositories" | the repository-level endpoint never populates that field at all and always returns empty; roughly 40% of the global endpoint's advisories carry a commit reference | **instrument error; the "0" is withdrawn** |
+| whether an advisory carries a commit reference | "**0** across eight repositories" | the repository-level endpoint never populates that field at all and always returns empty; roughly four in ten of the global endpoint's advisories carry a commit reference | **instrument error; the "0" is withdrawn** |
 | a commit message citing an advisory id | a proportion measured on one repository, taken as the general rule | reproduced exactly on that repository's full local history; the other six repositories together yield one such commit → about 3% across all types | **over-generalization; now reported by stratum** |
 
 > **The rule the two of them produce** (already written into the proposal's Study Design as a decision rule fixed in advance): whenever there is no signal, first check whether the instrument can produce the target variable at all; and any quantity whose numerator is "we searched and did not find it" is reported only as a lower bound or an interval, always with the channel and the instrument stated as qualifications.
@@ -98,7 +104,7 @@ This round did mechanical feature extraction only: counting parametrize, countin
 
 ## 9. Process debt: a search-recall shortfall
 
-The eight papers read this round (`2610.04921`, `2607.28871`, `2607.00990`, `2606.28430`, `2606.18168`, `2609.20804`, `2608.08239`, `2611.39113`) had **zero occurrences across every draft in this project** beforehand, and at least five of them land directly on Paper 2.
+The eight papers read this round (`2610.04921`, `2607.28871`, `2607.00990`, `2606.28430`, `2606.18168`, `2609.20804`, `2608.08239`, `2611.39113`) had **0 occurrences across every draft in this project** beforehand, and at least five of them land directly on Paper 2.
 
 **The failure type is a search-recall shortfall, not building a claim on absent evidence.** The two errors call for different remedies and have to be recorded separately.
 

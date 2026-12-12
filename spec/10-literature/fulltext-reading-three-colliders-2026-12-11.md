@@ -1,13 +1,16 @@
 # 三篇拦路工作的全文阅读：Chen / Sghaier / Rahman
 
-2026-12-11。阅读层级：**全文一手阅读**（PDF 下载 + `pdftotext -layout`，存 `/tmp/rw/<arxiv-id>/`）。
+2026-12-11。**取法**：PDF 下载 + `pdftotext -layout`，存 `/tmp/rw/<arxiv-id>/`。
 在此之前，草稿和两张地图里关于这三篇的全部定位都来自**二手一句话描述**。地图第 146 行自己写过这个警告。
 
-| 文献 | arXiv | 日期 | 行数 |
-|---|---|---|---|
-| Chen et al., *Understanding Agent-Reactive Bugs at the Model-Harness Boundary* | 2607.15684v1 | 2026-07-17 | 763 |
-| Sghaier et al., *Don't Blame the LLM: How Agent Harness Evolution Shapes Coding Agent Quality*（投 TOSEM，46 页） | 2607.03691v2 | 2026-07-20 | 2679 |
-| Rahman et al., *Will It Survive? Deciphering the Fate of AI Agent-Authored Code in Open Source* | 2601.16809v3 | 2026-11-14 | 835 |
+> ⚠️ **阅读层级逐篇标注（2026-12-12 修）**。原来这里对三篇统一写「**全文一手阅读**」，与本文件 §5「本轮没有做的」自述冲突，也与 `bibliography-corrections-2026-12-12.md` **第七条更正**冲突。**层级只许降**，故按各自实际层级逐篇改写如下。
+
+| 文献 | arXiv | 日期 | 行数 | **阅读层级（逐篇）** |
+|---|---|---|---|---|
+| Chen et al., *Understanding Agent-Reactive Bugs at the Model-Harness Boundary* | 2607.15684v1 | 2026-07-17 | 763 | **◐ 全文一手，但有一处未精读** —— **RQ1/RQ2 只读到表三汇总行，5 个 symptom 与 8 个 triggering behavior 的逐类定义未精读**（见 §5）。**若要主张其分类法不重叠，必须回去逐类核对。** |
+| Sghaier et al., *Don't Blame the LLM: How Agent Harness Evolution Shapes Coding Agent Quality*（投 TOSEM，46 页） | 2607.03691v2 | 2026-07-20 | 2679 | 🔴 **◐ 抽读到可判层级** —— 读的是 Finding 行、摘要 Findings 与 threats 节，**RQ1/RQ2 的统计细节（35 个 release 的曲线、development pattern 相关性）未逐节核对**（见 §5）。**与 `bibliography-corrections-2026-12-12.md` 第七条更正一致：不是全文通读。** |
+| Rahman et al., *Will It Survive? Deciphering the Fate of AI Agent-Authored Code in Open Source* | 2601.16809v3 | 2026-11-14 | 835 | ✅ **全文一手阅读** |
+| （补段）Tangent, `2608.08413v1` | — | 2026-08-09 | — | ⚠️ **本文件未记录层级。** 下文「补」一节的内容与 2026-12-12 两条更正来自 **D10 子调研的一手复核**，不是本轮本人通读。**待核：Tangent 的实际阅读层级落在哪一级。** |
 
 ---
 
@@ -16,9 +19,11 @@
 ### 它占了什么
 
 - **framing 本身**。它给这个边界取了名字：**agent-reactive (AR) bugs**，定义为「只有当某个特定的 LLM 行为遇上处理不当的 harness 代码时才出现的 bug」。占比 **8.4%** of all actively discussed issues。
+  ⚠️ **待核：这 8.4% 的分子与分母各是什么？** 本记录从未说明 **255 个人工标注 bug report 是不是就是那 8.4% 的分子**（若是，分母 ≈ 3,036，这个数本记录没有）。**引用 8.4% 时不得与 255 互相印证，二者的关系未钉住。**
 - **数据**：255 个人工标注的 bug report，来自 Codex / Gemini-CLI / LangChain / CrewAI。
 - **双轴分类法**：5 类 symptom × 8 类 triggering behavior。
 - **修复分析（RQ3）**：把每个 issue 的修复目标编码成 harness / backend LLM / 含糊，用户侧和开发者侧各一个码。结果：用户侧 **114/255 (45%)** 自己开了 harness PR、49 (19%) 抱怨 harness；开发者侧 **62 (24%)** 以一个合并的 harness PR 收尾、39 (15%) 明确归因于模型、**116 (46%) 含糊**、38 (15%) 无人理。用户开的 114 个 PR 里**只有 43 (38%) 被合并**。
+  🔴 **两侧不同质，不得并列读（2026-12-12 核）**：**开发者侧 62 + 39 + 116 + 38 = 255，恰好穷尽**，是对 255 的一个划分；**用户侧 114 + 49 = 163，只占 255 的 63.9%，余下 92 个（36.1%）不在这两类里**。本记录没有抄下那 92 个是什么。⚠️ **待核：用户侧编码的完整类别表是什么（那 92 个 issue 的用户侧码是「无主张」还是另有类别）？** **在回核之前，不得把 45% 与 24% 当成同一个分类体系下的两个数来对比。**
 - **错配现象**：19/255 (7%) 的 issue 从「用户主张 harness 侧修」流向「开发者说这要靠模型解决」，集中在 Task Instruction Non-compliance (15%) 和 Statement Fabrication (10%)。
 - **缓解模式（和 fix pattern 重叠的那部分）**：*"Accepted harness PRs mitigate AR bugs through **validation, tolerant parsing, prompt steering, registry checks, and runtime guards**."*
 - **⚠️ 它还占了地图表二「测试断言的就是你在意的那个性质」那一行**，逐字：*"many AR bugs manifest as silent errors without well-defined test oracles, which makes detection difficult."* 并在 §V.B 把「设计 trace-based oracle」列为 research opportunity。
@@ -109,11 +114,14 @@ Rangeet Pan, Tyler Stennett, Divya Sankar, Bridget McGinn, Alessandro Orso, Raju
 
 ### 它占了什么
 
-- **数据**：1,190 个候选仓库 → 1,723 agents、4,111 tools、324 仓库；人工标注 **240 个 test module / 2,572 个 test method**。另有 **10 位资深工业界从业者的结构化访谈**。
+- **数据**：1,190 个候选仓库 → 1,723 agents、4,111 tools、**324 仓库**（⚠️ **待核：324 是哪一个 Phase 的输出？**）；人工标注 **240 个 test module / 2,572 个 test method**。另有 **10 位资深工业界从业者的结构化访谈**。
+  🔴 **漏斗阶段未钉住（2026-12-12 核）**：下面那条更正确立了「**164 是 Phase 3 的输出**」「**Phase 4 之后是 12 个项目**」，但 **324 在本记录里没有阶段标注**，于是 1,190 → 324 → 164 → 12 与 1,190 → 164 → 324 → 12 **无法从本记录判断哪个才是漏斗**（324 > 164，所以若按单调递减读，324 应在 164 之前；**但这是读法，不是核过的事实**）。⚠️ **待核：324 对应 Table 1 筛选流程的第几个 Phase？** —— **这一条正是本文件第 4 条更正自己立下的规矩**（「一个数字丢了它是哪一步的输出」）的又一个实例，所以不许靠推断补上。
+  🔴 **240 这个数要当心（2026-12-12 核）**：**240 个 test module ÷ 12 个项目 = 恰好 20.0 个/项目**，而 Phase 4 的排除规则逐字就是 ***"at least 20 test modules"***。要么是巧合，要么 **240 是「每项目取 20 个」的抽样上限被当成了语料规模**。⚠️ **待核：回 Table 1 核 240 是人工标注的全量还是每项目 20 个的抽样配额。** 在回核之前，**不得把 240 / 2,572 当成「Tangent 的测试语料规模」去和任何别的语料比大小。**
   🔴 **2026-12-12 更正（D10 子调研一手复核）**：此前写「来自 164 仓库中筛出的」**不准** —— **164 是 Phase 3 的输出**；**Phase 4 过滤之后，最终标注语料只有 12 个项目**（Table 1 逐项列出：Agentic Fleet / AgentPool / AI Investment Agent / AIAgents4Pharma / Any Agent / Docmind-AI-LLM / Intelli / Maverick-MCP / OpenChatBI / RF-MCP / Solace Agent Mesh / Upsonic —— **一个 T1 coding agent 都没有**）。
   🔴 **而且此前漏记了一道闸**：Phase 4 的排除规则里还有 **"at least 20 test modules"** 这一条，它本身就会刷掉很多 harness。排除规则逐字：*"we restricted the dataset to applications containing **at least 20 test modules**. We also **excluded repositories that primarily served as agent-building examples, frameworks, or projects focused on tasks peripheral to agent functionality**, such as agent sandbox creation and other supporting infrastructure."* → **harness 被排除两次（语言 + 这条规则），加上这道 ≥20 的闸是第三次。**
   ⚠️ **一条不得越界的话**：Tangent 的 future work 逐字把这个轴点了名 —— *"supplementing exact-output oracles **with invariants**, quantitative constraints, and relations across executions or implementations"*。**所以任何方向都不得讲「首次注意到不变式这个轴」。**
 - **RQ1 测试层级**：**61.8% 是 unit level**（单独测一个 tool 或 agent），约三分之一测交互行为，**只有 7.5% 碰 non-functional**（安全、性能）。
+  ⚠️ **本记录中间那一格是约数，所以这三个数加不起来也查不出来（2026-12-12 核）**：按字面相加 61.8 + 33.3 + 7.5 = **102.6%**，但「约三分之一」本身就是本记录对原文的近似 —— 若三类互斥穷尽，中间那格的精确值应是 **30.7%**，而 30.7% 落在「约三分之一」的合理四舍五入范围内。**所以「超过 100%」不构成缺陷证据，也不足以推出「三类不互斥」。** ⚠️ **待核：交互层级的精确百分比是多少；这三个层级在原文里是否互斥穷尽。** **引用时只引 61.8% 与 7.5% 两个精确数，中间那格写「约三分之一」并标明是约数。**
 - **RQ2 测试模式**：**23 个 pattern**，跨 test fixtures / data / objectives / assertions 四类。逐字：*"mocking is widespread, 39.9% of tests rely on simple example-like inputs, and few tests exercise complex scenarios, execution environments, or system boundaries."*
 - **RQ3**：结构复杂度低。
 - **摘要里的总结论逐字**：*"Tests often rely on **simplistic inputs, heavy mocking, and shallow validation**, and exhibit low structural complexity."*

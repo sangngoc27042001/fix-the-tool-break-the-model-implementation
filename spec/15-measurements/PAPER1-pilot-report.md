@@ -23,7 +23,11 @@ aider（2026-05-22）、Roo-Code（2026-05-15）、continue（2026-07-20）三�
 
 **两两差集**：gemini-cli ∖ codex = {`credential.helper`, `core.sshCommand`, `core.pager`, `core.editor`, `sequence.editor`} = **5**；codex ∖ gemini-cli = {`safe.bareRepository`, `diff.external`, `diff.*.textconv`, `filter.*.clean/process`} = **4**；goose ∖ opencode = {`safe.bareRepository`}；opencode ∖ goose = {`diff.external`}。
 
-**「集合大小 0 到 37、没有任何两个相等」这句话的限定（跟着数字一起走）**：它只能限定在我们读出值的那几个上。四个仓库在这一族的全部配置键上都是空的；cline 只有两处只出现在测试里；crush 的极性是反的，无法与其余同尺度比较。**把空格当成零会把结论做反** —— 已有一个反例：gemini-cli 的非测试代码里一个 metadata 字面地址都没有，不是它没检查，而是它的判断覆盖了整条地址段（`packages/core/src/utils/fetch.ts:425-450`，逐字 *"Multi-IP resolution: rejects if ANY resolved address is private or reserved"* 与 *"Fails closed on resolution errors or timeouts"*），那个地址只在它的测试里作为该段的代表出现。
+**更正（2026-12-12）**：本报告早先把这组值概括成「集合大小 0 到 37、没有任何两个相等」，**两半都不成立**。读出值的七个是 cline 0、goose 2、opencode 2、codex 6、gemini-cli 7、kilocode ≈8、qwen-code ≈16 —— **区间是 0 到 ≈16，而且 goose 与 opencode 相等（都是 2）**。`37` 来自**另一套计数基础**（qwen-code `extension-git-client.ts` 里的 37 条正则、以及 goose `THREAT_PATTERNS` 某一版本的 37 项），都是单文件的条目数，不是这一族的覆盖集合大小，**混进同一个区间就是把两套基数并在一起**。
+
+**正确的概括**：在读出值的七个仓库上，这一族的覆盖集合大小是 **0 到 ≈16，其中有一组相等**。
+
+**这句话的限定（跟着数字一起走）**：它只能限定在我们读出值的那几个上。四个仓库在这一族的全部配置键上都是空的；cline 只有两处只出现在测试里；crush 的极性是反的，无法与其余同尺度比较。**把空格当成零会把结论做反** —— 已有一个反例：gemini-cli 的非测试代码里一个 metadata 字面地址都没有，不是它没检查，而是它的判断覆盖了整条地址段（`packages/core/src/utils/fetch.ts:425-450`，逐字 *"Multi-IP resolution: rejects if ANY resolved address is private or reserved"* 与 *"Fails closed on resolution errors or timeouts"*），那个地址只在它的测试里作为该段的代表出现。
 
 **覆盖定义的写法分布**：取样框为危险族 A（13 份）+ B（8 份），共 **21 份**。枚举字面量 **11** / 通用规则 **4** / 混合 **3** / 委派外部权威 **3**。11/21 ≈ 52%；两个族各自都至少有一个 harness 用通用规则守住，所以「只能枚举」为假。
 

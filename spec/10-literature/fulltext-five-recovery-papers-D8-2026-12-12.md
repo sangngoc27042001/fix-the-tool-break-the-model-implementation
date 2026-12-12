@@ -2,7 +2,12 @@
 
 2026-12-12。**补读清单第 3 项**（原记录：三篇只读摘要、两篇层级未记录）。**五篇全部补到全文或全文级抽读。**
 
-| arXiv | 标题 | 原层级 | 现层级 |
+> 🔴 ⚠️ **导语与下表口径不一致，本次未能判定（2026-12-12 核）。** 导语的让步是「全文**或全文级抽读**」，而下表「现层级」五行**一律是 ✅ 全文**；两者只能有一个对。
+> **本次回核的结果：无法判定是哪一行。** 本文件没有「我没读到的部分」一节，五篇都给出了深层数字（§2 表里 150 用例 / 83.54% vs 46.72% / 51%→66% vs 50%→44% / 536 tool × 20 server / 1,161→106→30），**看不出哪一篇只到抽读**；取证时的全文副本已不存在，无法回核。
+> **按「层级只许降、不许升」的规矩处置**：**导语那个较弱的说法为准**，下表的 ✅ 不得被当作「五篇都通读过」来引用。既不删导语的让步（那会把整体层级升一级），也不凭猜把某一行降级。
+> ⚠️ **待核：五篇里是否有一篇（或几篇）只到「全文级抽读」？是哪一篇？** 回核之前，**§0 的跨五篇 0 次计数一律按「本次检索所及，召回未知」读**，只作旁证。
+
+| arXiv | 标题 | 原层级 | 现层级（⚠️ 见上方口径说明） |
 |---|---|---|---|
 | **2610.05622** | *UndoBench: Separating Task Competence from Recovery Capability in Tool-Using AI Agents* | 仅摘要 | ✅ 全文 |
 | **2610.05241** | *StateWise: Diagnosing and Repairing Persistent Operational State Before Agent Actions*（Zhejiang Univ. + XJTU，Shouling Ji） | 仅摘要 | ✅ 全文 |
@@ -14,7 +19,7 @@
 
 ## 0. 一个跨五篇的硬计数（一手核实）
 
-对 D8 的要素在五篇全文里逐一检索：
+对 D8 的要素在五篇里逐一检索（**本次检索所及，召回未知** —— 层级口径见文件头的 ⚠️）：
 
 | D8 的要素 | 05241 | 05622 | 14654 | 22075 | 40089 |
 |---|---|---|---|---|---|
@@ -36,7 +41,7 @@
 
 | 来源 | 逐字 |
 |---|---|
-| **2611.27090**（此前已全文） | *"No harness or runtime exposes semantic inverse actions"*；M4 在 38 个实系统里 36 个 L0、**0 个 L4**。<br>🔴 **2026-12-12 数字更正**：它的结果四分类逐字是 *"19 describe the mechanism recovering the run, 54 partial recovery, 45 failure and **10 are unclear**"* —— **本项目此前三处都记成「19/54/45」，漏了那 10 条 unclear，引用必须补全。**<br>⭐ **而它比原记录强的一处（本次新摘）**：引言逐字 *"An Aider user ran /undo on a bad edit and **lost their own uncommitted work with it**"*、*"A Kilo Code user found that revert undid the main agent's edits but not its sub-agents'"*，并总结 *"**In each case a recovery mechanism did exactly what it was built for, on real work, and the user still lost something.**"* —— **「恢复动作自己造成损害」这件事它已经用真实报告点名了本语料两个仓库。** |
+| **2611.27090**（此前已全文） | *"No harness or runtime exposes semantic inverse actions"*；M4 在 38 个实系统里 36 个 L0、**0 个 L4**。<br>🔴 **2026-12-12 数字更正**：它的结果四分类逐字是 *"19 describe the mechanism recovering the run, 54 partial recovery, 45 failure and **10 are unclear**"* —— **本项目此前三处都记成「19/54/45」，漏了那 10 条 unclear，引用必须补全。**<br>⚠️ **分母未钉住（2026-12-12 核）**：19 + 54 + 45 + 10 = **128**，而 **128 的分母本记录从未给出**（128 条什么？报告？事件？恢复尝试？）。同一篇的 M4 用的是另一个分母 —— **38 个实系统**（36 个 L0、0 个 L4）。**两个分母并列出现而本记录没有区分它们。** ⚠️ **待核：128 的分析单位与总体是什么，它与 38 个实系统是什么关系？** **引用 19/54/45/10 时必须写出它自己的分母，不得借用 38，也不得把四类算成百分比。** 另注意该文自陈 *"This outcome distribution should not be read as a failure rate."*<br>⭐ **而它比原记录强的一处（本次新摘）**：引言逐字 *"An Aider user ran /undo on a bad edit and **lost their own uncommitted work with it**"*、*"A Kilo Code user found that revert undid the main agent's edits but not its sub-agents'"*，并总结 *"**In each case a recovery mechanism did exactly what it was built for, on real work, and the user still lost something.**"* —— **「恢复动作自己造成损害」这件事它已经用真实报告点名了本语料两个仓库。** |
 | **2611.22075** | 开篇第一句：*"**permission to call a tool does not establish whether a mistake can be undone**"*；明文拒绝 *"treat a restored local artifact as proof that disclosure has been undone"* |
 | **2611.14654** | *"A recorded error can mislead the agent, but it is also evidence that the world has changed, and **deleting it does not undo the change**"* |
 | **2611.40089** | *"seeing an action does not reveal how far it reached, **stopping the next step does not undo the last one**, and getting the system working again does not mean the person trusts its state"* |

@@ -103,14 +103,23 @@
 - **URL**：<https://arxiv.org/pdf/2610.37332>
 
 ### 2. 阅读层级
-**全文**（Abstract、§1–2、§3 related work、**§4.1 dataset construction**、§4.2–4.5 四个 RQ 的方法、§5.1–5.4 全部结果、§6 discussion、**§7 threats to validity**、§8 conclusion）。
+🔴 **◐ 抽读到可判层级**（2026-12-12 按 `bibliography-corrections-2026-12-12.md` **第七条更正**降级，**只降不升**）。
+
+原来这里写「**全文**」并逐节列出（Abstract、§1–2、§3 related work、**§4.1 dataset construction**、§4.2–4.5 四个 RQ 的方法、§5.1–5.4 全部结果、§6 discussion、**§7 threats to validity**、§8 conclusion）。**第七条更正查取证记录后确认：实际是「抽读指定节 + 关键词 grep」，不是全文通读。** 逐字读完的是**承载单位、结果变量、参照系、计数基础**那几节，外加关键词搜索；**另见本节第 6 条「我没读到的部分」**（补充材料、Table I 的逐 agent release 数、Fig. 3/4/7 的图内数值全部未取）。
+
+> **连带后果**：本节两处「全文零命中」**必须按第七条的口径读 —— *本次检索所及，召回未知*，且不是全文通读**。已就地加注，见第 5 条。
+> **待做**：本篇的全文复读已列入未取得清单。**复读之前，凡依赖它的占位判定一律只能记「待核实」。**
 
 ### 3. 它实际做了什么
 - **对象**：5 个 harness —— Claude Code、Codex CLI、Gemini CLI、Qwen Code、OpenCode。
-- **枚举 release 的具体做法**（这是欠账的核心问题）：**从各 agent 的官方 npm 包枚举 release**；合格条件三条 —— **2026-08-25 前发布 + 版本号形如 MAJOR.MINOR.PATCH + 包里带 agent 可执行文件** → **1,911 个合格 release**，成功捕获 **1,886** 个（25 个失败：15 个 OpenCode 无法初始化 provider、7 个跨三家未发请求等）。
+- **枚举 release 的具体做法**（这是欠账的核心问题）：**从各 agent 的官方 npm 包枚举 release**；合格条件三条 —— **2026-08-25 前发布 + 版本号形如 MAJOR.MINOR.PATCH + 包里带 agent 可执行文件** → **1,911 个合格 release**，成功捕获 **1,886** 个（25 个失败，本记录只抄下 **22** 个的归因：15 个 OpenCode 无法初始化 provider、7 个跨三家未发请求，**原文还有「等」字下的其余 3 个，本记录没抄**）。⚠️ **待核：剩下 3 个捕获失败的归因是什么。** D1/D5 要复用这套仪器，**报告失败率时必须写 25，不得只报 15 + 7。**
 - **捕获方法**：每个 release **跑一次**，`linux/amd64` 新容器、固定运行时版本、**全新 home 目录、空工作目录**；runner 安装该确切 release、**把 provider 端点重定向到本地 HTTP server**、提交固定 prompt `I AM THE USER PROMPT` 作为定位标记；只留**第一个**发往主模型且含标记的请求；对 session-title 等 helper-model 请求做分类并拒绝 unknown。**除端点重定向与模型选择外保留默认配置。**
-- **它用 census 回答了什么**：四个 RQ —— 指令栈的**结构**（12 码 codebook × 349,404 个 segment，GLM-5.3-Flash 标注，对人工裁定参考 93.4% 一致、κ=0.92）、**演化**（1,867 个 transition 的 relative edit size 与 segment/tool 增删，对 5 个 run-dependent 值做掩码）、**动机**（1,345 个 release 链到 commit，496 个 unit / 9 个动机类）、**跨 agent 共性**。
+- **它用 census 回答了什么**：四个 RQ —— 指令栈的**结构**（12 码 codebook × 349,404 个 segment，GLM-5.3-Flash 标注，对人工裁定参考 93.4% 一致、κ=0.92）、**演化**（**1,867 个 transition** 的 relative edit size 与 segment/tool 增删，对 5 个 run-dependent 值做掩码 —— ⚠️ **transition 的定义未钉住，见下**）、**动机**（1,345 个 release 链到 commit，496 个 unit / 9 个动机类）、**跨 agent 共性**。
 - **结果变量**：字符数（按 role / tool definition）、segment 的码分布、relative edit size、增删 segment 计数、动机类计数、跨 agent 逐字共享 segment 比例。**全部是「请求里有什么文本」，没有一个变量涉及用户侧安装或配置组合。**
+- 🔴 ⚠️ **待核（D1/D5 要复用这套仪器，所以这条要紧）：1,867 个 transition 是怎么定义的？** 两种读法给出两个不同的数，本记录没说是哪一种：
+  - **读法 A「在捕获成功的 release 上串联」**：1,886 个捕获 release 跨 5 个 agent ⇒ 相邻 transition 应为 1,886 − 5 = **1,881**。与记录的 1,867 **差 14**，而「5 个 run-dependent 值掩码」最多解释 5 个 ⇒ 余 9 个无解释。
+  - **读法 B「相邻合格 release 对中两端都捕获成功的那些」**：1,911 个合格 release 跨 5 个 agent ⇒ 相邻对 1,911 − 5 = **1,906**；每个捕获失败的 release 会废掉触及它的那些对（孤立的废 2 对，连续的重叠）。要落到 1,867 需废掉 39 对 —— **25 个失败落在「全连续废 26 对」到「全孤立废 50 对」之间，39 正好在区间内，所以读法 B 与 1,867 相容。**
+  ⇒ **所以 1,867 不一定是错数，它可能只是另一个口径。** **复用这套仪器之前必须把 transition 的定义钉住**；在那之前，**不得报任何以 1,886 或 1,911 为分母的 transition 比例。**
 
 ### 4. 逐字引文
 > "**Release census.** We enumerated releases from each agent's official npm package. Releases were eligible if published before 25 August 2026, versioned as MAJOR.MINOR.PATCH, and packaged with the agent's executable. This yielded 1,911 eligible releases…"
@@ -126,8 +135,9 @@
 - 同理 D1 的 accretion 一侧要注意它已报：Qwen Code 的 tool definition 从 9,317 → **90,317** 字符，Claude Code 21,005 → 57,346。
 
 **没被占、而且被它明文排除的那两样（D1/D5 的命脉完好）：**
-- **「按版本的安装份额」—— 完全没碰。** 全文对 download / weekly / adoption share / popularity / install base **零命中**；"widely adopted" 只是**选样条件**，从未被测量。它一个 release 跑**一次**，分母是 release 数，不是安装数。
-- **「配置空间大小」—— 完全没碰，而且 threats 里主动判为 out of scope**（见第二句逐字引文：*"does not capture variation from user customization, alternative model choices"*）。**这是 D5 手上第二份「占位者自己划掉我们这一半」的逐字证据**，与 Decan 的 threats 同类，价值很高。
+- **「按版本的安装份额」—— 没碰到任何证据。** 对 download / weekly / adoption share / popularity / install base **零命中（⚠️ 本次检索所及，召回未知；本篇是抽读，不是全文通读 —— 见第 2 条）**；"widely adopted" 只是**选样条件**，从未被测量。**承重的不是这几个 0，而是构造**：它一个 release 跑**一次**，分母是 release 数，不是安装数。
+- **「配置空间大小」—— 没碰，而且 threats 里主动判为 out of scope**（见第二句逐字引文：*"does not capture variation from user customization, alternative model choices"*）。**这一条由那句逐字自陈承重，不依赖任何词频**，所以它不受抽读层级影响：**这是 D5 手上第二份「占位者自己划掉我们这一半」的逐字证据**，与 Decan 的 threats 同类，价值很高。
+  > ⚠️ 但**「完全没碰」这个绝对说法要收**：抽读 + 关键词搜索所及没有看到，不等于全文没有。**改为「所抽读的节与关键词搜索所及均未出现，且 threats 明文划出范围」。**
 - **「model adaptation」只是动机类之一，且是 commit message 的自陈**：496 个 unit 里仅 **19 (yes) + 23 (indirectly) = 42** 个提到 model/provider 适配。它**没有**做代码层的身份谓词识别 —— D1 的 `detect*` 函数、22 个 provider 名比对、11 个服务商专属文件，这类证据它一条都没有。
 
 ### 6. 我没读到的部分

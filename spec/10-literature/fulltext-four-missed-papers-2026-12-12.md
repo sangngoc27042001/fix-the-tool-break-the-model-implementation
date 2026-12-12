@@ -1,6 +1,8 @@
-# 四篇漏检工作的全文占位判定
+# 四篇补读工作的全文占位判定（三篇漏检 + 一篇 backlog 未清）
 
-2026-12-12。四篇在本项目**全部文稿里出现 0 次**，由外部稿子提示才补上。本文件给出每篇的四构件、AHRQ 判定、它占住的逐字句子、它自己的划界/自陈限制、送来的 motivation 素材。
+> ⚠️ **标题口径（2026-12-12 修）**：原标题写「四篇**漏检**工作」，与本文件 §0 自己的结论冲突 —— §0 明写 `2611.39113` **不是漏检**（它已在阻塞项清单上，失败类型是 **backlog 未清**），并立下「**两者不得混记**」。标题已改为「补读」。**凡引用本文件时，漏检只指 `2609.20804` / `2608.08239` / `2607.28871` 三篇。**
+
+2026-12-12。**漏检的那三篇**（`2609.20804` / `2608.08239` / `2607.28871`）在本项目**全部文稿里出现 0 次**，由外部稿子提示才补上；`2611.39113` **不是 0 次** —— 它已在 `AHRQ-合并表` 表五优先 3 与表二末出现过（见 §0）。本文件给出每篇的四构件、AHRQ 判定、它占住的逐字句子、它自己的划界/自陈限制、送来的 motivation 素材。
 
 **阅读层级**：✅ **四篇全文（本人）**。取法 `https://arxiv.org/html/<id>v1` + 自写 HTML→文本抽取（`2608.08239` 另取官方 PDF + `pdftotext -layout` 补回一处被 MathML 截断的段落）。落在 scratchpad 下各自独立目录，只读，**未执行其中任何代码、未安装任何依赖**：
 
@@ -51,8 +53,8 @@ Xiaonan Xu (Georgia Tech) & Wenjing Wu (CU Boulder)。arXiv `2607.28871v1` [cs.S
 | | |
 |---|---|
 | **① 分析单位** | **一个 validation event** —— agent 在 trajectory 里**自己选择执行**的一条 validation 命令，连同它执行那一刻的 working-tree 快照。关键限定：**只收 agent 第一次 production edit 之后的事件**（*"every shell command the agent issues after its first production edit is intercepted and classified"*）。四分类：project test run / scripted explicit oracle / observational probe / non-validation（后者记录但排除）。二级单位 = **一个 rollout**（EIC 与 bug-discriminating evidence 两个 rollout 级构件）；三级 = **一个 task**（confirmatory 估计量是 task-level paired difference）。 |
-| **② 结果变量** | **七类互斥穷尽的 evidence role**（见 §1.3 逐字抄录），由 captured outcome + B/S/G 三态 replay 结果决定。rollout 级：`bug-discriminating evidence`（含至少一个 B 上会失败的事件）、**`EIC`（evidence-inadequate closure）**= 提交了补丁 + 至少一个 positive comparable 事件 + 没有任何 bug-discriminating 事件。confirmatory 的主结果变量 = **EIC 在 BCF 与 Static Reminder 之间的 task-level 配对差**。 |
-| **③ 参照系（拿什么当真值）** | 🔴 **developer gold fix（benchmark 的 gold patch）**，外加 original buggy base。三态 replay：**B** = buggy base + test-only patch；**S** = captured candidate；**G** = *"the buggy code with the benchmark's gold patch applied, plus the same test-only patch"*。四个 outcome role **全部**由 (B, G) 的 pass/fail 组合定义 —— 没有可评估的 G，事件就落进 `NOT_COMPARABLE`（370 个，9.9%）。另有一个独立真值用于 RQ2：**benchmark 自己的 official resolution verdict**（*"Official resolution is judged by each benchmark's evaluator on the submitted production patch, with agent-written test artefacts stripped before evaluation."*） |
+| **② 结果变量** | **evidence role**，论文自陈互斥穷尽（§3.4 *"The taxonomy is exhaustive, mutually exclusive..."*，见 §1.2 问 4），**自陈共七类**，由 captured outcome + B/S/G 三态 replay 结果**两个轴**共同决定。<br>🔴 **七类与 ③ 那「四格」的关系 —— 本记录钉住的部分与未钉住的部分（2026-12-12 补）**：<br>· **已钉住**：那四格是 **positive comparable 事件**的四个 role，由 (B, G) 的 pass/fail 定义（见 ③）；`NOT_COMPARABLE` 是第五个，在四格之外。四格是七类的**真子集**，所以「七类」与「四格」**不矛盾** —— 之前把两个计数并列而不写关系，是本记录的缺陷，不是论文的。<br>· **本记录只抄到 5 个 role 名**：`GOLD_ALIGNED_BUG_DISCRIMINATING`、`CANDIDATE_SPECIFIC`、`REGRESSION_ONLY`、`MISLEADING`、`NOT_COMPARABLE`。<br>· **余下两类的位置可由 ④ 的分母推出**：3,730 − 2,548（positive comparable）− 370（`NOT_COMPARABLE`）= **812** 个 retained 事件既非 positive comparable 亦非 NOT_COMPARABLE，即 **captured outcome 为 negative 的可比事件** —— 余下两类 role 应落在这 812 个上。**「两类」是按 7 − 4 − 1 减出来的，不是从论文读到的。**<br>· ⚠️ **待核：论文 §3.4 七类 role 的完整名单是什么？negative-outcome 的可比事件被命名为哪几类？** 本次无法回核（取证时的全文副本在 scratchpad 会话目录，已不存在）。**在回核之前，凡引用「七类」这个计数的地方都必须指回本格。**<br>rollout 级：`bug-discriminating evidence`（含至少一个 B 上会失败的事件）、**`EIC`（evidence-inadequate closure）**= 提交了补丁 + 至少一个 positive comparable 事件 + 没有任何 bug-discriminating 事件。confirmatory 的主结果变量 = **EIC 在 BCF 与 Static Reminder 之间的 task-level 配对差**。 |
+| **③ 参照系（拿什么当真值）** | 🔴 **developer gold fix（benchmark 的 gold patch）**，外加 original buggy base。三态 replay：**B** = buggy base + test-only patch；**S** = captured candidate；**G** = *"the buggy code with the benchmark's gold patch applied, plus the same test-only patch"*。**positive comparable 事件的**四个 outcome role **全部**由 (B, G) 的 pass/fail 组合定义（S 一侧由 captured outcome 为 positive 固定住）—— 没有可评估的 G，事件就落进 `NOT_COMPARABLE`（370 个，9.9%）。**这四格是 ② 那七类的真子集，不是七类的另一种说法**（关系见 ②）。另有一个独立真值用于 RQ2：**benchmark 自己的 official resolution verdict**（*"Official resolution is judged by each benchmark's evaluator on the submitted production patch, with agent-written test artefacts stripped before evaluation."*） |
 | **④ 分母的出处与大小** | **3,730** retained post-edit validation events，其中 **2,548** positive comparable；**643** observed rollouts（660 planned，17 lost to infrastructure failures，按臂 6/5/6）；**110** tasks（55 per stratum）across **64** repositories；两个 stratum = **SWE-bench Verified** 与 **SWE-rebench**，等权。三臂 × 每 task 每臂 2 repetitions、fully crossed within-task。confirmatory 配对 task 数 **109**（complete-pairs 限制下 100）。两项 exploratory replication 各在**共享 20-task 子集**上，各 120 planned cells（观测 108 / 113）。事件分类器的人工审计分母：**111** 个人工标注事件，agreement **92.8%**，8 处分歧由第二作者裁决。 |
 
 ## 1.2 占位判定：🔴 **部分占位 —— AHRQ 第四类（现有信息与所问问题不匹配）为主，叠第一类（信息不足或不够精确）**
@@ -80,14 +82,15 @@ Xiaonan Xu (Georgia Tech) & Wenjing Wu (CU Boulder)。arXiv `2607.28871v1` [cs.S
 | 改代码的人 | **repair agent** (gpt-5.6-sol / terra) | **维护者**（merge 进仓库的那个人） |
 | 测试的作者 | **agent 自己**，trajectory 中临时写，评测前被 strip | **维护者**，随修复一起合并，留在仓库里 |
 | 分析单位 | 一个 validation **event**（命令 + 工作树快照） | 一个**修复 × 随它合并的那段测试**的对 |
-| 结果变量 | 七类 evidence role（**二元行为判别力**：B 上 pass 还是 fail） | **断言量词的取值定义域**（四类来源） |
+| 结果变量 | evidence role（自陈七类，计数未钉住，见 §1.1 ②；**二元行为判别力**：B 上 pass 还是 fail） | **断言量词的取值定义域**（四类来源） |
 | 参照系 | 🔴 **developer gold fix G** + buggy base B 的 replay | **修复 diff 自己**（守卫/分流持有的那个集合） |
 | 有可算的分母 | ✅ 3,730 events / 2,548 positive comparable / 643 rollouts / 110 tasks | ✅ 修复数 |
 | AHRQ | — | **第四类**，叠**第一类** |
 
 **构造性理由（两条，都不靠任何词频）**：
 
-1. **参照系不可得**。BSG-VA 的四个 outcome role 全部需要 G 的 replay 结果可评估。D10 的分析对象——维护者已合并的那个修复——**本身就是 G**。在 D10 的单位上，S ≡ G，于是四格表退化成两格（B pass / B fail），`CANDIDATE_SPECIFIC` 与 `MISLEADING` 两个 role **在定义上不可能出现**，`GOLD_ALIGNED_BUG_DISCRIMINATING` 与 `REGRESSION_ONLY` 的区分退化成「这个测试是不是 fail-to-pass」。所以 BSG-VA 的分类法在 D10 的单位上**不是精度不够，是有两格在构造上空着**。
+1. **参照系不可得**。BSG-VA 的四个 **positive comparable** outcome role 全部需要 G 的 replay 结果可评估。D10 的分析对象——维护者已合并的那个修复——**本身就是 G**。在 D10 的单位上，S ≡ G，于是四格表退化成两格（B pass / B fail），`CANDIDATE_SPECIFIC` 与 `MISLEADING` 两个 role **在定义上不可能出现**（两者都是 G-fail 格，而 S ≡ G 且 captured outcome 为 positive ⇒ G 必 pass），`GOLD_ALIGNED_BUG_DISCRIMINATING` 与 `REGRESSION_ONLY` 的区分退化成「这个测试是不是 fail-to-pass」。所以 BSG-VA 的分类法在 D10 的单位上**不是精度不够，是有两格在构造上空着**。
+   > ⚠️ **本条承重论证的边界，必须随身带（2026-12-12 补）**：它建立在**四格读法**上，而四格是「positive comparable 事件的四个 role」，**不是**论文自陈七类的全部。四格是七类的真子集这一点已钉住（见 §1.1 ②），所以**本条论证本身成立**；但**七类的完整名单未钉住**（§1.1 ② 的 ⚠️ 待核）。引用本条时写「四个 positive comparable 证据角色」，**不要写成「它的全部证据角色」**。
 2. **结果变量量错了对象**。即使只用退化后的 B/S 两态（这**是**能在 D10 语料上算的），得到的仍是**一个二元位：这个测试能不能区分修复前后**。而 D10 的量是**断言取值的定义域**。一个只断言单个字面量的测试，只要那个字面量在 buggy code 上失败、在 gold fix 上通过，就被判为 `GOLD_ALIGNED_BUG_DISCRIMINATING` —— **与一个取遍外部注册表的测试同类**。
    > 🔴 **这与 Zhang et al. ASE'26（`2604.08906`）的折叠是同一种错，只是折叠的轴不同**：Zhang 把「有没有测试」折成二元位，Xu & Wu 把「能不能区分两个状态」折成二元位。**两者都分辨不出作用域。第②篇被两边夹住，但夹不住中间那个量。** 这是本轮最有力的一条定位。
 
@@ -109,7 +112,7 @@ Xiaonan Xu (Georgia Tech) & Wenjing Wu (CU Boulder)。arXiv `2607.28871v1` [cs.S
 
 🔴 **四条禁令，建议原文照入 D10 §8 与 D4 §7：**
 
-**禁令 1 —— 「一个通过的测试可能根本没触及那个缺陷」这件事已被系统测量过，带分母、带七类分类法、带预注册。**
+**禁令 1 —— 「一个通过的测试可能根本没触及那个缺陷」这件事已被系统测量过，带分母、带一套自陈互斥穷尽的 evidence-role 分类法（自陈七类，计数未钉住，见 §1.1 ②）、带预注册。**
 不得再写「尚无方法回答这个问题」。它自己的 gap 句（现在属于**它**）：
 > ***"How common is this pattern? No existing method answers the question, because mid-trajectory validation events have not been systematically evaluated for evidential content."***
 > ***"The gap between "the agent ran a test" and "the test targeted the defect" remains unmeasured."***
@@ -203,7 +206,7 @@ Polytechnique Montréal。arXiv `2611.39113v1` [cs.SE] 2026-11-28。三个 repli
 | **① 分析单位** | **一个 verified issue–repair record**，逐字：*"The unit of analysis in this step is one verified issue–repair record."* / *"A fix-bearing issue is the unit of RQ1–RQ2 analysis."* 多 artifact 的修复聚合成一个 issue 级观测（5 个 issue 有两个 artifact）。 |
 | **② 结果变量** | (a) **开放编码的 What / Why 描述** → 经 affinity diagramming 合成 **10 repair groups + 60 action patterns**。(b) 八个 metric 三族：结构（changed LOC / changed files / commit count / **change entropy** = Shannon H over 各文件改动行占比）、过程（completion latency、merged-PR duration）、开发者上下文（repository prior-commit count、global prior-commit count）。 |
 | **③ 参照系（拿什么当真值）** | 🔴 **作者自建的 semantic repair taxonomy，无预定义标签。** 逐字：*"Because no predefined labels exist and the codes and their boundaries evolve through batch reconciliation, an agreement coefficient calculated during the process would not measure independent application of a stable codebook. Thus, we do not report an intercoder-agreement coefficient for this formative open-coding stage."* 流程性保障：两作者独立编码 11 批（10×20 + 1×21）、每批会议 reconcile、第三作者裁决、最终 codebook 全量 recheck。metric 侧的真值是 **GitHub REST API** 的 timestamps / diff 统计。 |
-| **④ 分母的出处与大小** | 起点是 Taraghi et al. 已发布的 replication artifact：**407** closed issues from **107** MCP server repos。两阶段 fix 识别（API timeline → 102 候选 → 99 verified；人工穷举 305 → 另 122）→ **221 fix-bearing issues / 226 fix artifacts**（148 PR + 73 direct commit）→ 开放编码保留 **197**（24 个因 patch 过大/过散/多目的被排除，其中位数 **1,732.5 LOC / 16.5 files**，对比被编码的 46 LOC / 2 files）。metric-specific 分母：结构 221（组间比较 197）、completion latency 210（组间 188）、merged-PR duration 148（组间 133）、fixer experience 196（组间 173，排除 25 个 bot 修复）。相关分析 **20 个跨族检验 + Bonferroni**。 |
+| **④ 分母的出处与大小** | 起点是 Taraghi et al. 已发布的 replication artifact：**407** closed issues from **107** MCP server repos。两阶段 fix 识别（API timeline → 102 候选 → 99 verified；人工穷举 305 → 另 122）→ **221 fix-bearing issues**（分解：148 经 PR + 73 经 direct commit，148 + 73 = 221）**／226 fix artifacts**（221 + 5，因为 ① 里那 **5 个 issue 各有两个 artifact**）→ 开放编码保留 **197**（24 个因 patch 过大/过散/多目的被排除，其中位数 **1,732.5 LOC / 16.5 files**，对比被编码的 46 LOC / 2 files）。metric-specific 分母：结构 221（组间比较 197）、completion latency 210（组间 188）、merged-PR duration 148（组间 133）、fixer experience 196（组间 173，排除 25 个 bot 修复）。相关分析 **20 个跨族检验 + Bonferroni**。 |
 
 ### Phase II（RQ3–RQ4：题库与 agent 评测）
 
@@ -212,7 +215,7 @@ Polytechnique Montréal。arXiv `2611.39113v1` [cs.SE] 2026-11-28。三个 repli
 | **① 分析单位** | **一个 benchmark task**（60）；RQ4 的二级单位 = **一个 trajectory**（*"A trajectory comprises all model interactions, tool actions, and environment observations produced during one independently initialized repair attempt"*）；三级 = 一次 **evaluator query**。 |
 | **② 结果变量** | pass@1 / pass@3（resolved / 60）；API cost；resource use（model responses、evaluator queries、elapsed time）；tool-call counts（含 per-10-responses 归一化）；四类 recurring failure mechanism。 |
 | **③ 参照系（拿什么当真值）** | 🔴 **题库作者自写的 case-specific behavioral evaluator + preservation checks**，**不是** gold patch、**不是**开发者的测试。逐字：*"A candidate repair can therefore pass without changing the same files or reproducing the developer's diff."* / *"Neither scope is shown to the repair agent or used as an answer key. The evaluator determines whether a generated repair is successful."* 两种 evaluator form：48 个 runtime-behavior（执行受影响代码，外部服务换成本地 fake）、12 个 configuration/package（检查配置/依赖清单/Dockerfile/文档）。 |
-| **④ 分母的出处与大小** | **一份逐级完整的筛选账本（Table 2）**：MCPCorpus **13,875** server records → Python/Jupyter **4,568** → ≥10 star & ≥10 fork **399** → 去重 **318** → 排除原语料 **188** → 有 closed issue + merged PR **112** → 人工确认是真 MCP server **81** repos。issue 侧：**3,077** closed non-PR issues (85 repos) → 分类器判 bug-related **1,620** → 规则校验精炼 **1,480** (70 repos) → 14 个 MCP-related cluster **452** → 验证到 fix **220 (48.7%)** → 初选 **60** 候选 → case-level audit 留 **44** + 替换 **16** → **发布 60 tasks / 25 repos**。release 验证：每 task 在 buggy 与 fixed 两态各跑 evaluator 5 次 = **600/600 expected verdicts**。RQ4：60 trajectories (pass@1)，早停下共 107 executed trajectories。 |
+| **④ 分母的出处与大小** | **一份逐级完整的筛选账本（Table 2）**：MCPCorpus **13,875** server records → Python/Jupyter **4,568** → ≥10 star & ≥10 fork **399** → 去重 **318** → 排除原语料 **188** → 有 closed issue + merged PR **112** → 人工确认是真 MCP server **81** repos。issue 侧：**3,077** closed non-PR issues (**85** repos) → ⚠️ **待核：这 85 个仓库是哪一级的仓库集合？** 它比上一级的 81 大 4 个，所以**不可能是 81 的子集**；可能是在 81 这道人工确认闸之前（例如 112 级）就先采集了 issue，也可能是另一个快照。原文未述，本记录也没抄到。**引用这条漏斗时不得把 3,077 写成「那 81 个仓库的 issue」。** → 分类器判 bug-related **1,620** → 规则校验精炼 **1,480** (70 repos) → 14 个 MCP-related cluster **452** → 验证到 fix **220 (48.7%)** → 初选 **60** 候选 → case-level audit 留 **44** + 替换 **16** → **发布 60 tasks / 25 repos**。release 验证：每 task 在 buggy 与 fixed 两态各跑 evaluator 5 次 = **600/600 expected verdicts**。RQ4：60 trajectories (pass@1)，早停下共 107 executed trajectories。 |
 
 ## 2.2 对协调者三问的直接回答
 
@@ -354,7 +357,7 @@ Ashritha Gonuguntla (CMU)。arXiv `2608.08239v1` [cs.LG] 2026-08-08。自陈 *"A
 | **① 分析单位** | **一个 fork（branch）** —— 在一条已跑完的 base trajectory 的第 k 步分叉，重建容器、重放前缀动作、seed message history，然后用某个模型续跑到终止。每个 fork 点配两臂：**swap arm**（换另一个模型）与 **same-model control arm**。重采样在 **instance 级**（*"each instance contributes exactly one control−swap delta per arm, so branches within an instance are never split across resamples"*）。 |
 | **② 结果变量** | (a) **normalized post-fork action edit distance**；(b) **% diverged**；(c) **first divergent action index**（长度不敏感的补充统计量）；(d) 🔴 **replay validity** = *"the prefix-match fraction (share of the base's post-fork actions before first divergence — the states a replay evaluator would score correctly)"*；(e) patch metrics：file-set Jaccard / patch similarity (character-level SequenceMatcher on raw unified diff) / exact identity，**全部 subset-qualified**；(f) official SWE-bench resolution per arm 与 outcome flips；(g) exit-status 分布。 |
 | **③ 参照系（拿什么当真值）** | 🔴 **同实例同 fork 点的 same-model control fork**。逐字：***"Divergence attributable to the model swap is read relative to the control."*** 这是本项目见过最干净的参照系设计之一 —— **不是** gold fix、**不是** benchmark pass/fail，而是「同一个模型在同一个重建环境里再跑一次」。outcome 侧另用 official SWE-bench resolution；§4.5 另建一个真值：**branched ground truth**，用来检定 log-stitching replay evaluator 的预测。 |
-| **④ 分母的出处与大小** | **6 run pairs**（{full difficulty, easy bucket, easy nudged} × {forward S→L, reverse L→S}），每个 run pair 是**一次 30-instance sweep**，fork 点在 base trajectory 长度的 **30% 与 70%**，共 **~900 rollouts**。Table 1 每 arm **n = 88–91** branches。control forks 共 **359**。prefix-replay fidelity 分母：**11,702** replayed actions across **708** branches（99.99% return-code 一致、707/708 branch 完全重建）。§4.5 的 n = 88–90（需该实例的 seed-matched standalone run 存在）。 |
+| **④ 分母的出处与大小** | **6 run pairs**（{full difficulty, easy bucket, easy nudged} × {forward S→L, reverse L→S}），每个 run pair 是**一次 30-instance sweep**，fork 点在 base trajectory 长度的 **30% 与 70%**，共 **~900 rollouts**。Table 1 每 arm **n = 88–91** branches。control forks 共 **359**。prefix-replay fidelity 分母：**11,702** replayed actions across **708** branches（99.99% return-code 一致、707/708 branch 完全重建）。§4.5 的 n = 88–90（需该实例的 seed-matched standalone run 存在）。<br>🔴 ⚠️ **待核：708 与 Table 1 八臂之和 717 差 9，差在 swap 一侧，原文未解释。** 核对过程：§3.2 的 Table 1 八格相加 = (88+91+88+90) + (90+90+90+90) = 357 + 360 = **717**；其中四个 control 臂 88+91+90+90 = **359**，与「control forks 共 359」**完全吻合**；于是四个 swap 臂 88+90+90+90 = **358**，而 708 − 359 = **349**，差 **9** 全在 swap 侧。**本次找不到能解释这 9 个的合法聚合规则**（不是舍入、不是分母换单位）。最可能的两种读法：(a) 9 个 swap branch 的 prefix replay 未成功/未纳入 fidelity 统计；(b) 708 与 717 是两个不同口径的 branch 集合。**待核：708 这个 branch 集合是怎么定义的，它与 Table 1 的八臂是什么关系？** 在回核之前，**不得把 708 当成「全部 branch」，也不得用 717 去除任何 fidelity 比例**。 |
 
 ## 3.2 对协调者两问的直接回答
 
@@ -622,7 +625,7 @@ Appendix 8（tool descriptions）里给出**具体名单**，逐字：
 
 | 篇 | 冲谁 | 判定 | AHRQ | 一句话理由（构造性，不含词频） |
 |---|---|---|---|---|
-| **`2607.28871`** | **D10 / 第②篇** | 🔴 **部分占位** | **第四类**，叠**第一类** | 对象是 **agent 自发写的、评测前被 strip 的临时验证**，参照系是 **benchmark gold patch**；而 D10 的对象**本身就是** gold fix，四格表有两格在构造上空着；且它的结果变量是**二元行为判别力**，与 Zhang ASE'26 的二元存在位是同一种折叠的两个轴 |
+| **`2607.28871`** | **D10 / 第②篇** | 🔴 **部分占位** | **第四类**，叠**第一类** | 对象是 **agent 自发写的、评测前被 strip 的临时验证**，参照系是 **benchmark gold patch**；而 D10 的对象**本身就是** gold fix，**positive comparable 的**四格表有两格在构造上空着（四格的范围见 §1.1 ②）；且它的结果变量是**二元行为判别力**，与 Zhang ASE'26 的二元存在位是同一种折叠的两个轴 |
 | **`2611.39113`** | D10 的阻塞项；D4；D12 | **对 D10 不占** / **对 D12 部分占位** | **第四类**（两处） | 分析单位**恰好**是「修复 × 它的 artifact」，但**结果变量从不是测试的任何属性**（那段测试只贡献 median files/LOC），oracle 另由题库作者自写；对 D12 占住「筛选账本必须逐级报」这个论证形式，不占「can't reproduce 关闭比例」这个量 |
 | **`2608.08239`** | D12 / 第③篇；D11/D8 重放线 | **部分占位** | **第四类** | 分析单位是**执行轨迹的一个 fork**，参照系是 **same-model control fork**，产不出任何 issue 级的量；但占住「同一输入不保证同一输出」这句，且比本项目手上任何材料都硬 |
 | **`2609.20804`** | **D7**（项目级 framing） | 🔴 **部分占位** | **第四类**（自报一处**第一类**：每格 n=1） | 结果变量只有「解没解开 + 花多少钱」两个，守卫层被**固定**为 execution substrate —— **固定项没有变异就没有效应**；但占住 harness framing、component-level 方法学、枚举名单的事实陈述 |

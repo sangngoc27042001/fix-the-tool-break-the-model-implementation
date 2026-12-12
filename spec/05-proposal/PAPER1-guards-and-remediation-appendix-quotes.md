@@ -9,7 +9,7 @@ Why one file: the quotes are English anyway, so keeping a copy in each language 
 > ⚠️ **本索引只收别人已发表工作的逐字材料。** 本项目自己的 pilot 取证（三列覆盖矩阵、273/14/0、十二张检查表、修复 PR 那条线）留在各 proposal 的附录 A／B／F，并在那里标明 (pilot) 与便利样本。
 > This index holds only other people's published material. This project's own pilot evidence stays in appendices A / B / F of each proposal, labelled there.
 
-> 🔴 **两条引用纪律，违反会被评审抓住。**
+> 🔴 **三条引用纪律，违反会被评审抓住。**
 > ① **恢复机制普查（2611.27090）的结果四分类必须补齐第四格** —— 逐字是 *"19 describe the mechanism recovering the run, 54 partial recovery, 45 failure and **10 are unclear"***，本项目此前三处都记成 19/54/45，漏了那 10 条 unclear；且该文自陈 *"This outcome distribution should not be read as a failure rate."*
 > ② **重放缺口（2608.08239）的 3% 不得写成「只有 3% 的重放状态仍然有效」** —— 3.2% 只是 up 方向 swap@early 一个 arm（n=88）；它的 contributions 写 3–8%；§5 给出全 swap arm 范围 **61–97% invalid，即有效 3.2%–39.4%**。**正确写法：「early-swap arm 上约 3%，全 swap arm 3–39%」。** 引它的 FP8 非确定性那句时必须同时带它自己的限定：*"Quantization differences (FP8 vs AWQ) entangle model capability with serving stack — our up/down comparisons are therefore between deployment configurations, not pure model scales."*
 > ③ **2611.40089 的 *"which version of the state is real?"* 讲的是对话的两个视图之间**（重启后旧检查点带 Continue 回来，而 *"the later, completed work remained in the saved transcript on disk"*），**不是对话与文件之间** —— 不得引它撑「对话层与文件层能停在不同的点」那一列。撑那条分界线的是另一句（§6.3 *"separate restoring the conversation from restoring the workspace"*），**那一句成立**。

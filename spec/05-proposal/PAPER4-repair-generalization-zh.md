@@ -328,7 +328,7 @@
 | L3 | arXiv 2610.04658，*RETRACE: From Entangled Repair Histories to Reusable Experience for CI Repair* | "拆成两半"那一列全表唯一的 ✓（§4.1）；第四种折叠与它的外部真值（§4.2）；"历史修复的条件在新对象上是否成立为未知"这句话的提出权（§5） | **全文一手（含全部附录与 prompt 模板）** | 本项目一手（arXiv API metadata + 全文） |
 | L4 | arXiv 2609.20625，*Chronicle: Cut-Point Replay for Regression Testing of LLM Agents* | 运行侧做法的最近邻；§4.3 悬置判定之一 | **未取全文** | 原稿书目 |
 | L5 | arXiv 2607.15684，*Understanding Agent-Reactive Bugs at the Model-Harness Boundary* | 五种缓解模式逐字（§3 末）；"编码到存在一个合并的 PR 为止"（§4.1） | 全文一手 | 本项目一手 |
-| L6 | arXiv 2611.39113，*Repairing Model Context Protocol Software: Fix Patterns, Benchmark, and Agent Evaluation* | 两级分工逐字与碎片化计数（§3 末、§5 第二个点名对象）；对象划界（§4.1） | 抽读到可判层级 | 本项目一手 |
+| L6 | arXiv 2611.39113，*Repairing Model Context Protocol Software: Fix Patterns, Benchmark, and Agent Evaluation* | 两级分工逐字与碎片化计数（§3 末、§5 第二个点名对象）；对象划界（§4.1） | 全文一手 | 本项目一手 |
 | L7 | arXiv 2607.28871，*Validation Evidence in LLM Repair Agents* | 三态重放退化成两格；构造效度那句逐字（§4.2） | 抽读到可判层级 | 本项目一手 |
 | L8 | arXiv 2607.00990，*SWE-Doctor*（多面复现测试） | 面取自 issue 报告那句逐字（§4.1） | 全文一手 | 本项目一手 |
 | L9 | arXiv 2608.08239，*The Replay Gap* | 环境层重放可靠那句逐字；噪声地板那句逐字与它自己的限定（§7.3） | 全文一手 | 本项目一手 |
@@ -349,7 +349,7 @@
 
 **L2 的 artifact 级旁证，带两条限定。** 该文 §III-D 的散文写明每条可复用记录含 *"a natural language description of the task conditions under which the repair applies or does not apply"*；而公开发布版 `main` 分支上，`OperatorDefinition` 的字段里没有"这个动作什么时候才该生效"这一项，`build_memory_entry()` 产出的键里最接近适用条件的是 `improved_ids` / `regressed_ids`，即一串任务 id。两条限定：本项目**无法核实该分支是不是产出论文结果的那一版**；散文与发布版制品之间的这处不一致只作"这个位置在落地时是一串外延而不是一条规则"的旁证，正文只引散文。
 
-**覆盖检查。** 评审会期待的几条线里，L2 与 L3 已读到全文并相应改写；仍只能条件性处理的是 L4，另有四条只有原稿书目（L14、L20、L21、L23）。按本项目规则，相邻工作是否已经回答某一问只能建立在全文上，所以这五条进附录 D 的阻塞项清单。本研究的文献检索召回率未知：有几篇直接相关的工作是在外部提示下才补入的，失败类型是检索召回不足，与"把词频缺席当证据"是两种不同的错。
+**覆盖检查。** 评审会期待的几条线里，L2 与 L3 已读到全文并相应改写；仍只能条件性处理的是 L4，另有五条只有原稿书目（L14、L20、L21、L22、L23）。按本项目规则，相邻工作是否已经回答某一问只能建立在全文上，所以这六条进附录 D 的阻塞项清单。本研究的文献检索召回率未知：有几篇直接相关的工作是在外部提示下才补入的，失败类型是检索召回不足，与"把词频缺席当证据"是两种不同的错。
 
 ## 附录 C：合并记录
 

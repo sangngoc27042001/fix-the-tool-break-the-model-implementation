@@ -46,7 +46,7 @@ ROADMAP §7 的已固定事实里与本方向直接相关的三条：qwen-code H
 
 | 层 | 谁测的 | 结果 |
 |---|---|---|
-| 运行时捕获的 prompt / execution policy **文本** | Paixão 2610.37332（全文） | 逐字 *"Execution policy text … **did not shrink between any agent's earliest and latest captured releases** and grew by 3,400 characters in Qwen Code"* |
+| 运行时捕获的 prompt / execution policy **文本** | Paixão 2610.37332（**抽读到可判层级**，非全文） | 逐字 *"Execution policy text … **did not shrink between any agent's earliest and latest captured releases** and grew by 3,400 characters in Qwen Code"* |
 | 源码里的**安全威胁模式表** | 本项目 D7（一手） | **42 → 36，是减少**，删的多是结构判据，理由 *"reduce FPs"* |
 | 版本历史里的 **per-provider 兼容性特例增删事件** | **本方向** | 收敛事件存在（≥7 次），但存活 46–64 天；净曲线单调上升 |
 

@@ -52,7 +52,7 @@ Definition: LLM-dependent harness = harness code with a data or control dependen
 > *"mining historical bug-fixing commits and retaining bugs whose patches involve LDH code"*
 > *"we retain only bugs that cannot be exposed by any test in the buggy revision"*
 
-🔴 **The rule newly obtained this round, which classes the event Paper 4 sets out to measure as a false positive (§8.1):**
+🔴 **The rule newly obtained this round for §4.2 of Paper 4, which classes the event Paper 4 sets out to measure as a false positive (§8.1):**
 > *"Manual review identified typical false positives arising from fixtures that violated production-side agent-harness contracts or **assertions that assumed unsupported behavior**. ... fixtures and mocks must preserve production-established contracts to help the test reach the target in a valid way, and **must not demand behavior beyond existing contracts**."*
 
 Its two false-positive instances, verbatim, which must be quoted alongside the sentence above:
@@ -91,7 +91,7 @@ Construction facts: unit = one bug report; 255 manually labelled reports; outcom
 Object boundary: excludes *"repositories that use MCP solely as a client, proxy, framework, or in tests"*.
 Two further claims Paper 4 cedes: *"Removing the symptom instead of repairing the behavior."*; *"A patch can satisfy incomplete tests while failing to restore the behavior required by the original issue, a longstanding concern in automated program repair."*
 Construction facts: the Phase I unit = one verified issue–repair record; 221 fix-bearing issues → 197 localizable repairs; 10 groups × 60 action patterns; prevalence disclaimed twice.
-【◐ read to a judgeable level, first-hand in this project】
+【✓ full text, first-hand in this project (30,808 words; see `../10-literature/fulltext-four-missed-papers-2026-12-12.md` §2)】
 
 ### L7 · arXiv **2607.28871**, *Validation Evidence in LLM Repair Agents*
 
@@ -259,7 +259,9 @@ Construction facts: the only measurement touching the abstraction levels is Pass
 | **L22** | arXiv **2506.10484**, *ExpeRepair* | Using concrete cases and abstract experience together has already been done, so Paper 4 must not present it as a new method | **✗ full text not obtained** |
 | **L23** | Hongwei Li, Yongjun Wang, *Big Data and Cognitive Computing* 10(2):60, DOI 10.3390/bdcc10020060 | Cause-indexed repair patterns, plus static issue context, natural-language suggestions and human evaluation | **✗ full text not obtained** |
 
-**Combined consequence**: L2 and L3 were read in full this round (see the previous section), which **clears three blocking items**; the full text is still missing for L4, L14, L20, L21, L22 and L23. Of these, **L20 and L21 have the highest priority**: in the comparison-table column "was the relocation you looked at carried out by the maintainer", they are the only two ◐, and that column is where Paper 4 lands. Under this project's rule, nothing is written about what any of these works fails to do.
+> **Note on the numbering**: the L numbers in this file **have gaps; there is no L16, L17 or L19**. The gaps come from three candidates deleted during the evidence work. They are **not renumbered**, because the proposals and the other quote indexes already cross-reference the current numbers, and a missing number does not stand for missing content.
+
+**Combined consequence**: L2 and L3 were read in full this round (see the previous section), and the clearing of the third, **L6 (arXiv 2611.39113)**, is recorded in the quote index of Paper 1, so **all three blocking items are now cleared**; the full text is still missing for L4, L14, L20, L21, L22 and L23. Of these, **L20 and L21 have the highest priority**: in the comparison-table column "was the relocation you looked at carried out by the maintainer", they are the only two ◐, and that column is where Paper 4 lands. Under this project's rule, nothing is written about what any of these works fails to do.
 
 ---
 

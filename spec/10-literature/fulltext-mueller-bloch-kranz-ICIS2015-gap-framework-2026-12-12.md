@@ -20,6 +20,7 @@
 **另外两条原文事实**：
 - 它细化的是 **Jacobs (2011)**，而且**Jacobs 的两个子类在数据里找不到** —— 逐字：*"Two sub-categories proposed by Jacobs (2011), **theoretical conflict and provocative exception, could not be identified**. Hence, six types of research gaps emerged from the data."*
 - 另有一个与六类并列的主类 **Presentation**（parallel 21 / sequential 30），**它不是 gap 类型，是「怎么把 gap 写进论文」**。Miles 的「七类」把这个两层结构压平了。
+  ⚠️ **21 / 30 的分母不是 40（2026-12-12 核）**：21 + 30 = **51 > 40 篇文献综述**，所以这两个数**不可能是对那 40 篇的划分**。合法的读法至少有两种：(a) 分析单位不是综述而是别的（例如每个 gap 的呈现方式，分母落在 555 一侧）；(b) 一篇综述可以同时用两种呈现（不互斥），51 自然大于 40。**本记录没有抄下是哪一种。** ⚠️ **待核：Presentation 的 parallel 21 / sequential 30 的分析单位与分母是什么？** **引用时不得写成「40 篇里 21 篇用 parallel」。**（对照：六类 gap 那张表是干净的划分 —— 467+36+31+11+7+3 = **555**，六个百分比与 555 逐一吻合。）
 
 ---
 

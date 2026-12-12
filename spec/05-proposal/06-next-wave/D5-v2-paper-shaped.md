@@ -248,7 +248,7 @@ coding agent 是个例外，而且是一个不完美的例外。它们通过公�
 | §7 问题在仓库外被解决 | cline#8714 从未在代码里被修，Venice.ai 自行加上 `developer` 支持，报告者原话 *"I also raised this issue with Venice.ai, and they've added support for the `developer` role ... As a result, **you'll no longer be able to reproduce this specific issue**"*。**关闭时 `state_reason = completed`，而 12 条时间线事件里零个 `cross-referenced`、零个关联 PR、零个 `referenced` 提交** —— 即「completed」与「有补丁」在记录上并不同义 | ✅ **一手（2026-12-12 经 issue API + timeline API 核实，引文逐字无误；此前为本项目地图转述）。** 另见 `D12-v2-paper-shaped.md` 附录 |
 | §8 最新 release 占累积量 0.001%–3.4% | 17 个仓库 / 8,575 个 release / 累积二进制资产下载 316,422,695 的普查。仍在发布者：codex 0.001%、qwen-code 0.000%、opencode 0.055%、crush 0.170%、goose 0.218%、cline 0.234%、claude-code 0.246%、gemini-cli 0.370%、zed 0.478%、copilot-cli 1.087%、kilocode 3.406%；已停更者：Roo-Code **10.376%**、plandex **40.260%** | 一手 |
 | §8 Paixão 普查规模 | **1,911 个合格 release / 1,886 个成功捕获**（两个数不同，不得混用）；五家 harness，从官方 npm 包枚举，端点重定向到本地 HTTP server | 摘要+方法（本人） |
-| §8 Paixão 全文不含 models.dev | 其「catalog」一词指提示词文本中的一个类别，与模型目录无关 | 阅读欠账一手核实 |
+| §8 Paixão 未见 models.dev（**抽读 + 关键词搜索所及，非全文通读**） | 其「catalog」一词指提示词文本中的一个类别，与模型目录无关 | 阅读欠账一手核实 |
 | §9 推送时刻会骗人 | `continuedev/continue` 的 `pushed_at` 为 2026-12-09，而默认分支最新提交为 2026-07-21；按提交时刻排序取最新的 8 个分支，**全部是依赖升级机器人的 `snyk-fix/*` 分支**。**判定仓库活跃一律用默认分支提交时刻** | 一手（自我纠错） |
 | §9 改名重定向 | `block/goose` 与 `aaif-goose/goose` 解析到同一个仓库 id **846698999**；`sst/opencode` 与 `anomalyco/opencode` 解析到同一个 id **975734319**（前者 301 重定向）。旧名查询仍返回 200，**记下的来源是错的而数据是对的** | 一手 |
 | §9 清单文件占累积量 31% | opencode 原始资产总量 151,284,093 中 47,213,217（**31.2%**）是自动更新清单（三个平台清单分别 20,430,463 / 18,123,981 / 8,658,773）—— 已安装客户端轮询，非安装动作。反例：copilot-cli 被剔除的 16,249,878 全部是校验和清单（543 个资产），而其单个平台二进制峰值只有 2,434 —— **该项目的校验和清单反而是最好的安装量代理** | 一手 |
