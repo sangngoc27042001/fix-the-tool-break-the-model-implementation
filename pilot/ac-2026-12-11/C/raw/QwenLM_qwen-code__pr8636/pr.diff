@@ -1,0 +1,586 @@
+diff --git a/packages/core/src/memory/paths.ts b/packages/core/src/memory/paths.ts
+index 68b2df039488..77788d12f48d 100644
+--- a/packages/core/src/memory/paths.ts
++++ b/packages/core/src/memory/paths.ts
+@@ -7,7 +7,12 @@
+ import * as fs from 'node:fs';
+ import * as path from 'node:path';
+ import { Storage } from '../config/storage.js';
+-import { QWEN_DIR, resolvePath, sanitizeCwd } from '../utils/paths.js';
++import {
++  QWEN_DIR,
++  realpathNearestExisting,
++  resolvePath,
++  sanitizeCwd,
++} from '../utils/paths.js';
+ import type { AutoMemoryType } from './types.js';
+ import { MEMORY_PROJECT_SCOPES } from './scopes.js';
+ 
+@@ -338,71 +343,6 @@ export function isManagedMemoryPath(
+   });
+ }
+ 
+-/**
+- * Follow a leading symlink chain at `inputPath` to its eventual target, even
+- * when that target does not exist yet (a dangling link).
+- *
+- * Security-load-bearing: `fs.existsSync` follows links and reports a dangling
+- * symlink as "missing". Relying on it lets an attacker pre-place
+- * `decoy.md -> .qwen/team-memory/leak.md` (target absent) so the path classifies
+- * OUTSIDE team memory and the secret scanner is skipped — while the real write
+- * follows the link INTO team memory. lstat/readlink (no-follow) resolve the link
+- * target so classification matches where the bytes will actually land.
+- */
+-function resolveLeafSymlink(inputPath: string): string {
+-  const maxHops = 40; // POSIX SYMLOOP_MAX
+-  let current = path.resolve(inputPath);
+-  for (let i = 0; i < maxHops; i++) {
+-    let stat: fs.Stats;
+-    try {
+-      stat = fs.lstatSync(current);
+-    } catch {
+-      return current; // missing or unreadable — nothing left to follow
+-    }
+-    if (!stat.isSymbolicLink()) {
+-      return current;
+-    }
+-    const target = fs.readlinkSync(current);
+-    if (path.isAbsolute(target)) {
+-      current = target;
+-    } else {
+-      // Resolve relative targets against the link's real parent so an
+-      // intermediate directory symlink can't mis-resolve the target.
+-      let parent: string;
+-      try {
+-        parent = fs.realpathSync(path.dirname(current));
+-      } catch {
+-        parent = path.dirname(current);
+-      }
+-      current = path.resolve(parent, target);
+-    }
+-  }
+-  return current; // chain too deep — caller still range-checks the result
+-}
+-
+-function realpathNearestExisting(inputPath: string): string {
+-  // Resolve a leading (possibly dangling) symlink first so a dangling link into
+-  // team memory is classified by its target, not treated as a plain missing file.
+-  const resolved = resolveLeafSymlink(inputPath);
+-  const missingSegments: string[] = [];
+-  let current = resolved;
+-
+-  while (!fs.existsSync(current)) {
+-    const parent = path.dirname(current);
+-    if (parent === current) {
+-      return resolved;
+-    }
+-    missingSegments.unshift(path.basename(current));
+-    current = parent;
+-  }
+-
+-  try {
+-    return path.join(fs.realpathSync(current), ...missingSegments);
+-  } catch {
+-    return resolved;
+-  }
+-}
+-
+ /**
+  * True if the path lives in EITHER the project-level memory root for the
+  * given project OR the user-level memory root. Used by the extraction
+diff --git a/packages/core/src/tools/file-read-permission.test.ts b/packages/core/src/tools/file-read-permission.test.ts
+new file mode 100644
+index 000000000000..17113be61f45
+--- /dev/null
++++ b/packages/core/src/tools/file-read-permission.test.ts
+@@ -0,0 +1,232 @@
++/**
++ * @license
++ * Copyright 2025 Qwen
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import {
++  afterAll,
++  afterEach,
++  beforeAll,
++  beforeEach,
++  describe,
++  expect,
++  it,
++  vi,
++} from 'vitest';
++import type { Config } from '../config/config.js';
++import { Storage } from '../config/storage.js';
++import { clearAutoMemoryRootCache } from '../memory/paths.js';
++import { WorkspaceContext } from '../utils/workspaceContext.js';
++import { getFileReadDefaultPermission } from './file-read-permission.js';
++
++const skipOnWindows = process.platform === 'win32';
++
++/**
++ * Layout built once for the whole suite. The temp base is realpath'd up front
++ * so assertions do not depend on macOS resolving `/var` to `/private/var`
++ * partway through a comparison.
++ */
++interface Layout {
++  base: string;
++  workspace: string;
++  projectTempDir: string;
++  projectDir: string;
++  globalTempDir: string;
++  userSkillsDir: string;
++  userExtensionsDir: string;
++  plansDir: string;
++  memoryBaseDir: string;
++  /** Outside the workspace and outside every allow-listed root. */
++  secretsDir: string;
++  secretFile: string;
++}
++
++let layout: Layout;
++let originalMemoryBaseDir: string | undefined;
++
++function makeConfig(overrides: { plansDir?: string } = {}): Config {
++  const workspaceContext = new WorkspaceContext(layout.workspace);
++  return {
++    getWorkspaceContext: () => workspaceContext,
++    getTargetDir: () => layout.workspace,
++    getPlansDir: () => overrides.plansDir ?? layout.plansDir,
++    storage: {
++      getProjectTempDir: () => layout.projectTempDir,
++      getProjectDir: () => layout.projectDir,
++      getUserSkillsDirs: () => [layout.userSkillsDir],
++    },
++  } as unknown as Config;
++}
++
++function permissionFor(requestedPath: string) {
++  return getFileReadDefaultPermission(makeConfig(), requestedPath);
++}
++
++beforeAll(() => {
++  const base = fs.realpathSync(
++    fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-file-read-perm-')),
++  );
++  layout = {
++    base,
++    workspace: path.join(base, 'workspace'),
++    projectTempDir: path.join(base, 'runtime', 'projects', 'p1', 'tmp'),
++    projectDir: path.join(base, 'runtime', 'projects', 'p1'),
++    globalTempDir: path.join(base, 'runtime', 'tmp'),
++    userSkillsDir: path.join(base, 'runtime', 'skills'),
++    userExtensionsDir: path.join(base, 'runtime', 'extensions'),
++    plansDir: path.join(base, 'runtime', 'plans'),
++    memoryBaseDir: path.join(base, 'runtime', 'memory-base'),
++    secretsDir: path.join(base, 'secrets'),
++    secretFile: path.join(base, 'secrets', 'credentials'),
++  };
++
++  for (const dir of [
++    layout.workspace,
++    layout.projectTempDir,
++    path.join(layout.projectDir, 'subagents'),
++    layout.globalTempDir,
++    layout.userSkillsDir,
++    layout.userExtensionsDir,
++    layout.plansDir,
++    layout.memoryBaseDir,
++    layout.secretsDir,
++  ]) {
++    fs.mkdirSync(dir, { recursive: true });
++  }
++  fs.writeFileSync(layout.secretFile, 'SENTINEL-SECRET', 'utf8');
++
++  // Keep the auto-memory branch hermetic: point it at an empty temp base so no
++  // candidate below can accidentally land inside a real ~/.qwen/memories.
++  originalMemoryBaseDir = process.env['QWEN_CODE_MEMORY_BASE_DIR'];
++  process.env['QWEN_CODE_MEMORY_BASE_DIR'] = layout.memoryBaseDir;
++  clearAutoMemoryRootCache();
++});
++
++afterAll(() => {
++  if (originalMemoryBaseDir === undefined) {
++    delete process.env['QWEN_CODE_MEMORY_BASE_DIR'];
++  } else {
++    process.env['QWEN_CODE_MEMORY_BASE_DIR'] = originalMemoryBaseDir;
++  }
++  clearAutoMemoryRootCache();
++  fs.rmSync(layout.base, { recursive: true, force: true });
++});
++
++beforeEach(() => {
++  vi.spyOn(Storage, 'getGlobalTempDir').mockReturnValue(layout.globalTempDir);
++  vi.spyOn(Storage, 'getUserExtensionsDir').mockReturnValue(
++    layout.userExtensionsDir,
++  );
++});
++
++afterEach(() => {
++  vi.restoreAllMocks();
++});
++
++describe('getFileReadDefaultPermission', () => {
++  describe('baseline containment', () => {
++    it('allows a real file inside the workspace', () => {
++      const file = path.join(layout.workspace, 'src.ts');
++      fs.writeFileSync(file, 'x', 'utf8');
++      expect(permissionFor(file)).toBe('allow');
++    });
++
++    it('allows a real file inside an allow-listed root', () => {
++      const file = path.join(layout.projectTempDir, 'scratch.txt');
++      fs.writeFileSync(file, 'x', 'utf8');
++      expect(permissionFor(file)).toBe('allow');
++    });
++
++    it('allows a not-yet-created file under a real allow-listed root', () => {
++      // The nearest-existing walk must not downgrade a legitimate root just
++      // because the leaf is absent — write/edit pre-reads hit this constantly.
++      expect(
++        permissionFor(path.join(layout.projectTempDir, 'absent.txt')),
++      ).toBe('allow');
++    });
++
++    it('asks for a plain file outside every root', () => {
++      expect(permissionFor(layout.secretFile)).toBe('ask');
++    });
++
++    it('asks for a missing file outside every root', () => {
++      expect(permissionFor(path.join(layout.secretsDir, 'absent'))).toBe('ask');
++    });
++  });
++
++  // The regression this suite exists for. A lexical `path.resolve` classifies
++  // a symlink by where it SITS, and every root below is agent-writable — so
++  // the old check handed out a silent `allow` for any file on the host, with
++  // no confirmation prompt at all.
++  describe.skipIf(skipOnWindows)(
++    'symlinks planted inside an allow-listed root',
++    () => {
++      const roots: Array<[string, () => string]> = [
++        ['project-temp-dir', () => layout.projectTempDir],
++        ['subagents-dir', () => path.join(layout.projectDir, 'subagents')],
++        ['global-temp-dir', () => layout.globalTempDir],
++        ['user-skills-dir', () => layout.userSkillsDir],
++        ['user-extensions-dir', () => layout.userExtensionsDir],
++        ['plans-dir', () => layout.plansDir],
++      ];
++
++      it.each(roots)('asks for a file symlink under the %s', (name, root) => {
++        const link = path.join(root(), `escape-${name}`);
++        fs.symlinkSync(layout.secretFile, link);
++        expect(permissionFor(link)).toBe('ask');
++      });
++
++      it('asks when a directory symlink is traversed', () => {
++        const link = path.join(layout.globalTempDir, 'dirlink');
++        fs.symlinkSync(layout.secretsDir, link, 'dir');
++        expect(permissionFor(path.join(link, 'credentials'))).toBe('ask');
++      });
++
++      it('asks for a dangling symlink whose target is outside', () => {
++        // fs.existsSync() follows links and reports a dangling one as missing,
++        // so a naive nearest-existing walk would stop at the root and allow it.
++        const link = path.join(layout.plansDir, 'dangling');
++        fs.symlinkSync(path.join(layout.secretsDir, 'not-yet-created'), link);
++        expect(permissionFor(link)).toBe('ask');
++      });
++
++      it('asks for a not-yet-created file behind an escaping dir symlink', () => {
++        const realNested = path.join(layout.base, 'real-nested');
++        fs.mkdirSync(realNested, { recursive: true });
++        const link = path.join(layout.globalTempDir, 'nested');
++        fs.symlinkSync(realNested, link, 'dir');
++        expect(permissionFor(path.join(link, 'new.txt'))).toBe('ask');
++      });
++    },
++  );
++
++  describe.skipIf(skipOnWindows)(
++    'symlinked roots still match, because both sides are canonicalized',
++    () => {
++      it('allows a file reached through a symlinked allow-listed root', () => {
++        const realRoot = path.join(layout.base, 'real-plans');
++        fs.mkdirSync(realRoot, { recursive: true });
++        const file = path.join(realRoot, 'plan.md');
++        fs.writeFileSync(file, 'x', 'utf8');
++
++        const linkedPlans = path.join(layout.base, 'linked-plans');
++        fs.symlinkSync(realRoot, linkedPlans, 'dir');
++        const config = makeConfig({ plansDir: linkedPlans });
++
++        // Requested by real path while the configured root is the symlink.
++        expect(getFileReadDefaultPermission(config, file)).toBe('allow');
++        // ...and by the symlink while the file resolves to the real path.
++        expect(
++          getFileReadDefaultPermission(
++            config,
++            path.join(linkedPlans, 'plan.md'),
++          ),
++        ).toBe('allow');
++      });
++    },
++  );
++});
+diff --git a/packages/core/src/tools/file-read-permission.ts b/packages/core/src/tools/file-read-permission.ts
+index 323268e9e75a..5e6992a31b39 100644
+--- a/packages/core/src/tools/file-read-permission.ts
++++ b/packages/core/src/tools/file-read-permission.ts
+@@ -9,18 +9,28 @@ import type { Config } from '../config/config.js';
+ import { Storage } from '../config/storage.js';
+ import { isAnyAutoMemPath } from '../memory/paths.js';
+ import type { PermissionDecision } from '../permissions/types.js';
+-import { isSubpaths } from '../utils/paths.js';
++import { isSubpaths, realpathNearestExisting } from '../utils/paths.js';
+ 
+ export function getFileReadDefaultPermission(
+   config: Config,
+   requestedPath: string,
+ ): PermissionDecision {
+-  const filePath = path.resolve(requestedPath);
++  // Every allowed root below is agent-writable, so a lexical check classifies
++  // a planted `link -> ~/.aws/credentials` by where it sits and grants 'allow'
++  // with no prompt. Keep the leading path.resolve: it collapses `..` before any
++  // link is followed, matching how the read tools resolve before opening, so
++  // the decision and the open agree on which bytes are meant.
++  const filePath = realpathNearestExisting(path.resolve(requestedPath));
+   const workspaceContext = config.getWorkspaceContext();
+ 
+   // SYNC: Keep these base roots and the auto-memory check below aligned with
+   // AcpAgent.buildAcpLocalReadRoots' mirrored ReadFileTool group. ACP may
+   // append fallback-only roots after that group.
++  //
++  // Roots are canonicalized too: resolving only the candidate would cost an
++  // extra prompt whenever a root sits behind a symlink (macOS /var). Safe here
++  // because these roots are anchored in the user's home / runtime dir, never
++  // derived from repo-tracked contents.
+   const allowedRoots = [
+     config.storage.getProjectTempDir(),
+     // Background subagent transcripts live under <projectDir>/subagents/ and
+@@ -35,7 +45,7 @@ export function getFileReadDefaultPermission(
+     // back must not stall on a confirmation prompt. The dir holds only
+     // session plan files, never credentials or settings.
+     config.getPlansDir(),
+-  ];
++  ].map(realpathNearestExisting);
+ 
+   if (
+     workspaceContext.isPathWithinWorkspace(filePath) ||
+@@ -44,6 +54,13 @@ export function getFileReadDefaultPermission(
+     // (per-project + user-level under ~/.qwen/memories/) — never the
+     // broad getMemoryBaseDir() — to avoid exposing sensitive ~/.qwen
+     // files such as settings.json or OAuth credentials.
++    //
++    // Asymmetric with allowedRoots on purpose: the candidate is canonicalized
++    // but the memory roots stay lexical. In local-memory mode that root sits
++    // under a repo-tracked `.qwen/`, so canonicalizing it would let a checked-in
++    // `.qwen -> /outside` relocate the allowed root — see
++    // getAutoMemoryTrustedAnchor. Candidate-only is fail-closed and still
++    // refuses a link planted inside the root.
+     isAnyAutoMemPath(filePath, config.getTargetDir())
+   ) {
+     return 'allow';
+diff --git a/packages/core/src/utils/paths.test.ts b/packages/core/src/utils/paths.test.ts
+index c77337dabce1..d403934d3f79 100644
+--- a/packages/core/src/utils/paths.test.ts
++++ b/packages/core/src/utils/paths.test.ts
+@@ -28,6 +28,7 @@ import {
+   tildeifyPath,
+   expandHomeDir,
+   getProjectHash,
++  realpathNearestExisting,
+   _resetValidatePathCacheForTest,
+ } from './paths.js';
+ import type { Config } from '../config/config.js';
+@@ -775,6 +776,102 @@ describe('formatDisplayPath', () => {
+   });
+ });
+ 
++describe('realpathNearestExisting', () => {
++  let root: string;
++
++  beforeAll(() => {
++    // realpathSync the base itself so assertions do not trip over macOS's
++    // /var -> /private/var symlink.
++    root = fs.realpathSync(
++      fs.mkdtempSync(path.join(os.tmpdir(), 'realpath-nearest-')),
++    );
++    fs.mkdirSync(path.join(root, 'real'), { recursive: true });
++    fs.writeFileSync(path.join(root, 'real', 'file.txt'), 'x', 'utf8');
++  });
++
++  afterAll(() => {
++    fs.rmSync(root, { recursive: true, force: true });
++  });
++
++  it('returns an existing path canonicalized', () => {
++    const target = path.join(root, 'real', 'file.txt');
++    expect(realpathNearestExisting(target)).toBe(target);
++  });
++
++  it('appends segments that do not exist yet to the resolved prefix', () => {
++    expect(realpathNearestExisting(path.join(root, 'real', 'a', 'b.txt'))).toBe(
++      path.join(root, 'real', 'a', 'b.txt'),
++    );
++  });
++
++  it('returns the lexical path when no ancestor can be resolved', () => {
++    const absent = path.resolve(path.sep, 'no', 'such', 'ancestor', 'x');
++    expect(realpathNearestExisting(absent)).toBe(absent);
++  });
++
++  it.skipIf(process.platform === 'win32')(
++    'follows a symlink to its target',
++    () => {
++      const link = path.join(root, 'link-to-file');
++      fs.symlinkSync(path.join(root, 'real', 'file.txt'), link);
++      expect(realpathNearestExisting(link)).toBe(
++        path.join(root, 'real', 'file.txt'),
++      );
++    },
++  );
++
++  it.skipIf(process.platform === 'win32')(
++    'follows a dangling symlink to its non-existent target',
++    () => {
++      // fs.existsSync() follows links and reports a dangling one as missing,
++      // so a naive nearest-existing walk would classify this by where the
++      // link sits rather than where it points.
++      const link = path.join(root, 'dangling');
++      fs.symlinkSync(path.join(root, 'real', 'absent.txt'), link);
++      expect(realpathNearestExisting(link)).toBe(
++        path.join(root, 'real', 'absent.txt'),
++      );
++    },
++  );
++
++  it.skipIf(process.platform === 'win32')(
++    'resolves an intermediate directory symlink',
++    () => {
++      const dirLink = path.join(root, 'dirlink');
++      fs.symlinkSync(path.join(root, 'real'), dirLink, 'dir');
++      expect(realpathNearestExisting(path.join(dirLink, 'file.txt'))).toBe(
++        path.join(root, 'real', 'file.txt'),
++      );
++      expect(realpathNearestExisting(path.join(dirLink, 'absent.txt'))).toBe(
++        path.join(root, 'real', 'absent.txt'),
++      );
++    },
++  );
++
++  it.skipIf(process.platform === 'win32')(
++    'resolves a relative symlink target against the real parent of the link',
++    () => {
++      const link = path.join(root, 'real', 'rel-link');
++      fs.symlinkSync('file.txt', link);
++      expect(realpathNearestExisting(link)).toBe(
++        path.join(root, 'real', 'file.txt'),
++      );
++    },
++  );
++
++  it.skipIf(process.platform === 'win32')(
++    'gives up safely on a symlink cycle instead of looping forever',
++    () => {
++      const a = path.join(root, 'cycle-a');
++      const b = path.join(root, 'cycle-b');
++      fs.symlinkSync(b, a);
++      fs.symlinkSync(a, b);
++      // Bounded by SYMLOOP_MAX hops; the caller still range-checks the result.
++      expect(() => realpathNearestExisting(a)).not.toThrow();
++    },
++  );
++});
++
+ describe('shortenPath', () => {
+   const sep = path.sep;
+   const sepForRegex = sep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+diff --git a/packages/core/src/utils/paths.ts b/packages/core/src/utils/paths.ts
+index e20f955d3ef4..a90c9adb9ed3 100644
+--- a/packages/core/src/utils/paths.ts
++++ b/packages/core/src/utils/paths.ts
+@@ -412,6 +412,80 @@ export function isSubpaths(parentPath: string[], childPath: string): boolean {
+   return parentPath.some((p) => isSubpath(p, childPath));
+ }
+ 
++/**
++ * Follow a leading symlink chain at `inputPath` to its eventual target, even
++ * when that target does not exist yet (a dangling link).
++ *
++ * Security-load-bearing: `fs.existsSync` follows links and reports a dangling
++ * symlink as "missing". Relying on it lets an attacker pre-place
++ * `decoy -> /outside/secret` (target absent) so the path classifies OUTSIDE the
++ * allowed root — while the real operation follows the link INTO it. lstat/readlink
++ * (no-follow) resolve the link target so classification matches where the bytes
++ * actually come from or land.
++ */
++function resolveLeafSymlink(inputPath: string): string {
++  const maxHops = 40; // POSIX SYMLOOP_MAX
++  let current = path.resolve(inputPath);
++  for (let i = 0; i < maxHops; i++) {
++    let stat: fs.Stats;
++    try {
++      stat = fs.lstatSync(current);
++    } catch {
++      return current; // missing or unreadable — nothing left to follow
++    }
++    if (!stat.isSymbolicLink()) {
++      return current;
++    }
++    const target = fs.readlinkSync(current);
++    if (path.isAbsolute(target)) {
++      current = target;
++    } else {
++      // Resolve relative targets against the link's real parent so an
++      // intermediate directory symlink can't mis-resolve the target.
++      let parent: string;
++      try {
++        parent = fs.realpathSync(path.dirname(current));
++      } catch {
++        parent = path.dirname(current);
++      }
++      current = path.resolve(parent, target);
++    }
++  }
++  return current; // chain too deep — caller still range-checks the result
++}
++
++/**
++ * Canonicalize `inputPath` as far as the filesystem allows: resolve symlinks
++ * across the existing prefix, then re-append the segments that do not exist
++ * yet. Never throws — an unresolvable path degrades to its lexical form.
++ *
++ * Callers deciding containment must canonicalize the root the same way unless
++ * that root is partly derived from repo-tracked contents, in which case
++ * resolving it would let a checked-in symlink relocate the boundary.
++ */
++export function realpathNearestExisting(inputPath: string): string {
++  // Resolve a leading (possibly dangling) symlink first so a dangling link into
++  // an allowed root is classified by its target, not treated as a missing file.
++  const resolved = resolveLeafSymlink(inputPath);
++  const missingSegments: string[] = [];
++  let current = resolved;
++
++  while (!fs.existsSync(current)) {
++    const parent = path.dirname(current);
++    if (parent === current) {
++      return resolved;
++    }
++    missingSegments.unshift(path.basename(current));
++    current = parent;
++  }
++
++  try {
++    return path.join(fs.realpathSync(current), ...missingSegments);
++  } catch {
++    return resolved;
++  }
++}
++
+ /**
+  * Resolves a path with tilde (~) expansion and relative path resolution.
+  * Handles tilde expansion for home directory and resolves relative paths
