@@ -1,6 +1,8 @@
 # 修复被复用之后，哪些场景最值得先测？—— 逐字引文、阅读层级与引用台账 / Verbatim quote index, reading levels and citation ledger
 
-**中英两版共用这一份**（`PAPER4-repair-scope-testing-zh.md` / `-en.md`）。两份正文只引关键的几条，精确引文全部在这里。
+**本台账与现行稿共用**（`PAPER4-repair-scope-testing-zh.md`；**与之对应的英文稿尚未跟进**，`-en.md` 的上一版在 `history/`）。正文只引关键的几条，精确引文全部在这里。
+
+> **怎么读这里的 🔴 和「让出」。** 这些标记记的是**引用义务** —— 这一点别人先说过、或别人的器材是现成的，所以要引、要复用。**它们不等于方向被占。** 一个方向是否被占，必须按 `../00-active/Research_Gap研究缺口判断指南.md` 的五个问题逐篇判，且与判「没人做过」用同一套证据门槛；2026-12-16 的逐篇重判见 `../10-literature/重判-按指南五问-2026-12-16.md`，结论是**17 篇全文中研究问题与本研究相交的为 0 篇**。把器材相似读成方向被做过，是这份台账最容易引发的误读。
 This single index is shared by both language versions. Quotes are English in both; reading levels are stated per source.
 
 > **术语约定 / terminology.** 正文量的那个东西叫**修复适用范围（repair scope）**：一个版本在一个输入域上实际触发某动作的场景集合。邻近工作对“这条经验什么时候能用”各有各的叫法 —— `applicability conditions`、`repair conditions`、`task conditions` —— **引他们的词时一律照他们的词写，逐字引文内部一个字母不改**；量我们的量时写修复适用范围。两者的区别本身是一条证据，不是一处术语不统一。
@@ -241,6 +243,142 @@ L3 的 prompt 模板把 `applicability conditions` 列为九项必填输出的�
 ⚠️ **对它只能用「这个结果变量在构造上不可分解」关门，不能说它的真值更弱。**
 【✓ **全文一手（含全部附录与三组 prompt 模板）**，2026-12-12】
 
+### L25 · *Testora: Using Natural Language Intent to Detect Behavioral Regressions*, ICSE 2026（arXiv **2503.18597v3**, DOI 10.1145/3744916.3764527，单作者 Michael Pradel, CISPA）
+
+**阅读层级（照抄，不许简化）：** **全文一手** —— `https://arxiv.org/html/2503.18597v3`，9,973 词，§1–§6 与 Data Availability 逐字读完。同时必须注明三件没看的：**Figure 2 / 7 / 8 是图像，未查看**（本项目关于其 §3.5 的结论来自正文叙述，不是读图）；**Table 2 的 30 行是结构化提取，不是行文精读**；**ICSE camera-ready PDF 未下载，未与 arXiv v3 逐字比对**（「v3 即录用版」是推断，不是验证）。ACM DOI 返回 **403 Forbidden —— 是 bot 拦截，不是收费墙，ACM 侧 open/paywall 状态未确认**。
+Reading level: full text of arXiv v3 read verbatim (§1–§6 and Data Availability); Figures 2/7/8 not viewed as images; Table 2 structurally extracted, not close-read; the ICSE camera-ready PDF was not downloaded or compared against v3. The ACM DOI returns 403 Forbidden, which is bot blocking; whether ACM serves it open or paywalled is unconfirmed.
+
+🔴 **必须让出的优先权（正文 §3.3 引为既成事实）/ the priority that must be ceded：**
+
+> *"We are the first to present the idea of using natural language artifacts associated with a code change as the basis for a regression testing oracle."*（§1）
+
+**本文的独立契约是这条路线的下游。** delta 只能定在两处构造性的：(i) **输出等价关系** —— 它只有精确字符串相等，并把非确定性整类丢弃；(ii) **把适用范围从自由文本提升为一个被表示、被测量的量**。
+⛔ **不许**把 delta 定在「它没做 agent harness」（语料差异，扩语料即可）或「它没做排序」（artifact 里有未评估的排序实现）。
+
+🔴 **它自己划的语料界（正文 §3.1 引）/ its own corpus boundary：**
+
+> *"Libraries: ... we discard projects that are end-user applications, frameworks, and tutorial-style projects."*（§3.1；§4.1 再自限到接口定义清楚的 API）
+
+它自己把编程智能体的 harness 留在了界外 —— 这是「自划界」那一段的第四个实例。
+
+🔴 **范围信息的唯一入口（正文 §3.3 引）/ the only way scope information enters：**
+
+> *"Consider the stated purpose and logical implications of the PR"*（artifact 的 Q5）
+
+⛔ **措辞必须照这句写，不许写成「Testora 看不见范围」** —— 上面这半句评审能拿来反驳。正确措辞：**范围信息可以作为自由文本进入它的 oracle，但从不被表示、从不被隔离、从不被测量，因此它不产出任何关于范围的量。**
+Scope information can enter its oracle as free text, but is never represented, never isolated and never measured; it therefore produces no quantity about scope.
+
+**五道排除，不是等价关系（正文 §3.3 承重，逐条带节号）：** 生成测试时 prompt 禁止 non-determinism（§2.4.2）→ 精确字符串相等（§2.5）→ 两边都抛异常的用例丢弃（§2.5 step 1）→ 复跑杀 flaky（§2.5 step 2）→ 人工复核 Q1/Q2 把 minor 与非确定性差异归入 intended（§2.6.2）。**它的 Q2 在本项目的场景里必须反过来问**：它问「这个差异是不是非确定性造成的？是 ⇒ intended ⇒ 丢弃」，而在我们的场景里非确定性是全集，照搬等于把样本丢光；要换成「两个输出是不是落在同一个可接受集合里」。**而它没有「可接受输出集合」这个概念**：`SelectExpectedBehaviorPrompt` 强制在两个输出里二选一，没有「都对」这个选项。
+
+**分母与规模：** 1,274 个 PR → 749 过滤 → **525 详查** → 100 有行为差异；oracle 准确率另一个分母是 **164 条人工标注**；每个 PR 执行 76–135 次测试。
+
+**oracle 不能当判决器（正文 §4.5 引）：** 默认配置精确率 **55%** / 召回率 **67%**（GPT-4o-mini、multi-question），单标注者、无第二编码者、无 κ（§4.2 自陈 threat）。只能当候选筛选器或加弃判。**反直觉实测：multi-question 并不总赢** —— GPT-4o 上 single-question 的 F1 更高（**71% 对 53%**），作者选 multi-question 的理由是 precision/recall 更平衡。照搬这种多问结构必须自己做消融。
+
+**可借用的（正文 §4.4 引）：** §2.6.1 的九项 context pack，尤其是用 LSP 把被调函数的 docstring 拉进来当「这个调用合不合法」的判据。搬到本项目：把被改动路径对应的供应商兼容性文档与协议版本说明拉进来，当「这个请求形态在这个供应商、这个版本下合不合法」的判据。
+
+**RQ4 的具名弱基线（正文 §4.6）：** artifact 里有 `src/testora/prompts/PRRegressionBugRanking.py` 与 `RegressionFinder.py:555` 的 `filter_and_sort_prs_by_risk()`，让 LLM 只看 PR 标题给回归风险排序。三个限定必须同时写明：**released artifact 里是死代码**（该函数全文件只在第 555 行出现一次，无调用点）、**论文一字未提**、**没有任何 RQ 评估它**。正文记作「LLM 标题风险排序，按 [9] 的 artifact 实现、但该 artifact 未对其作评估」。
+
+**paper ↔ artifact 两处不一致（引用时按论文为准并注明）：** `select_expected_behavior()` 在代码里被真实调用（`RegressionFinder.py:524`），但**论文 §2 没描述这个组件**，§3.2 把这个区分写成人工完成的；artifact 默认 prompt 是 **V7**，文件头注释写它是为 **GPT-5** 优化的，而论文 Table 5 的数字是 GPT-4o-mini / GPT-4o / DeepSeek-R1 —— **要复现它的 precision/recall 必须用论文配置，不能跑 artifact 默认值。**
+
+### L4 · arXiv **2609.20625**, *Chronicle: Cut-Point Replay for Regression Testing of LLM Agents*（v1, cs.CL, 2026-09-17）
+
+**阅读层级（照抄，不许简化）：** **全文一手** —— 6 页全部正文 + 图表题注 + 参考文献 + Limitations + Ethics + Appendix A，26,215 字符，自行 `pdftotext` 抽取后逐行读完，PDF SHA-256 `be1488d443463c08bbc0ae76c9be1f8ce96e132efff0a50c812020d40f6ee6b6`。**Figure 1–5 为矢量/文字绘制，节点文字与题注逐字读到，但未将页面渲染成图片查看** —— 箭头方向、框线与空间排布是从节点文字顺序与题注推断的，不是看到的；**Figure 1 的代码块缩进为重建**。
+**书目纪律：** 作者 Tisha Chawla、Susheem Koul（equal contribution），页首机构印 **Microsoft**，但两个联系邮箱是校友邮箱（`@vitalum.ac.in`、`@alumni.bits-pilani.ac.in`）。**PDF 内无任何 venue 字样，按未见同行评审处理，不要写成 Microsoft 的工作。** artifact 风险高：`https://github.com/theagentplane/chronicle` 存在、MIT、26 stars、最后推送 2026-11-14、未归档 —— 自造重放器必被问「为什么不用它」。
+**论文列举 vs 实际评估两处落差，引用一律以 Limitations 为准：** §2 说一次 router change 被对着录制轨迹检验，而 Limitations 承认 fixture 里没有 routing（*"without the loops, retries, or multi-agent routing that motivate this work"*）；§2 说场景 *"derived from recorded failures rather than constructed"*，Limitations 说 *"The benchmark is small and **self-constructed**"*。
+
+🔴 **方法新颖性归它与更早的 Temporal（正文 §3.1 引为既成事实）：**
+
+> *"Its unit is the boundary: a point where the agent calls the model, calls a tool, or makes a routing decision, which is exactly where a rerun can diverge."*（§3）
+>
+> *"Each execution of a boundary, a crossing, is saved as an immutable envelope holding its input, its output, and the metadata needed to detect drift, such as the model version and sampling parameters."*（§3.1）
+>
+> *"Crossings are addressed by boundary name and occurrence, so a boundary crossed three times in a loop yields agent[1], agent[2], and agent[3]."*（§3.1）
+>
+> *"Temporal's replay tests also re-run changed workflow code against a recorded event history, and Chronicle adapts this selective-replay idea to agent boundaries, with indexed crossings and a freely chosen live set."*（§2）
+
+⛔ **因此不得在重放机制上主张新颖性** —— 链条是 Temporal → Chronicle → 本文。正文的写法是复用并扩展（streaming、并行工具调用、异常重抛、live boundary 接真模型），**不是「它不够用所以我们另造」**。
+
+🔴 **「不执行就判不了」已有数字，正文 §1.2 引为 prior art：**
+
+> *"A baseline that stubs every boundary with its recorded return never re-enters the tool, so its verdict cannot depend on the tool's code: the mock returns the recorded unsafe result whether or not a gate exists. On all 6 incidents it fails the unguarded code, the guarded fix, and the benign edit alike (Table 2)."*（§4〈Why cut-point, not per-boundary mocks〉）
+
+full-stub 两格：`Passes fix + benign edit 0/6`、`Mutants killed 0/192`。**差别措辞**：它证明的是不执行就判不了（因果链截断在工具之前）；本文测的是执行了、局部契约也过了，模型的后续自主决策仍然分叉 —— 它到不了那里，**因为它那里没有自主决策**。
+
+🔴 **它没做、而本文要做的（正文 §3.1 的四块增量 + 第五块）：**
+
+> *"Determinism here is partly by construction: the released agents replace the model with a deterministic stub, so we do not measure reproduction on a live non-deterministic provider."*（Limitations）
+>
+> *"a candidate fix is evaluated against the past incident rather than by steering a live run"*（§2）
+>
+> *"Evaluation is scoped to these 6 incidents; we do not claim reproduction rates for traces outside the suite."*（§4）
+
+四块增量：真实 harness 代码修复作为被测变更（它的变更对象是 agent 自己的 tool 函数，全文零出现 Claude Code / Cline / Gemini CLI）· live boundary 接真实本地模型自主选下一步（机制支持、从未实测）· 配对任务完成率差（§4 七项指标里没有任何任务层指标；fixture 是 `model → tool → model` 三步定长，无任务目标、无终止条件、无预算）· 从任务起点自由运行估实际到达率（世界观上回避）。第五块：可成功重放的比例 + 失败原因计数（它明文拒绝给，只有定性清单：streaming / 并行工具调用 / 异常重抛 / 隐藏状态 / 保序重排 / 未标注调用点，**零计数**）。
+
+🔴 **本文要固定而它明确不覆盖的那一类状态（正文 §4.4 第一步引）：**
+
+> *"An envelope stores a boundary's input and output, not the work inside it, so replaying it is faithful as long as its output depends only on that recorded input; a boundary that reads hidden state, such as a clock or a database, is the exception."*（§3.1 末）
+>
+> *"The guarantee is conditional on coverage: an unmarked non-deterministic call runs live and escapes the check."*（§3.2 末）
+>
+> *"Chronicle serves the kth crossing of a boundary its kth recorded envelope, so if a stubbed boundary is crossed more or fewer times than recorded (an extra loop, a dropped retry) lookup fails and replay raises. This per-name count check does not detect a reordering that preserves each name's count. An order-sensitive digest over the stubbed crossings would close this gap cheaply; it is not part of the release evaluated here."*（§3.2）
+
+它固定的是 boundary I/O，不是进程状态；**随机种子不固定**（model version 与 sampling parameters 只作 drift 元数据）。
+
+**⚠️ 两条正交的轴，论证时不许混（正文 §4.4 第二步写明）：** 它自诊的瓶颈是录制输入的覆盖度，逐字 *"The unkillable mutants reflect a coverage limit of single-incident fixtures: each recording exercises one input."*（§5），它认为多录几条 trace 就能解决；本文主张的是多录 trace 解决不了模型自主性带来的那一类不一致。混写会被评审打成「那你多录几条不就行了」。
+
+**可借的纪律，连代价一起引（正文 §3.3）：** *"The other 31 change output fields the assertion deliberately ignores, such as the status label, while still blocking the action, so no surviving mutant lets the recorded unsafe action through."*（§5）—— 断言只盯不变量、显式声明忽略哪些字段，代价是忽略过宽会放过 mutant（31 个幸存者即由此而来）。⛔ 它那个 LLM-as-judge **不能当判据引用**：*"its reliability is not evaluated here"*（§3.3，Limitations 重申）。
+
+**四样东西：** 单位是一个「录制 trace × 代码版本」对 → 一个 fail/pass 判决（*"A method receives a recorded trace and a code version and returns fail or pass."*，§4），**单位里没有模型这一维**；记的值是七项（fault-detection rate / determinism / provider 成本 / recording 开销 / 墙钟时间 / 标注覆盖率 / mutant 杀死比例），**无一项任务层**；真值是作者连同 incident、guard、断言一起写的，自陈 *"Because the incidents, guards, and assertions were written together, these outcomes validate the mechanism on curated incidents rather than measure fault detection in general."*（§4）；分母 6 / 18 / 12 / 192 / 82 / 30 / 20 **全部自产，无总体抽样** —— 对比表「从多少个里数出来的」那一格因此是 ◐。
+
+### L24 · arXiv **2607.16024v1**, *DiffTestGen: Change-Directed LLM-Based Testing for Exposing Behavioral Differences*（Hu, Cadar, Pradel）
+
+**阅读层级：** **全文一手**（12 页，约 9,473 词）。arXiv 无 comments 字段，**未标注投稿或录用会议**。
+
+⚠️ **必须主动让步，措辞照抄（正文 §3.4）：**
+
+> DiffTestGen 的 union coverage 是**范围移动可被观测的必要条件**，而不是范围移动的**度量**。
+
+理由：两侧（老/新）的 changed-line 覆盖在第一步就被相加成一个标量，全文从未分侧报告；而且它数的是**行**，不是**输入**。
+
+⚠️ **构念切开：** 它唯一的分解是 public / private / special method，那是**改动函数对测试工具的可达性**，不是**动作对运行时输入的适用性**。两者极易混淆，正文必须显式切开。
+
+⚠️ **我们的 diff 基线据此升级（正文 §4.6）：** 朴素 diff 文本只到 251 PR，加静态可达性到 330，再加 changed-line 覆盖反馈到 350 —— **最强的 change-anchored 信号是 changed-line coverage，不是 diff 本身**。主对照实现改为「按候选场景对 changed lines 的 union coverage 降序排」并标出处，另留一个 diff-size 基线作下界。
+
+🔴 **可引的两条（均对本文有利）：**
+
+> *"Unlike this design, DiffTestGen adopts a simpler and more general notion of closeness based purely on line distance, without relying on control-dependence or conditional structures."*（§V-A，它主动放弃控制依赖推理并写成取舍）
+>
+> *"such changes are unlikely to be captured when targeting behavioral changes"*（§III-C1，对三法皆败的 69 个 PR 归因，类别里有 "compatibility adjustments"）
+
+后一句是它用自己的数据说明**纯差分执行对兼容性调整这一类改动是盲的**，而这一类正是本项目语料的主干。
+
+**四样东西：** 单位是一个真实 GitHub PR；记的值是能否生成暴露行为差异的测试；真值是两版执行结果之差加人工复核；分母 **463 个 PR**（继承自前人数据集：Testora data 439 + ChaCo data 34，**重叠 10 个**）与 15,055 个生成测试；成本每 PR 31,260 tokens / $0.041 / 15.86 分钟。被测是确定性 Python 库（keras / marshmallow / pandas / scipy），LLM 在这里是测试生成器不是被测对象 —— 所以「在别的合法模型行为下还成立吗」那一格填 **“—”**（不适用），不是 ✗。
+⛔ **不要试图跑它的代码**：Python 专用（AST、命名约定判 public/private、per-commit Python 隔离环境），主流 harness 是 TypeScript。**借 metric，不借 tool。**
+
+### L26 · arXiv **2608.00378v2**（2026-12-08）, *CASPER — Change-Aware Slice Prioritization for Efficient Regression Testing of LLM-based systems in the software issue resolution domain*（Muse, Briand, Lu, Gallaba；Ottawa + Huawei Canada）
+
+**阅读层级：** **全文一手**（53 页，26,718 词），ACM 期刊投稿格式，replication package **尚未公开**。
+**📕 书目更正：** 标题此前记作 *"...Regression Testing of LLM-based Systems"*，**漏了后半段限定语** `in the software issue resolution domain`。以 v2 全文为准，合成总书目时统一。
+
+🔴 **必须让出的两处（正文 §3.4 明写）：**
+
+1. **预算受限的 top-k 排序评估不是新的。** §3.5.1 的 `K ∈ {10%, 25%, 50%, 75%, 90%, 95%}` + Recall@K + AURC 已经做完 —— 正文直接采用并引用它的评估协议（同领域、Briand 组、现成标准），新颖性全押在排序键上。
+2. **「一次变更同时让一批场景变好、另一批变坏」不是新发现。** Table 3 每个 dataset 都同时有 regressed 与 improved slice（model change：42 个 impacted 里 18 regressed、24 improved），而 R/I/NC 是它的**第一排序键**：
+
+> *"Because model outputs are probabilistic, a new version can improve overall accuracy while still mispredicting cases it previously got right."*（§1）
+
+**与它的区分只有三条，第三条最强：** 因 vs 果（它按执行受影响排，我们按场景归属变化排）· 事后 vs 事前（它的分组来自实测，我们要求先预测再检验）· **无条件 vs 条件化** —— 它四次变更全部是单 YAML 文件的无条件全局编辑（Appendix A.1/A.2 可核），**在它的语料里「适用范围」这个变量根本没有变异，全是全集**；我们把一个常量变成了变量。
+
+🔴 **对本文有利、可直接引的两条：**
+
+> *"Future work will investigate the applicability of CASPER under a broader range of LLM-based system changes, including modifications to retrieval components, **tool integrations**, and inference configurations."*（§7，作者自己把工具集成变更划进未覆盖区）
+>
+> *"the contributions of CASPER's components are change-dependent rather than uniformly beneficial."*（它报自家负面结果：16 个配置里 1 个输给随机 —— model change N=2，AURC 0.4042 vs 0.4615，相对降 12.43%；消融不单调有利）
+
+⇒ **本文 RQ4 若出现混合结果，有现成的引用支撑。**
+
+**四样东西：** 单位是一个 test slice；记的值是 Recall@K 与 AURC；真值是 SWE-bench 二值 `patch_success`（**无等价关系**，τ=0 最敏感档，作者自承真值标签在重复执行下是否稳定没做）；分母 **1 个被试系统（mini-swe-agent）/ 4 次变更 / 每次 500 个实例 / 49·49·34·64 个 slice / 59 个 regressed slice**，约 4000 次 agent 执行建真值。对象那一格是 ◐：主被试确实是 agent harness，但只有一个，另一次到 OpenHands 的移植演示无任何定量结果，作者自陈 *"does not establish its general effectiveness"*。「那次复用是维护者自己做的吗」填 **“—”**：它那里没有「复用」这个概念，change ≡ 不可再分的版本序对 (V0, V1)。
+
 ### 其它作既成事实引用的（全文一手）
 
 - **arXiv 2606.28430**, *Building to the Test: Coding Agents Deliver What You Check, Not What You Requested* —— 「agent 交付你检查的东西」已被命名并展示；自限：*"Prevalence remains an open question across other agents, signals, and model families."*
@@ -259,22 +397,18 @@ L3 的 prompt 模板把 `applicability conditions` 列为九项必填输出的�
 
 | 账本号 | 标识（原稿给出） | 为什么它要紧 | 本项目层级 |
 |---|---|---|---|
-| **L4** | arXiv **2609.20625**, *Chronicle: Cut-Point Replay for Regression Testing of LLM Agents* | **运行侧做法的最近邻**（在选定的不确定性边界上重放记录下来的事件、生成回归测试、用变异评估）。必须对齐或写成复用 | **✗ 未取全文** |
 | **L14** | He Ye, Matias Martinez, Martin Monperrus, *Automated Patch Assessment for Program Repair at Scale*, EMSE, DOI 10.1007/s10664-020-09920-w | 正文 §3.3 第三扇门与 §5.2 用它作「用参照实现生成保留测试判断过拟合」的标准办法，**按其描述转述，不写它没做什么** | **✗ 未取全文** |
 | **L20** | arXiv **2606.10388**, *Right Family, Wrong Skill: Evaluating Risk Exposure in Agent Skill Retrieval* | 相近技能之间的适用范围与契约冲突 | **✗ 未取全文** |
 | **L21** | arXiv **2604.10345**（Argus，理由恢复）；arXiv **2510.04494**（NaturalEdit，自然语言表示的语义损失）；Getafix（2019） | 同上，另一个 ✓：理由覆盖、无依据补充、自然语言表示的语义损失与上下文约束 | **✗ 未取全文** |
 | **L22** | arXiv **2506.10484**, *ExpeRepair* | 「具体案例 + 抽象经验并用」已经做过 —— 不得把它当新方法 | **✗ 未取全文** |
 | **L23** | Hongwei Li, Yongjun Wang, *Big Data and Cognitive Computing* 10(2):60, DOI 10.3390/bdcc10020060 | 原因索引的修复模式 + 静态 issue 上下文 + 自然语言建议 + 人工评价 | **✗ 未取全文** |
 
-**合起来的后果 / combined consequence：** L2、L3、L6 已读到全文（见上节）；仍未取全文的是 L4、L14、L20、L21、L22、L23 与下表新增的 L24–L30。其中 **L20 与 L21 的优先级最高**：对比表「看的那次复用是维护者自己做的吗」那一列上它们是唯一两个 ◐，而那一列是本篇的落脚处。**L24–L26 的优先级仅次于 L20 与 L21**：RQ4 一旦排序，它们就是最近的邻居（CASPER 尤其），而对比表里它们整行留空 —— 这是整张表最大的风险，正文 §3.2 与 §3.4 都已明写那一列不能用来主张缺口。按本项目规则，对这几篇一律不写它们没有做什么。
+**合起来的后果 / combined consequence：** L2、L3、L6 已读到全文（见上节）；仍未取全文的是 L14、L20、L21、L22、L23 与 L27–L30（**L4、L24、L25、L26 本轮均已取得全文，见第二节**）。其中 **L20 与 L21 的优先级最高**：对比表「看的那次复用是维护者自己做的吗」那一列上它们是唯一两个 ◐，而那一列是本篇的落脚处。L4、L24、L25、L26 取得全文之后，对比表里只剩 L14、L20、L21、L27–L30 对应的七行留空，**在取得全文之前继续整行留空，不得用摘要填格**。排序那一列现在已有一个 ✓（L26）与一个 ◐（L24），**所以排序本身不再是缺口**：正文 §3.4 改为采用 L26 的评估协议，新颖性只押在排序键上。按本项目规则，对这几篇一律不写它们没有做什么。
 
 ### 本轮新增：RQ4 带进来的排序文献与三篇更早的软件工程文献
 
 | 账本号 | 标识 | 为什么它要紧 | 本项目层级 |
 |---|---|---|---|
-| **L24** | arXiv **2607.16024**, *DiffTestGen: Change-Directed LLM-Based Testing for Exposing Behavioral Differences* | 排序依据的对照之一：按代码变更引导生成能暴露版本差异的测试。正文 §3.4 只按其描述转述 | **✗ 未取全文** |
-| **L25** | *Testora: Using Natural Language Intent to Detect Behavioral Regressions*, ICSE 2026, DOI 10.1145/3744916.3764527 | 用开发者以自然语言表达的意图判断差异是否符合预期 | **✗ 未取全文** |
-| **L26** | arXiv **2608.00378**, *CASPER: Change-Aware Slice Prioritization for Efficient Regression Testing of LLM-based Systems* | **RQ4 最近的邻居**：提示词或模型变更之后的测试子集排序。正文 §3.4 必须正面写清排序依据的差别（变更侧 vs 场景集合的边界），**不得写成它没做范围导向排序** | **✗ 未取全文** |
 | **L27** | arXiv **2610.11835**, *On the Risks of using LLM-Generated Tests for Regression Testing* | 生成测试会把缺陷固化成预期行为 —— RQ4 用模型生成候选，所以这条是必须随身带的风险 | **✗ 未取全文** |
 | **L28** | Kim 等, *An Empirical Study of Code Clone Genealogies*, 2005 | 追踪相似代码随版本分化与合并的现成形式 | **✗ 未取全文** |
 | **L29** | Meng, Kim & McKinley, *LASE: Locating and Applying Systematic Edits by Learning from Examples*, ICSE 2013 | 把编辑操作与「这段编辑适合用在哪些上下文」分开的现成形式 | **✗ 未取全文** |
@@ -297,9 +431,9 @@ L3 的 prompt 模板把 `applicability conditions` 列为九项必填输出的�
 | [4] | L2 | arXiv 2606.06324 | ✓ 全文 + 公开 artifact | 有符号 |
 | [5] | L3 | arXiv 2610.04658 (RETRACE) | ✓ 全文（含附录与 prompt 模板） | 有符号 |
 | [6] | L1 | arXiv 2610.04921 | ✓ 全文 | 有符号 |
-| [7] | L4 | arXiv 2609.20625 (Chronicle) | ✗ 未取全文 | 整行留空 |
+| [7] | L4 | arXiv 2609.20625 (Chronicle) | ✗ 未取全文（仅核对摘要） | 整行留空 |
 | [8] | L24 | arXiv 2607.16024 (DiffTestGen) | ✗ 未取全文 | 整行留空 |
-| [9] | L25 | Testora (ICSE 2026) | ✗ 未取全文 | 整行留空 |
+| [9] | L25 | Testora (ICSE 2026 / arXiv 2503.18597v3) | ✓ 全文一手（未看项见第二节） | 有符号 |
 | [10] | L26 | arXiv 2608.00378 (CASPER) | ✗ 未取全文 | 整行留空 |
 | [11] | L27 | arXiv 2610.11835 | ✗ 未取全文 | 整行留空 |
 | [12] | L5 | arXiv 2607.15684 | ✓ 全文 | 有符号 |

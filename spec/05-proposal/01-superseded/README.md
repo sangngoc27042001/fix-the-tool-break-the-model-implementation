@@ -2,7 +2,7 @@
 
 2026-12-16
 
-现行版本是 `../PAPER4-repair-scope-testing-zh.md`（中英各一份 + 共用引文索引）。这里的五个文件是它的来路，**留着是为了能回查，不是备选**。
+现行版本是 `../PAPER4-repair-scope-testing-zh.md`（**目前只有中文** + 共用引文索引 `../PAPER4-repair-scope-testing-quotes.md`）。这里的五个文件是它更早的来路，**留着是为了能回查，不是备选**；较近的版本演进在 `../history/`。
 
 | 文件 | 它是什么 | 为什么被取代 |
 |---|---|---|
