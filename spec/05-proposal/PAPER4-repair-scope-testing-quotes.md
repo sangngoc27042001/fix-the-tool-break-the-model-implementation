@@ -1,6 +1,6 @@
 # 修复被复用之后，哪些场景最值得先测？—— 逐字引文、阅读层级与引用台账 / Verbatim quote index, reading levels and citation ledger
 
-**本台账与现行稿共用**（`PAPER4-repair-scope-testing-zh.md`；**与之对应的英文稿尚未跟进**，`-en.md` 的上一版在 `history/`）。正文只引关键的几条，精确引文全部在这里。
+**本台账与现行稿共用**（`PAPER4-repair-scope-testing-zh.md`，2026-12-17 扶正自 V8；**英文稿与英文 PPT 尚未跟进本版**，对应 V7 的两份已移入 `history/`）。本台账未收录正文中 9 条逐字引文，它们出自 2026-12-16 的全文批次，见 `../10-literature/fulltext-batch-2026-12-16-resolves-v6-daggers.md`。正文只引关键的几条，精确引文全部在这里。
 
 > **怎么读这里的 🔴 和「让出」。** 这些标记记的是**引用义务** —— 这一点别人先说过、或别人的器材是现成的，所以要引、要复用。**它们不等于方向被占。** 一个方向是否被占，必须按 `../00-active/Research_Gap研究缺口判断指南.md` 的五个问题逐篇判，且与判「没人做过」用同一套证据门槛；2026-12-16 的逐篇重判见 `../10-literature/重判-按指南五问-2026-12-16.md`，结论是**17 篇全文中研究问题与本研究相交的为 0 篇**。把器材相似读成方向被做过，是这份台账最容易引发的误读。
 This single index is shared by both language versions. Quotes are English in both; reading levels are stated per source.

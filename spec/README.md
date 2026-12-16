@@ -147,7 +147,7 @@
 
 ### 正在做的那一份
 
-**一个修复被推广之后，它的适用范围跟着走了吗？**　`05-proposal/PAPER4-repair-scope-testing-zh.md`
+**补丁推广之后，同一个输入为什么不再走通？**　`05-proposal/PAPER4-repair-scope-testing-zh.md`
 
 > 副题：编程智能体 harness 中的修复适用范围、工具决策与回归测试。**英文版尚未跟进当前结构**；版本演进与两份证据记录的指引见 `05-proposal/history/README.md`。
 
