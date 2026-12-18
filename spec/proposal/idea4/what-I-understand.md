@@ -6,6 +6,7 @@ Tags used below:
 - **[proposal]** = stated in Wei's proposal.
 - **[mine]** = my own suggestion or my reading. Not in the proposal. To check with the supervisor.
 - **[invented]** = an example I made up to show the shape. Do not cite it as a finding.
+- **[meeting]** = from the meeting with Wei on 2026-12-16 (auto-transcript, so check wording). Where it changes an earlier [proposal] or [mine] definition, I say so.
 
 The real example used everywhere is qwen-code: #3882 (2026-05-09, Mistral) and #11049 (2026-09-05, Cerebras).
 
@@ -20,7 +21,9 @@ The real example used everywhere is qwen-code: #3882 (2026-05-09, Mistral) and #
 | **Harness** | The code layer around a language model. It builds prompts, exposes tools, parses replies, and sends requests to a provider. Claude Code, Codex CLI, qwen-code are harnesses. | qwen-code |
 | **Repair** | One fix. It has two parts: an action and a condition. | The whole "strip the field for Mistral" fix |
 | **Action** | What the repair does. | `delete message.reasoning_content` |
-| **Condition** | When the repair applies, or "whom this holds for". It is the "only if" part. It can be written in a guard in the code, in a comment, or in the commit message. | `baseURL.hostname === "api.mistral.ai"` |
+| **Condition (= repair scope)** **[meeting]** | The situation in which the repair works: the scope or constraint outside which its correctness is not guaranteed. Wei said it is not the `if` itself; an `if` is one way to write it down. It has two parts, the trigger and the coverage. | Trigger: host is Mistral. Coverage: the Mistral provider class |
+| **Trigger** **[meeting, split is mine]** | The part of the condition that says in which situations the repair acts. It can be written as an `if`, a list of values, a bound stored as data, or a dispatch decision. It can also be implicit, with no code that states it. | `baseURL.hostname === "api.mistral.ai"` |
+| **Coverage** **[mine]** | The part of the condition that says which places have the repair at all: the call sites, code paths, or message formats that contain it. If a path never reaches the repair, the trigger is never asked there. | Key rotation was in the broker path but missing in the recovery command (qwen-code #14317, #14509) |
 | **Contract** | A rule set by the other party (a provider). Your repository does not control it, and it is often not written in a specification. | "Mistral rejects `messages[].reasoning_content`, HTTP 400" |
 | **Obligation** | What the repair promises to keep true, written as a sentence and checkable on the output. It is *our side's* promise. The contract is *their* rule. | "No message sent to Mistral contains `reasoning_content`." |
 | **Merged repair** | A repair PR that was accepted into the main branch. | #3882 after merge |
@@ -30,21 +33,24 @@ The real example used everywhere is qwen-code: #3882 (2026-05-09, Mistral) and #
 
 | Term | Meaning | Example |
 |---|---|---|
-| **Move or generalize** | A maintainer takes an existing repair and makes it reusable. Three ways: lift it into a shared location, merge its scattered branches into one table, rewrite it as one more general rule. | #11049 lifted the strip helper from `mistral.ts` to `provider/utils.ts`, "unchanged" |
-| **Move event** | One commit or PR that does such a move. This is the unit of analysis on the move side. | #11049 |
+| **Generalization** **[meeting]** | A maintainer extends an existing repair to other issues, scenarios, or conditions. Three kinds: **(a) move**: lift it into a shared location, merge its scattered branches into one table, or rewrite it as one more general rule; **(b) wider coverage**: add the repair at another call site or format without moving it; **(c) wider or narrower trigger**: change the predicate's range. | (a) #11049 lifted the strip helper from `mistral.ts` to `provider/utils.ts`, "unchanged". (b) qwen-code #14509. (c) qwen-code #12870 |
+| **Move or generalize** | Kind (a) only. This was my earlier meaning of "move". Wei's term is "generalization", which is wider; I keep "move" for kind (a). | #11049 |
+| **Move event** | One commit or PR that does a generalization. This is the unit of analysis on the move side. Until the manual says otherwise, the first pass codes all three kinds and records the kind. | #11049 |
 | **Strip helper** | The small function that removes the field. | `stripReasoningContent(message)` |
 | **Did the condition travel?** | After the move, is the condition still there, and in what form? | In #11049 the hostname check stayed in each provider's own file |
 
-The four **forms** of the condition after a move **[proposal]**:
+The four **forms** of the trigger after a move **[proposal]**. Two things are mixed in them, and the manual should record both: what the **predicate** says (original, rewritten, literal list) and where it **lives** (with the action, or at each call site) **[meeting reading, mine]**.
 
 | Form | What it looks like | Example |
 |---|---|---|
-| Still the original condition | The same check moves with the action, word for word | `stripIfMistral()` keeps `hostname === "api.mistral.ai"` |
+| Travels unchanged (was "still the original condition") | The same check moves with the action, word for word | `stripIfMistral()` keeps `hostname === "api.mistral.ai"` |
 | Rewritten as a more general rule | The check now states the reason, not a name. Someone had to work out whom it holds for | `if (!provider.acceptsNonStandardFields) strip()` |
 | Replaced by a string of literal values | A list of the cases seen so far. One more row for a new case | `STRIP_HOSTS = ["api.mistral.ai", "api.cerebras.ai"]` |
-| Left behind | The action moves. The condition stays in each caller | #11049: the helper is shared, the hostname checks stay per provider |
+| Stays at the call site (left behind) | The action moves. The condition stays in each caller, outside the shared code | #11049: the helper is shared, the hostname checks stay per provider |
 
 Examples of the first three are [invented]. The fourth is the real #11049 case.
+
+**Coverage after a generalization** **[mine]** is recorded separately: unchanged / wider / narrower. For example, opencode `joinLegacyVariant` (#65118) kept the trigger text word for word and widened coverage by one caller (commands). When the condition is left at the call site, the shared action is only safe if every caller makes the check first; a new caller that skips it applies the repair outside its original scope.
 
 ### 1.3 Repeat failures
 
@@ -70,7 +76,7 @@ Examples of the first three are [invented]. The fourth is the real #11049 case.
 
 ### 1.5 Types of condition (seed list, [mine])
 
-These are my first guess from a few cases. RQ0 should replace them with what the data shows.
+These are my first guess from a few cases. RQ0 should replace them with what the data shows. They are types of **trigger**; coverage is described in §1.2.
 
 | Type | Looks at | Example |
 |---|---|---|
@@ -97,7 +103,7 @@ Build the types **bottom-up** from the PRs, not from a ready-made list.
 
 ### RQ1 — Did the condition travel? [proposal]
 
-When a maintainer moves or generalizes an existing repair, did the condition the original repair wrote down travel with it? If it travelled, in what form: still the original, rewritten as a more general rule, replaced by literal values, or left behind?
+When a maintainer moves or generalizes an existing repair, did the condition (the scope: trigger and coverage) of the original repair travel with it? If it travelled, in what form: still the original, rewritten as a more general rule, replaced by literal values, or left behind?
 
 *Expected:* all four forms appear, and "replaced by literal values" is more common than "rewritten as a more general rule", because one more row is cheaper than working out whom the repair holds for.
 
@@ -150,13 +156,13 @@ A0 is **yes / no**, with a reason on every "no". The reason is only for reportin
 |---|---|---|
 | 1. It is a move | The diff lifts existing code into a shared place, merges branches or files into one, or rewrites several special cases as one rule. A diff that only adds a fix or edits a line fails. | not a move |
 | 2. The original can be found | You can name the earlier PR or commit that first wrote the repair (`git log -S`, `git blame`). | original not found |
-| 3. The original wrote a condition | The original PR's diff or commit message states when the repair applies: a guard in the code (hostname, model list, payload-field check) or a comment saying for whom. | original wrote no condition |
+| 3. The original's scope can be read | From the original PR's diff, commit message, or the code around it, you can say in which situations the repair acts (a written trigger: a guard, a list, a bound in data, a dispatch decision, or a comment saying for whom) **and** which places have it (coverage). An implicit scope counts if you can state it from the diff and say what it rests on. | scope cannot be read |
 
-Source: checks 1 and 2 follow §7.1 of the proposal. The exact wording of the three checks and the decision to merge the reasons into one yes/no are **[mine]**.
+Source: checks 1 and 2 follow §7.1 of the proposal. The exact wording of the three checks and the decision to merge the reasons into one yes/no are **[mine]**. Check 1 now asks "is it a generalization of kind (a), (b) or (c)", and check 3 replaces "the original wrote a condition" because Wei said the condition is the scope, not the `if` **[meeting]**.
 
 Decisions the manual must make:
 
-**1. The condition is only in a file name** **[mine]**
+**1. The scope is only in a file name** **[mine, changed after the meeting]**
 
 The repair sits in `mistral.ts` and has no check at all:
 
@@ -165,7 +171,7 @@ The repair sits in `mistral.ts` and has no check at all:
 delete message.reasoning_content;
 ```
 
-The file name suggests "this is only for Mistral", but nobody wrote that as a rule. **Ruling: this is not a condition.** We only count what the author wrote down. The risk is that we undercount a little.
+The file name suggests "this is only for Mistral", but nobody wrote that as a rule. **Ruling: the file name alone is not a trigger.** It counts as an implicit scope only if the PR text, a comment, or the dispatch code names it. The risk is that we undercount a little; the benefit is that two coders can agree on what is written.
 
 **2. The condition is in the code that picks the repair** **[mine]**
 
@@ -179,7 +185,7 @@ if (hostname.includes("mistral")) return new MistralProvider();
 delete message.reasoning_content;
 ```
 
-The "only for Mistral" decision is made in `determineProvider()`, not in the repair. **Ruling: this counts as a condition**, if that dispatch code is in the original PR's diff or existed at that commit. It was what decided when the repair ran.
+The "only for Mistral" decision is made in `determineProvider()`, not in the repair. **Ruling: this counts as a trigger**, if that dispatch code is in the original PR's diff or existed at that commit. It was what decided when the repair ran.
 
 (The code in these two examples is a sketch **[invented]**. Only the name `determineProvider()` and the hostname-based choice come from qwen-code.)
 
@@ -200,15 +206,16 @@ Unit: **one move event**. The reference standard is the condition the original r
 
 | Field | Values | Rule | Sample (real, from the quotes file) |
 |---|---|---|---|
-| **A1** Original condition | Quoted text, plus where it was written: code / comment / commit message | Copy the original's own words. Do not reconstruct. | #3882: hostname **or** one of seven family names; comment "Mistral's OpenAI-compatible endpoint rejects non-standard `messages[].reasoning_content` fields." |
+| **A1** Original scope | Trigger (quoted text, plus where it was written: code / comment / commit message / implicit) and coverage (the sites or formats that had the repair) | Copy the original's own words for the trigger. List the sites for coverage. Do not reconstruct. | #3882: hostname **or** one of seven family names; comment "Mistral's OpenAI-compatible endpoint rejects non-standard `messages[].reasoning_content` fields." |
 | **A2** Type of condition (RQ0) | Open list, seeded by §1.5, built bottom-up | What does the condition look at? | Provider/host + model name |
 | **A3** Type of move (RQ0) | Open list, seeded by: lift to shared place / merge into one table / rewrite as one rule | What did the maintainer do? | #11049: lift to shared place |
 | **A4** Present at the new location? | yes / no | Look at the new code. | #11049: the helper has no condition; the callers do |
 | **A5** Form | original / rewritten as a more general rule / literal values / left behind | See the three traps below. | #11049: left behind. #11856: literal values (10 entries, all vendor names, none a payload shape) |
 | **A6** What it is derived from, and is it preserved? | hostname / model name / payload field / documentation clause; preserved yes/no | Why does the condition exist? Is that reason still in the new place? | #11049 message: "Detection is hostname-only: Cerebras serves third-party model names" |
 | **A7** Next repair (RQ2) | Date and site of the next repair on the same contract, or "none by 9 Dec 2026" | "None" is right-censored. Report it by repository. | #3882 → #11049: 119 days. #11856 → new vendor module: 34 days |
+| **A8** Coverage change **[mine]** | unchanged / wider / narrower | Compare the sites, callers and formats that have the repair before and after. | opencode #65118: wider (commands added). qwen-code #14509: wider (recovery command added) |
 
-Fields A2 and A3 are **[mine]** (they carry RQ0). A1 and A4–A7 are the proposal's four fields from §7.2 plus the next-repair record, renumbered.
+Fields A2 and A3 are **[mine]** (they carry RQ0). A8 is **[mine]** and comes from the 15-case review. A1 and A4–A7 are the proposal's four fields from §7.2 plus the next-repair record, renumbered; A1 was widened from "original condition" to "original scope".
 
 Three traps written into the manual beforehand **[proposal]**:
 1. "Rewritten as a more general rule" must be told apart from "the condition was deleted". The new rule must still hold in the cases the old condition covered. Check case by case, not from the wording.
@@ -265,6 +272,7 @@ Open points about codebook B (boundary types and variations, and what RQ3 can te
 - Whether the pilot report (`15-measurements/PAPER4-pilot-report-en.md`, branch `wei`) shows how many move events the data holds. I have not read it.
 - Whether the Paper 4 proposal is assigned to someone else. Wei's check log mentions two external drafts.
 - Whether HarnessFix (arXiv 2606.06324) and RETRACE (arXiv 2610.04658) already cover RQ0. I read only search snippets of both.
+- Whether my reading of the 2026-12-16 meeting is right: that Wei's "condition" is the scope in which the patch works, and not the `if`. I split it into trigger and coverage myself; he only said "when the patch works". Also whether he wants the wider "generalization" or only moves. His recorded words: "repair generalization is more", the fix is extended to other issues, scenarios or conditions. Confirm with him.
 - The proposal cites results and quotes that I did not verify myself. Check each against `PAPER4-repair-generalization-quotes-en.md` before quoting in our own text.
 
 ---
