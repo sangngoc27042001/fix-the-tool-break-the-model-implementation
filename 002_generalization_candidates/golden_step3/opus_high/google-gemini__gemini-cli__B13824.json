@@ -1,0 +1,56 @@
+{
+  "case": "google-gemini__gemini-cli__B13824",
+  "labeller": "claude-opus high-effort subagent (Step 3 prompt in use + decisions S1-S6)",
+  "trigger_before": "for (const part of request) {\n  if (typeof part === 'string') {\n    textLength += part.length;\n  }\n  else if (\n    typeof part === 'object' &&\n    part !== null &&\n    'text' in part &&\n    part.text\n  ) {\n    textLength += part.text.length;\n  }\n  // inlineData, fileData, and other binary parts are ignored\n}",
+  "trigger_after": "const hasMedia = parts.some((p) => {\n  const isMedia = 'inlineData' in p || 'fileData' in p;\n  return isMedia;\n});\n\nif (hasMedia) {\n  try {\n    const response = await contentGenerator.countTokens({ model, contents: [{ role: 'user', parts }] });\n    return response.totalTokens ?? 0;\n  } catch {\n    return estimateTokenCountSync(parts);\n  }\n}",
+  "scenarios_before": [
+    "every sendMessageStream request (context-window overflow check): parts with 'inlineData' or 'fileData' (PDFs, images) not counted by base64 size",
+    "other non-text parts (functionCall, functionResponse) in the request also counted as zero",
+    "compression newTokenCount and GeminiChat initial count use JSON.stringify(...).length / 4, so binary data is counted there"
+  ],
+  "scenarios_after": [
+    "sendMessageStream request with an 'inlineData' or 'fileData' part: counted by the countTokens API instead of base64 size",
+    "NEW: chat compression newTokenCount over a history with 'inlineData'/'fileData': countTokens API (calculateRequestTokenCount)",
+    "media request whose countTokens call throws: falls back to estimateTokenCountSync, which counts the binary part as JSON.stringify(part).length / 4",
+    "non-text, non-media parts (functionCall, functionResponse) now counted as JSON length / 4; GeminiChat constructor uses estimateTokenCountSync (binary still counted by JSON length)"
+  ],
+  "scope": [
+    {"value": "preserved", "score": 10},
+    {"value": "expanded", "score": 45},
+    {"value": "contracted", "score": 0},
+    {"value": "bidirectional", "score": 25},
+    {"value": "unknown", "score": 20}
+  ],
+  "trigger_location": [
+    {"value": "Same function as action", "score": 80},
+    {"value": "Caller invoking action implementation", "score": 45},
+    {"value": "Separate predicate helper", "score": 15},
+    {"value": "Separate error-classification layer", "score": 10},
+    {"value": "Upstream parameter-passing code", "score": 25},
+    {"value": "Declarative rules or prompt text", "score": 5}
+  ],
+  "trigger_basis": [
+    {"value": "Errors, HTTP, network properties", "score": 60},
+    {"value": "Model, provider, auth identity", "score": 10},
+    {"value": "Configured settings and flags", "score": 5},
+    {"value": "Environment variables and platform", "score": 5},
+    {"value": "Filesystem existence, contents, paths", "score": 10},
+    {"value": "Input text syntactic patterns", "score": 10},
+    {"value": "Object structure and shape", "score": 90},
+    {"value": "Parse or lookup outcome", "score": 10},
+    {"value": "Counts, sizes, durations, attempts", "score": 20},
+    {"value": "Caller-supplied flags and options", "score": 5},
+    {"value": "Permission, trust, approval state", "score": 5},
+    {"value": "Runtime entity state", "score": 5}
+  ],
+  "evidence": [
+    {"field": "trigger_location", "value": "Same function as action", "quote": "if (hasMedia) { try { const response = await contentGenerator.countTokens({ model, contents: [{ role: 'user', parts }] });"},
+    {"field": "trigger_basis", "value": "Object structure and shape", "quote": "const isMedia = 'inlineData' in p || 'fileData' in p;"},
+    {"field": "trigger_basis", "value": "Errors, HTTP, network properties", "quote": "} catch { // Fallback to local estimation if the API call fails\n return estimateTokenCountSync(parts);"}
+  ],
+  "notes": "Per S3 the action is the special handling of binary parts in request token estimation, which B changes from skipping them to asking the countTokens API whenever 'inlineData'/'fileData' is present. The media trigger is the same, and the new compression call site adds a case (S4). When countTokens throws, binary parts are counted by JSON length again, so A's fix is lost on that error path.",
+  "decisions_applied": ["S1", "S2", "S3", "S4"],
+  "uncertain": true,
+  "uncertain_reason": "Whether a large PDF request still avoids the false overflow warning now depends on the countTokens service counting media as fixed tokens, which is outside the code (S2). The countTokens-failure fallback, where base64 is counted again, is an error-path edge that I do not treat as a real use case of A (S1), but a stricter reading makes it bidirectional.",
+  "extra_context": "git grep at parent 36a0a3d37b62: estimateTextOnlyLength has one caller (client.sendMessageStream). geminiChat counts the initial history with JSON.stringify(this.history).length / 4. Compression newTokenCount uses JSON.stringify(content).length / 4 (input shows this). No countTokens call in core outside the content generators. git grep at B e1d2653a7a22: calculateRequestTokenCount is called from client.sendMessageStream and chatCompressionService.compress, estimateTokenCountSync from the GeminiChat constructor."
+}
