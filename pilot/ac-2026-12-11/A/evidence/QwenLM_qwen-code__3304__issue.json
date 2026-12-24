@@ -1,0 +1,101 @@
+{
+  "issue": {
+    "issue": {
+      "id": 4271006254,
+      "url": "https://github.com/QwenLM/qwen-code/issues/3304",
+      "title": "Bug: Switching models mid-session causes API failures.",
+      "issue_number": 3304,
+      "body": "### What happened?\n\n<img width=\"1366\" height=\"601\" alt=\"Image\" src=\"https://github.com/user-attachments/assets/270d2cdc-3276-4e4b-a356-8767811d2c96\" />\n\n---\n### How to reproduce the bug\n\n1. Start a new session using a model/provider that supports reasoning or “thinking” output (e.g., Gemini).\n2. Send a simple prompt (e.g., `\"Say OK\"`) and ensure the response includes thinking/reasoning content.\n3. Without clearing the session, switch models using `/model` to a different provider that strictly follows the OpenAI-compatible format (e.g., Mistral or Groq).\n   *(Note: Providers like OpenRouter or Gemini typically do not show this issue.)*\n4. Send another prompt.\n\n---\n\n### Result\n\n* The request fails, returning an error (varies depending on the provider).\n\n---\n\n### Important notes\n\n* This issue is **provider/API-related**, not model-related.\n* It can occur with any “thinking” model if the target API does not accept reasoning content.\n* It does **not** occur when switching between providers that both tolerate or support reasoning content (e.g., OpenRouter → Gemini).\n* It does **not** occur if the session starts directly with the second provider.\n* It does **not** occur if the conversation is cleared before switching.\n* It only occurs when **existing conversation history is reused across different providers**.\n\n---\n\n### Impact on users\n\n* Prevents continuing a conversation after switching providers\n* Forces users to clear the session, resulting in **loss of context/history**\n* Makes some providers effectively unusable in multi-provider workflows\n* Creates inconsistent behavior across “OpenAI-compatible” APIs, reducing reliability of model switching\n\n\n### Why it happens (step-by-step trace)\n\n#### Step 1: A reasoning-capable model returns extra data\n\nWhen you use a model that supports reasoning (like GPT-OSS), the API response includes special fields:\n\nExample prompt:\n\n```text\nSay OK\n```\n\nExample response:\n\n```json\n{\n  \"choices\": [{\n    \"message\": {\n      \"role\": \"assistant\",\n      \"content\": \"OK\",\n      \"reasoning_content\": \"User asked me to say OK\"\n    }\n  }]\n}\n```\n\nThe important part is the presence of `reasoning_content`, which is **not part of the standard OpenAI message format**.\n\n---\n\n#### Step 2: The code captures `reasoning_content`\n\nDuring response processing, this field is extracted and attached to the message, in `converter.ts` (lines 320-340), when processing the API response, the code extracts the reasoning:\n\n```ts\n     const reasoningContent = thoughtParts.join('');\n     if (reasoningContent) {\n       message.reasoning_content = reasoningContent;\n     }\n```\n\nThis creates an extended message with the `reasoning_content` field, the message now includes an extra non-standard field.\n\n---\n\n#### Step 3: The message is stored in conversation history\n\nThe conversation history keeps the full message:\n\n```ts\nconversationHistory = [\n  { role: \"user\", content: \"Say OK\" },\n  {\n    role: \"assistant\",\n    content: \"OK\",\n    reasoning_content: \"User asked me to say OK\" // This field is stored\n  }\n];\n```\n\nAt this point, the session is already **no longer strictly OpenAI-compatible**.\n\n---\n\n#### Step 4: The user switches provider\n\nNow the user switches to another provider (e.g., Mistral or Groq) mid-session without clearing the session, the conversation history still contains the old messages with  `reasoning_content`.\n\nThe same `conversationHistory` is reused.\n\n---\n\n#### Step 5: Sending Messages to the new swiched provider.\n\nWhen sending the next prompt, In `pipeline.ts` (line 68), the code sends messages to the API:\n\n```ts\nconst openaiResponse = await this.client.chat.completions.create({\n  model: config.model,\n  messages: messages\n});\n```\n\nThe payload still includes `reasoning_content`:\n\n```json\n{\n  \"messages\": [\n    {\n      \"role\": \"assistant\",\n      \"content\": \"OK\",\n      \"reasoning_content\": \"User asked me to say OK.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Say OK again\"\n    }\n  ]\n}\n```\n\nThere is **no sanitization step**.\n\n---\n\n#### Step 6: The SDK forwards everything unchanged\n\nThe OpenAI SDK's `client.chat.completions.create()` sends the messages to the API endpoint. The SDK does not validate or strip unknown fields - it sends exactly what it receives.\n\n---\n\n#### Step 7: The new provider rejects the request\n\nStrict providers/API's validation layer receives the request and checks the message format, their schema does not include `reasoning_content` as a valid field.\n\n```json\n{\n  \"error\": {\n    \"message\": \"API Error: 422 status code (no body)\",\n    \"type\": \"invalid_request_error\"\n  }\n}\n```\n\n---\n\n### Why some providers work and others fail\n\n* **Permissive providers**\n\n  * Ignore unknown fields\n  * Request succeeds\n\n* **Strict providers**\n\n  * Enforce schema validation\n  * Request fails when encountering `reasoning_content`\n\n---\n\n### Core problem\n\n1. `reasoning_content` is added to messages\n2. It is stored in conversation history\n3. It is reused across providers\n4. It is never removed before sending\n\nThe system assumes all OpenAI-compatible APIs accept the same format, but in practice, **they enforce different validation rules**.\n\n---\n\n### Summary\n\nThe failure occurs because:\n\n* Extra reasoning data is persisted\n* It is sent unchanged after switching providers\n* The new provider rejects the unknown field\n\nThis creates a hidden incompatibility that only appears when switching to some providers mid-session.\n\n\n\n\n\n### What did you expect to happen?\n\nI expect to have a safe cross-providers switching mid-session without the risk of unability to use some models within the same session.\n\n### Client information\n\n\nQwen Code: 0.14.4 (40670d72c)\nRuntime: Node.js v24.14.1 / npm 11.11.0\nOS: linux x64 (6.6.87.2-microsoft-standard-WSL2)\nAuth: API Key - openai\nModel: qwen/qwen3.5-397b-a17b\nFast Model: qwen/qwen3.5-397b-a17b\nSession ID: 6e5c0e9f-b2b1-466c-8502-817535570ae1\nSandbox: no sandbox\nProxy: no proxy\nMemory Usage: 476.1 MB\n\n\n### Login information\n\n_No response_\n\n### Anything else we need to know?\n\n## How to fix\n\nThe fix is up to you but I may recommand...\n\n---\n\n### 1. Add setting to `ContentGeneratorConfig`\n\nFile: `contentGenerator.ts`\n\n```ts id=\"cfg1\"\nexport type ContentGeneratorConfig = {\n  model: string;\n  // ... existing fields ...\n\n  // Controls whether reasoning/thinking history is forwarded\n  // Default: false (safe for all providers)\n  sendThinkingHistory?: boolean;\n};\n```\n\n---\n\n### 2. Extend provider interface\n\nFile: `provider/types.ts`\n\n```ts id=\"cfg2\"\nexport interface OpenAICompatibleProvider {\n  buildHeaders(): Record<string, string | undefined>;\n  buildClient(): OpenAI;\n\n  buildRequest(\n    request: OpenAI.Chat.ChatCompletionCreateParams,\n    userPromptId: string,\n  ): OpenAI.Chat.ChatCompletionCreateParams;\n\n  getDefaultGenerationConfig(): GenerateContentConfig;\n\n  // Optional capability flag\n  supportsReasoningContent?(): boolean;\n}\n```\n\n---\n\n### 3. Default provider behavior\n\nFile: `provider/default.ts`\n\n```ts id=\"cfg3\"\nexport class DefaultOpenAICompatibleProvider {\n  supportsReasoningContent(): boolean {\n    return false; // safe default\n  }\n}\n```\n\nOnly explicitly verified providers override this.\n\n---\n\n### 4. Sanitize messages in pipeline (main fix)\n\nFile: `pipeline.ts`\n\n```ts id=\"cfg4\"\nprivate shouldStripReasoningContent(): boolean {\n  const providerSupports =\n    this.config.provider.supportsReasoningContent?.() ?? false;\n\n  const userEnabled =\n    this.contentGeneratorConfig.sendThinkingHistory ?? false;\n\n  return !(providerSupports && userEnabled);\n}\n```\n\n```ts id=\"cfg5\"\nprivate sanitizeMessages(messages: OpenAI.Chat.ChatCompletionMessageParam[]) {\n  if (!this.shouldStripReasoningContent()) {\n    return messages;\n  }\n\n  return messages.map(({ reasoning_content, ...rest }: any) => rest);\n}\n```\n\nUsage:\n\n```ts id=\"cfg6\"\nconst sanitizedMessages = this.sanitizeMessages(messages);\n\nconst openaiRequest = {\n  model: effectiveModel,\n  messages: sanitizedMessages,\n};\n```\n\n---\n\n### 5. Update settings schema\n\nFile: `settings.json`\n\n```json id=\"cfg7\"\n{\n  \"model\": {\n    \"name\": \"mistral-large\",\n    \"sendThinkingHistory\": false\n  }\n}\n```\n\n---\n\n## Key design outcome\n\n* `reasoning_content` is **opt-in only**\n* Providers are **safe by default**\n* Message sanitization guarantees **no cross-provider breakage**\n* Switching models mid-session becomes **fully safe and deterministic**\n\n---\n\n## Summary\n\nThe fix ensures that reasoning-related fields are only preserved when:\n\n* the provider explicitly supports them, and\n* the user explicitly enables them,\n\notherwise they are always removed before sending requests, unless selectively added to supported providers like gemini so natively to true.\n\n## Key design outcome\n\n* `reasoning_content` is **opt-in only**\n* Providers are **safe by default**\n* Message sanitization guarantees **no cross-provider breakage**\n* Switching models mid-session becomes **fully safe and deterministic**\n* Stripping `reasoning_content` reduces token usage, request size, and context window pressure, improving performance and allowing longer conversations without unnecessary context bloat\n\n",
+      "state": "closed",
+      "user": {
+        "login": "byLasri",
+        "name": "byLasri",
+        "email": null,
+        "avatar_url": "https://avatars.githubusercontent.com/u/163134628?v=4",
+        "id": 163134628
+      },
+      "assignees": null,
+      "labels": [
+        {
+          "name": "status/needs-triage",
+          "color": "fbca04",
+          "description": "Issue needs to be triaged and labeled"
+        },
+        {
+          "name": "type/bug",
+          "color": "d73a49",
+          "description": "Something isn't working as expected"
+        },
+        {
+          "name": "welcome-pr",
+          "color": "236373",
+          "description": ""
+        }
+      ],
+      "milestone": null,
+      "state_reason": "completed",
+      "comments": 2,
+      "created_at": "2026-04-15T18:53:55Z",
+      "updated_at": "2026-05-09T03:28:26Z",
+      "closed_at": "2026-05-09T03:28:26Z",
+      "display_url": "https://github.com/QwenLM/qwen-code/issues/3304",
+      "display_title": "Bug: Switching models mid-session causes API failures."
+    },
+    "url": "https://github.com/QwenLM/qwen-code/issues/3304",
+    "title": "Bug: Switching models mid-session causes API failures.",
+    "display_url": "https://github.com/QwenLM/qwen-code/issues/3304",
+    "display_title": "Bug: Switching models mid-session causes API failures."
+  },
+  "comments": {
+    "comments": [
+      {
+        "url": "https://github.com/QwenLM/qwen-code/issues/3304#issuecomment-4331701596",
+        "body": "Reopening to track the proper fix.\n\nThe strip-on-switch workaround that originally closed this issue was reverted in #3682 because it conflicted with #3579 (DeepSeek thinking mode requires `reasoning_content` to be preserved across turns; stripping it on switch broke that path). The maintainer decision in #3579 was that mutating shared history at event boundaries is the wrong direction.\n\nThe correct fix is provider-aware outbound sanitization: at the request boundary, the OpenAI-compatible converter should drop `messages[].reasoning_content` when the target provider is known to reject it, while preserving thoughts in the in-memory history so reasoning-required providers (DeepSeek) keep working. Source of truth for provider capability still needs to be decided — likely a static allowlist or per-provider config.\n\nUntil that lands, switching from a thinking model into a strict OpenAI-compatible provider mid-session will reproduce the original failure. Workaround for affected users: `/clear` before switching, as called out in the original report.",
+        "user": {
+          "login": "tanzhenxin",
+          "name": "tanzhenxin",
+          "email": null,
+          "avatar_url": "https://avatars.githubusercontent.com/u/480123?v=4",
+          "id": 480123
+        },
+        "id": 4331701596,
+        "pull_request_review_id": null,
+        "in_reply_to_id": null,
+        "created_at": "2026-04-28T01:31:25Z",
+        "updated_at": "2026-04-28T01:31:25Z",
+        "review": null,
+        "side": null,
+        "line": null,
+        "start_line": null,
+        "path": null,
+        "body_html": "<p dir=\"auto\">Reopening to track the proper fix.</p>\n<p dir=\"auto\">The strip-on-switch workaround that originally closed this issue was reverted in <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"4337043015\" data-permission-text=\"Title is private\" data-url=\"https://github.com/QwenLM/qwen-code/issues/3682\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/QwenLM/qwen-code/pull/3682/hovercard\" href=\"https://github.com/QwenLM/qwen-code/pull/3682\">#3682</a> because it conflicted with <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"4320695470\" data-permission-text=\"Title is private\" data-url=\"https://github.com/QwenLM/qwen-code/issues/3579\" data-hovercard-type=\"issue\" data-hovercard-url=\"/QwenLM/qwen-code/issues/3579/hovercard\" href=\"https://github.com/QwenLM/qwen-code/issues/3579\">#3579</a> (DeepSeek thinking mode requires <code class=\"notranslate\">reasoning_content</code> to be preserved across turns; stripping it on switch broke that path). The maintainer decision in <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"4320695470\" data-permission-text=\"Title is private\" data-url=\"https://github.com/QwenLM/qwen-code/issues/3579\" data-hovercard-type=\"issue\" data-hovercard-url=\"/QwenLM/qwen-code/issues/3579/hovercard\" href=\"https://github.com/QwenLM/qwen-code/issues/3579\">#3579</a> was that mutating shared history at event boundaries is the wrong direction.</p>\n<p dir=\"auto\">The correct fix is provider-aware outbound sanitization: at the request boundary, the OpenAI-compatible converter should drop <code class=\"notranslate\">messages[].reasoning_content</code> when the target provider is known to reject it, while preserving thoughts in the in-memory history so reasoning-required providers (DeepSeek) keep working. Source of truth for provider capability still needs to be decided — likely a static allowlist or per-provider config.</p>\n<p dir=\"auto\">Until that lands, switching from a thinking model into a strict OpenAI-compatible provider mid-session will reproduce the original failure. Workaround for affected users: <code class=\"notranslate\">/clear</code> before switching, as called out in the original report.</p>"
+      },
+      {
+        "url": "https://github.com/QwenLM/qwen-code/issues/3304#issuecomment-4333367481",
+        "body": "Some direction for anyone who wants to take this on as a community PR — Mistral isn't on our primary support list, so we'd be happy to merge a focused fix.\n\nThe constraint from #3579 / #3682 is that we can't strip `reasoning_content` from shared history at switch time, because DeepSeek genuinely needs it round-tripped across turns. So the fix has to live at the outbound request boundary, not in history.\n\nThe cleanest path is the same pattern we already use for DeepSeek's content-must-be-string quirk: a dedicated provider class under `packages/core/src/core/openaiContentGenerator/provider/` that detects Mistral (base URL plus model-name fallback) and overrides `buildRequest` to drop `reasoning_content` from outgoing messages. Look at `provider/deepseek.ts` as a reference — the structure transfers almost directly.\n\nScope the PR to a single provider — Mistral here. Other strict-Pydantic endpoints (Groq, etc.) should each get their own provider class in a follow-up, rather than a shared base, so the quirks stay discoverable in the file tree.",
+        "user": {
+          "login": "tanzhenxin",
+          "name": "tanzhenxin",
+          "email": null,
+          "avatar_url": "https://avatars.githubusercontent.com/u/480123?v=4",
+          "id": 480123
+        },
+        "id": 4333367481,
+        "pull_request_review_id": null,
+        "in_reply_to_id": null,
+        "created_at": "2026-04-28T07:58:02Z",
+        "updated_at": "2026-04-28T07:58:02Z",
+        "review": null,
+        "side": null,
+        "line": null,
+        "start_line": null,
+        "path": null,
+        "body_html": "<p dir=\"auto\">Some direction for anyone who wants to take this on as a community PR — Mistral isn't on our primary support list, so we'd be happy to merge a focused fix.</p>\n<p dir=\"auto\">The constraint from <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"4320695470\" data-permission-text=\"Title is private\" data-url=\"https://github.com/QwenLM/qwen-code/issues/3579\" data-hovercard-type=\"issue\" data-hovercard-url=\"/QwenLM/qwen-code/issues/3579/hovercard\" href=\"https://github.com/QwenLM/qwen-code/issues/3579\">#3579</a> / <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"4337043015\" data-permission-text=\"Title is private\" data-url=\"https://github.com/QwenLM/qwen-code/issues/3682\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/QwenLM/qwen-code/pull/3682/hovercard\" href=\"https://github.com/QwenLM/qwen-code/pull/3682\">#3682</a> is that we can't strip <code class=\"notranslate\">reasoning_content</code> from shared history at switch time, because DeepSeek genuinely needs it round-tripped across turns. So the fix has to live at the outbound request boundary, not in history.</p>\n<p dir=\"auto\">The cleanest path is the same pattern we already use for DeepSeek's content-must-be-string quirk: a dedicated provider class under <code class=\"notranslate\">packages/core/src/core/openaiContentGenerator/provider/</code> that detects Mistral (base URL plus model-name fallback) and overrides <code class=\"notranslate\">buildRequest</code> to drop <code class=\"notranslate\">reasoning_content</code> from outgoing messages. Look at <code class=\"notranslate\">provider/deepseek.ts</code> as a reference — the structure transfers almost directly.</p>\n<p dir=\"auto\">Scope the PR to a single provider — Mistral here. Other strict-Pydantic endpoints (Groq, etc.) should each get their own provider class in a follow-up, rather than a shared base, so the quirks stay discoverable in the file tree.</p>"
+      }
+    ],
+    "url": "https://github.com/QwenLM/qwen-code/issues/3304",
+    "title": "QwenLM/qwen-code Issue #3304 comments",
+    "display_url": "https://github.com/QwenLM/qwen-code/issues/3304",
+    "display_title": "QwenLM/qwen-code Issue #3304 comments"
+  }
+}

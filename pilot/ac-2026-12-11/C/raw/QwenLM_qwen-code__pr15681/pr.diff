@@ -1,0 +1,536 @@
+diff --git a/packages/core/src/permissions/permission-manager.test.ts b/packages/core/src/permissions/permission-manager.test.ts
+index 041268bbf5d4..6413ad7a2b6c 100644
+--- a/packages/core/src/permissions/permission-manager.test.ts
++++ b/packages/core/src/permissions/permission-manager.test.ts
+@@ -3361,6 +3361,83 @@ describe('PermissionManager — compound shell write attribution', () => {
+     expect(await pm.evaluate(ctx)).toBe('deny');
+   });
+ 
++  // #15600: `>&file` writes `file`, so it must hit that file's deny rule, while
++  // fd duplication (`2>&1`, `>&2`) writes nothing and must not be denied.
++  it.each<[command: string, expected: 'allow' | 'deny']>([
++    ['printf TXT > protected.txt', 'deny'],
++    ['printf TXT &>protected.txt', 'deny'],
++    ['printf TXT >&protected.txt', 'deny'],
++    ['printf TXT 1>&protected.txt', 'deny'],
++    ['df -hT / 2>&1', 'allow'],
++    ['df -hT / >&2', 'allow'],
++    ['printf TXT > other.txt', 'allow'],
++  ])('Bash(*) allow + file deny: %s → %s', async (command, expected) => {
++    const pm = repoPm({
++      permissionsAllow: ['Bash(*)'],
++      permissionsDeny: ['WriteFileTool(protected.txt)'],
++    });
++    expect(await pm.evaluate(sh(command, '/repo'))).toBe(expected);
++  });
++
++  // A quoted or escaped `&` is part of the file name (`>"&1"` writes `&1`),
++  // so it must stay a write that the deny rule sees.
++  it.each<[command: string, deny: string, expected: 'allow' | 'deny']>([
++    ['printf TXT >"&1"', 'Edit', 'deny'],
++    ["printf TXT >'&1'", 'Edit', 'deny'],
++    ['printf TXT >\\&1', 'Edit', 'deny'],
++    ['printf TXT 2>"&1"', 'Edit', 'deny'],
++    ['printf TXT >"&"', 'Edit', 'deny'],
++    ['df -hT / 2>&1', 'Edit', 'allow'],
++    ['printf TXT >"&protected.txt"', 'WriteFileTool(&protected.txt)', 'deny'],
++    ['printf TXT >\\&protected.txt', 'WriteFileTool(&protected.txt)', 'deny'],
++    ['printf TXT >&protected.txt', 'WriteFileTool(&protected.txt)', 'allow'],
++    // A quoted `-` after `>&` is a file name; an unquoted one closes the
++    // descriptor and the rest of the word is an argument (`rm` removes it).
++    ['printf TXT >&"-x"', 'Edit', 'deny'],
++    ['printf TXT >&\\-x', 'Edit', 'deny'],
++    ['printf TXT >&-x', 'Edit', 'deny'],
++    ['rm >&-notes.txt', 'Edit', 'deny'],
++    ['rm >&-notes.txt', 'Edit(notes.txt)', 'deny'],
++    ['rm 2>&-notes.txt', 'Edit(notes.txt)', 'deny'],
++    ['cat <&-notes.txt', 'Read', 'deny'],
++    ['cat <&-notes.txt', 'Read(notes.txt)', 'deny'],
++    // The command decides what the rest of the word is, so the whole word
++    // stays a file operation: these stay denied under a bare deny.
++    ['tee >&-2', 'Edit', 'deny'],
++    ['tee >&-$HOME/.bashrc', 'Edit', 'deny'],
++    ['cat <&-2', 'Read', 'deny'],
++    ['my-tool >&-notes.txt', 'Edit', 'deny'],
++    ['rm -- >&--x', 'Edit', 'deny'],
++    ['df -hT / >&/dev/null', 'Edit', 'allow'],
++    // A chain of closes: the last word is still an argument.
++    ['rm >&->&-notes.txt', 'Edit(notes.txt)', 'deny'],
++    ['rm >&->&-notes.txt', 'Edit', 'deny'],
++    // A quoted or escaped `)` is part of the file name.
++    ['printf TXT >"notes)"', 'WriteFileTool(notes))', 'deny'],
++    ['printf TXT >notes\\)', 'WriteFileTool(notes))', 'deny'],
++    ['printf TXT >&"y)"', 'WriteFileTool(y))', 'deny'],
++  ])(
++    'Bash(*) allow, %s with %s denied → %s',
++    async (command, deny, expected) => {
++      const pm = repoPm({
++        permissionsAllow: ['Bash(*)'],
++        permissionsDeny: [deny],
++      });
++      expect(await pm.evaluate(sh(command, '/repo'))).toBe(expected);
++    },
++  );
++
++  // A long chain of closes in one word must still get a verdict, not a
++  // stack overflow out of the permission check.
++  it('Bash(*) allow, a long >&- chain with Edit(notes.txt) denied → deny', async () => {
++    const pm = repoPm({
++      permissionsAllow: ['Bash(*)'],
++      permissionsDeny: ['Edit(notes.txt)'],
++    });
++    const command = `rm ${'>&-'.repeat(20000)}notes.txt`;
++    expect(await pm.evaluate(sh(command, '/repo'))).toBe('deny');
++  });
++
+   // #11865: a redirect target of non-separator characters (one NBSP here) is a
+   // real filename to bash and must survive into the virtual op; deleting it
+   // with `String.prototype.trim` dropped the write from a `deny` verdict.
+diff --git a/packages/core/src/permissions/shell-semantics.test.ts b/packages/core/src/permissions/shell-semantics.test.ts
+index 9d08abecd0cb..b8398d4af437 100644
+--- a/packages/core/src/permissions/shell-semantics.test.ts
++++ b/packages/core/src/permissions/shell-semantics.test.ts
+@@ -430,6 +430,174 @@ describe('extractShellOperations', () => {
+     ]);
+   });
+ 
++  // `N>&M`, `>&M`, `N<&M` and `N>&-` duplicate or close a descriptor; bash
++  // opens no file. They used to come back as a write to `<cwd>/&1`, which a
++  // bare Edit/Write deny (the headless -p default) turned into a denial.
++  it.each<[command: string, expected: ShellOperation[]]>([
++    ['df -hT / 2>&1', []],
++    ['df -hT / 1>&2', []],
++    ['df -hT / >&2', []],
++    ['df -hT / 2>&-', []],
++    ['df -hT / >&-', []],
++    ['cat <&0', []],
++    ['df -hT / 2>&1 | head -5', []],
++    ['df -hT / >&"1"', []],
++    ['cat /etc/hosts 2>&1', [read('/etc/hosts')]],
++    ['echo hi > out.txt 2>&1', [write(`${CWD}/out.txt`)]],
++    ['echo hi 2>&1 >out.txt', [write(`${CWD}/out.txt`)]],
++  ])('fd duplication is not a file operation: %s', (command, expected) => {
++    expectSorted(command, expected);
++  });
++
++  it('>&file and 1>&file write the named file, not "&file"', () => {
++    expect(ops('echo hi >&.qwen/settings.json')).toEqual([write(SETTINGS)]);
++    expect(ops('echo hi 1>&.qwen/settings.json')).toEqual([write(SETTINGS)]);
++  });
++
++  // Bash writes a file named `&1` when the `&` is quoted or escaped.
++  it.each<[command: string, file: string]>([
++    ['printf TXT >"&1"', '&1'],
++    ["printf TXT >'&1'", '&1'],
++    ['printf TXT >\\&1', '&1'],
++    ['printf TXT 2>"&1"', '&1'],
++    ['printf TXT >"&"1', '&1'],
++    ['printf TXT >"&protected.txt"', '&protected.txt'],
++    ['printf TXT >\\&protected.txt', '&protected.txt'],
++    ['printf TXT >"x&"', 'x&'],
++    ['printf TXT >"notes)"', 'notes)'],
++    ["printf TXT >'notes)'", 'notes)'],
++    ['printf TXT >notes\\)', 'notes)'],
++    ['printf TXT >"&"', '&'],
++    ['printf TXT >\\&', '&'],
++  ])('quoted or escaped & is part of the file name: %s', (command, file) => {
++    expect(ops(command)).toEqual([write(`${CWD}/${file}`)]);
++  });
++
++  it('>&$VAR keeps the literal write: it may name a file', () => {
++    expect(ops('printf TXT >&$OUT')).toEqual([write(`${CWD}/&$OUT`)]);
++  });
++
++  // Only a whole number or `-` is a descriptor; anything else names a file.
++  // (`2>&file` and `<&file` are errors in bash; reporting them keeps the
++  // check strict.)
++  it.each<[command: string, expected: ShellOperation[]]>([
++    ['printf TXT >&1.log', [write(`${CWD}/1.log`)]],
++    ['printf TXT >&2fa-notes.md', [write(`${CWD}/2fa-notes.md`)]],
++    ['printf TXT 2>&protected.txt', [write(`${CWD}/protected.txt`)]],
++    ['cat <&protected.txt', [read(`${CWD}/protected.txt`)]],
++    ['printf TXT >&"y)"', [write(`${CWD}/y)`)]],
++  ])('fd redirect word: %s', (command, expected) => {
++    expectSorted(command, expected);
++  });
++
++  // After an unquoted `>&`, `N>&` or `<&`, bash reads an unquoted `-` as
++  // "close" and starts a new word: `rm >&-notes.txt` closes stdout and
++  // removes notes.txt. The command gets that word as an argument, and the
++  // whole word also stays a file operation (`&-word`), because the parser
++  // doesn't know every command and drops numbers and `$` words as arguments:
++  // `tee >&-2` writes `2`, `my-tool >&-notes.txt` may write notes.txt.
++  it.each<[command: string, expected: ShellOperation[]]>([
++    [
++      'rm >&-notes.txt',
++      [edit(`${CWD}/notes.txt`), write(`${CWD}/&-notes.txt`)],
++    ],
++    [
++      'rm 1>&-notes.txt',
++      [edit(`${CWD}/notes.txt`), write(`${CWD}/&-notes.txt`)],
++    ],
++    [
++      'rm 2>&-notes.txt',
++      [edit(`${CWD}/notes.txt`), write(`${CWD}/&-notes.txt`)],
++    ],
++    ['rm <&-notes.txt', [edit(`${CWD}/notes.txt`), read(`${CWD}/&-notes.txt`)]],
++    [
++      'rm >&-"notes.txt"',
++      [edit(`${CWD}/notes.txt`), write(`${CWD}/&-notes.txt`)],
++    ],
++    [
++      'cat <&-notes.txt',
++      [read(`${CWD}/&-notes.txt`), read(`${CWD}/notes.txt`)],
++    ],
++    ['printf TXT >&-x', [write(`${CWD}/&-x`)]],
++    ['tee >&-2', [write(`${CWD}/&-2`)]],
++    ['tee 2>&-2', [write(`${CWD}/&-2`)]],
++    ['cat <&-2', [read(`${CWD}/&-2`)]],
++    ['tee >&-$HOME/.bashrc', [write(`${CWD}/&-$HOME/.bashrc`)]],
++    ['tee >&-{a,b}', [write(`${CWD}/&-{a,b}`)]],
++    ['my-tool >&-notes.txt', [write(`${CWD}/&-notes.txt`)]],
++    ['rm -- >&--x', [write(`${CWD}/&--x`)]],
++    ['printf X >&->&"-x"', [write(`${CWD}/-x`), write(`${CWD}/&->&-x`)]],
++    // A closed descriptor can close again: each `>&-` starts a new word, and
++    // only the first redirect reports the whole word.
++    [
++      'rm >&->&-notes.txt',
++      [edit(`${CWD}/notes.txt`), write(`${CWD}/&->&-notes.txt`)],
++    ],
++    [
++      'rm >&-<&-notes.txt',
++      [edit(`${CWD}/notes.txt`), write(`${CWD}/&-<&-notes.txt`)],
++    ],
++    [
++      'rm >&-2>&-notes.txt',
++      [edit(`${CWD}/notes.txt`), write(`${CWD}/&-2>&-notes.txt`)],
++    ],
++    ['printf X >&->&-', [write(`${CWD}/&->&-`)]],
++    ['tee >&->&y', [write(`${CWD}/&->&y`), write(`${CWD}/y`)]],
++    ['df -hT / >&-', []],
++    ['df -hT / >&"-"', []],
++  ])('unquoted - closes the descriptor: %s', (command, expected) => {
++    expectSorted(command, expected);
++  });
++
++  // A long chain of closes in one word is walked in a loop: it must not
++  // overflow the stack, and the whole word is reported once.
++  it.each(['>&-', '<&-', '2>&-'])('a long chain of %s returns', (unit) => {
++    const command = `rm ${unit.repeat(20000)}notes.txt`;
++    const result = ops(command);
++    expect(result).toHaveLength(2);
++    expect(result).toContainEqual(edit(`${CWD}/notes.txt`));
++  });
++
++  // A quoted or escaped `)` is part of the word; a bare one closes a subshell.
++  it.each<[command: string, expected: ShellOperation[]]>([
++    ['(echo hi >out.txt)', [write(`${CWD}/out.txt`)]],
++    ['(echo hi > out.txt)', [write(`${CWD}/out.txt`)]],
++    ['cat "notes)"', [read(`${CWD}/notes)`)]],
++    ['rm notes\\)', [edit(`${CWD}/notes)`)]],
++  ])('trailing ): %s', (command, expected) => {
++    expectSorted(command, expected);
++  });
++
++  // `>&` and `<&` aimed at a device: bash discards the output or opens a
++  // socket, so no file operation.
++  it.each<string>([
++    'df -hT / >&/dev/null',
++    'df -hT / 1>&/dev/null',
++    'cat <&/dev/null',
++    'printf TXT >&/dev/tcp/127.0.0.1/80',
++  ])('fd redirect to a device is not a file operation: %s', (command) => {
++    expectSorted(command, []);
++  });
++
++  // A quoted `>` is not a redirect, so `2">"&1` is not fd duplication; bash
++  // reads the unquoted `&` as "run in background", and the check keeps the
++  // literal write.
++  it('2">"&1 is not fd duplication', () => {
++    expect(ops('printf X 2">"&1')).toContainEqual(write(`${CWD}/&1`));
++  });
++
++  // A quoted or escaped `-` is part of the file name: `>&"-x"` writes `-x`.
++  it.each<[command: string, file: string]>([
++    ['printf TXT >&"-x"', '-x'],
++    ["printf TXT >&'-x'", '-x'],
++    ['printf TXT >&\\-x', '-x'],
++    ['printf TXT 1>&"-x"', '-x'],
++    ['printf TXT >&"-1"', '-1'],
++    ['rm >&"-"notes.txt', '-notes.txt'],
++  ])('quoted or escaped - after >& names a file: %s', (command, file) => {
++    expect(ops(command)).toEqual([write(`${CWD}/${file}`)]);
++  });
++
+   it('regression: ordinary file redirects still tracked', () => {
+     expect(ops('echo hi > out.txt')).toContainEqual(write(`${CWD}/out.txt`));
+     expect(ops('sort < in.txt')).toContainEqual(read(`${CWD}/in.txt`));
+@@ -609,9 +777,23 @@ describe('extractShellOperationsAcrossCommand', () => {
+     for (const command of [
+       'cd "$QWEN_HOME" && echo hi > /tmp/out.txt',
+       'cd "$QWEN_HOME" && echo hi 1>/tmp/out.txt',
++      'cd "$QWEN_HOME" && echo hi >&/tmp/out.txt',
++      'cd "$QWEN_HOME" && echo hi 1>&/tmp/out.txt',
+     ]) {
+       expect(across(command)).toEqual([uncertainWrite('/tmp/out.txt', false)]);
+     }
++    expect(across('cd "$QWEN_HOME" && cat <&/tmp/in.txt')).toEqual([
++      {
++        virtualTool: 'read_file',
++        filePath: '/tmp/in.txt',
++        cwdUnknown: true,
++        pathMayDependOnCwd: false,
++      },
++    ]);
++    // A quoted `&` is part of a relative name: `&/tmp/out.txt` in the cwd.
++    expect(across('cd "$QWEN_HOME" && echo hi >"&"/tmp/out.txt')).toEqual([
++      uncertainWrite('/repo/&/tmp/out.txt'),
++    ]);
+   });
+ 
+   it('falls back gracefully on excessively deep wrapper nesting', () => {
+diff --git a/packages/core/src/permissions/shell-semantics.ts b/packages/core/src/permissions/shell-semantics.ts
+index cfbedf4010da..bf9bcaa01c85 100644
+--- a/packages/core/src/permissions/shell-semantics.ts
++++ b/packages/core/src/permissions/shell-semantics.ts
+@@ -87,10 +87,25 @@ export interface ShellOperation {
+  *
+  * The input should be a single simple command (already split from compound
+  * commands via `splitCompoundCommand`).
++ *
++ * Quote removal hides whether a `&` was typed bare: `>&1` duplicates a file
++ * descriptor, but `>"&1"` and `>\&1` write a file named `&1`. When
++ * `fdRedirects` is given, it receives the index of each token that starts
++ * with `>&`, `1>&`, `2>&` or `<&` whose `>`/`<` and `&` were both unquoted.
++ * Bash reads an unquoted `-` right after such an operator as "close" and the
++ * rest of the word as an argument: `rm >&-notes.txt` closes stdout and
++ * removes `notes.txt`. That rest becomes its own token after the redirect
++ * token, and `fdCloses` receives the redirect token's index.
+  */
+-function tokenize(command: string): string[] {
++function tokenize(
++  command: string,
++  fdRedirects?: Set<number>,
++  fdCloses?: Set<number>,
++): string[] {
+   const tokens: string[] = [];
+   let current = '';
++  // One char per char of `current`: '1' if typed unquoted and unescaped.
++  let bare = '';
+   let inSingle = false;
+   let inDouble = false;
+   let escaped = false;
+@@ -100,6 +115,7 @@ function tokenize(command: string): string[] {
+ 
+     if (escaped) {
+       current += ch;
++      bare += '0';
+       escaped = false;
+       continue;
+     }
+@@ -117,24 +133,70 @@ function tokenize(command: string): string[] {
+     }
+     if (!inSingle && !inDouble && (ch === ' ' || ch === '\t')) {
+       if (current) {
+-        pushToken(tokens, current);
++        pushToken(tokens, current, bare, fdRedirects, fdCloses);
+         current = '';
++        bare = '';
+       }
+       continue;
+     }
+     current += ch;
++    bare += inSingle || inDouble ? '0' : '1';
+   }
+-  if (current) pushToken(tokens, current);
++  if (current) pushToken(tokens, current, bare, fdRedirects, fdCloses);
+   return tokens;
+ }
+ 
+-function pushToken(tokens: string[], token: string): void {
+-  if (token === '{' || token === '}') return;
+-  const normalized = trimShellSyntax(token);
+-  if (normalized) tokens.push(normalized);
++function pushToken(
++  tokens: string[],
++  token: string,
++  bare: string,
++  fdRedirects: Set<number> | undefined,
++  fdCloses?: Set<number>,
++): void {
++  // Right after an unquoted `>&`, `N>&` or `<&`, bash reads an unquoted `-`
++  // as "close the descriptor" and starts a new word after it:
++  // `rm >&-notes.txt` closes stdout and removes `notes.txt`. The redirect
++  // token keeps the whole word (see extractRedirects) and the rest of the
++  // word follows it as an argument. The new word can close again
++  // (`rm >&->&-notes.txt`); a loop handles that, so a long chain can't
++  // overflow the stack, and only the first redirect keeps the whole word,
++  // as on `main`: the closes after it open no file.
++  let chained = false;
++  for (;;) {
++    if (token === '{' || token === '}') return;
++    const normalized = trimShellSyntax(token, bare);
++    if (!normalized) return;
++    if (!fdRedirects) {
++      tokens.push(normalized);
++      return;
++    }
++    // trimShellSyntax only drops leading `(` and trailing `)`/`&`.
++    const start = /^\(*/.exec(token)![0].length;
++    const normBare = bare.slice(start, start + normalized.length);
++    const op = /^[12]?>&|^<&/.exec(normalized)?.[0];
++    if (!op || normBare.slice(op.length - 2, op.length) !== '11') {
++      tokens.push(normalized);
++      return;
++    }
++    const close = op.length;
++    const closes = normalized[close] === '-' && normBare[close] === '1';
++    if (!closes || normalized.length === close + 1) {
++      fdRedirects.add(tokens.length);
++      tokens.push(normalized);
++      return;
++    }
++    if (!chained) {
++      fdRedirects.add(tokens.length);
++      fdCloses?.add(tokens.length);
++      tokens.push(normalized);
++      chained = true;
++    }
++    token = normalized.slice(close + 1);
++    bare = normBare.slice(close + 1);
++  }
+ }
+ 
+-function trimShellSyntax(token: string): string {
++function trimShellSyntax(token: string, bare: string): string {
+   let start = 0;
+   let end = token.length;
+ 
+@@ -143,7 +205,9 @@ function trimShellSyntax(token: string): string {
+   }
+   while (end > start) {
+     const ch = token[end - 1];
+-    if (ch !== ')' && ch !== '&') break;
++    // A quoted or escaped `)` or `&` is part of the word: `>"x&"` writes
++    // `x&`, `>"notes)"` writes `notes)`.
++    if ((ch !== ')' && ch !== '&') || bare[end - 1] !== '1') break;
+     end--;
+   }
+ 
+@@ -225,6 +289,25 @@ function isNetworkPseudoDevice(target: string): boolean {
+   return /^\/dev\/(tcp|udp)\//.test(target);
+ }
+ 
++/**
++ * The file that `>&word`, `N>&word` or `<&word` opens, or undefined when it
++ * only duplicates or closes a descriptor (`2>&1`, `>&2`, `<&0`, `2>&-`).
++ *
++ * `>&file` and `1>&file` write `file` (stdout and stderr). `2>&file` and
++ * `<&file` are errors in bash; treating them as file operations keeps the
++ * check strict. A `$`/backtick word may expand to a descriptor or a file, so
++ * it keeps the literal `&word` write.
++ */
++function fdRedirectFile(word: string): string | undefined {
++  if (/^(\d+|-)$/.test(word)) return undefined;
++  if (isDynamicShellPath(word)) return `&${word}`;
++  if (word === '/dev/null' || isNetworkPseudoDevice(word)) return undefined;
++  // An unquoted leading `-` never gets here (see `fdCloses`), so a `-` still
++  // here was quoted or escaped: `>&"-x"` writes the file `-x`, it isn't a flag.
++  if (word.startsWith('-') || looksLikePath(word)) return word;
++  return undefined;
++}
++
+ /**
+  * Extract I/O redirections from a token array.
+  *
+@@ -235,8 +318,17 @@ function isNetworkPseudoDevice(target: string): boolean {
+  *   `> file`   `>> file`  `< file`   (with or without space)
+  *   `2> file`  `2>> file` `&> file`  `&>> file`
+  *   Combined forms: `>file`, `>>file`, `1>file`, `2>/dev/null`
++ *
++ * `fdRedirects` holds the indices that `tokenize` found to start with an
++ * unquoted `>&`, `N>&` or `<&`, and `fdCloses` those of them that close the
++ * descriptor with an unquoted `-` and pass the rest of the word on.
+  */
+-function extractRedirects(tokens: string[], cwd: string): RedirectResult {
++function extractRedirects(
++  tokens: string[],
++  cwd: string,
++  fdRedirects: ReadonlySet<number>,
++  fdCloses: ReadonlySet<number> = new Set(),
++): RedirectResult {
+   const readFiles: string[] = [];
+   const writeFiles: string[] = [];
+   const toRemove = new Set<number>();
+@@ -244,6 +336,26 @@ function extractRedirects(tokens: string[], cwd: string): RedirectResult {
+   for (let i = 0; i < tokens.length; i++) {
+     const tok = tokens[i]!;
+ 
++    // ── `>&word`, `N>&word`, `<&word` with an unquoted `>&`/`<&` ─────────
++    const fdOp = fdRedirects.has(i)
++      ? /^(?:[12]?>&|<&)/.exec(tok)?.[0]
++      : undefined;
++    if (fdOp) {
++      toRemove.add(i);
++      // `>&-word`: bash passes `word` to the command, and only the command
++      // knows what it does with it. The parser doesn't know every command
++      // and drops numbers and `$` words as arguments (`tee >&-2` writes
++      // `2`), so the whole word also stays a file operation, as it was
++      // before `-` was split off.
++      const file = fdCloses.has(i)
++        ? `&${tok.slice(fdOp.length)}`
++        : fdRedirectFile(tok.slice(fdOp.length));
++      if (file !== undefined) {
++        (fdOp === '<&' ? readFiles : writeFiles).push(resolvePath(file, cwd));
++      }
++      continue;
++    }
++
+     // ── Separate-token redirect operators ─────────────────────────────────
+     if (tok === '>' || tok === '1>') {
+       const target = tokens[i + 1];
+@@ -1930,13 +2042,15 @@ export function extractShellOperations(
+ ): ShellOperation[] {
+   if (!simpleCommand.trim()) return [];
+ 
+-  const tokens = tokenize(simpleCommand);
++  const fdRedirects = new Set<number>();
++  const fdCloses = new Set<number>();
++  const tokens = tokenize(simpleCommand, fdRedirects, fdCloses);
+   if (tokens.length === 0) return [];
+ 
+   // Extract I/O redirections before dispatching to the command handler.
+   // This mutates `tokens` in-place by removing redirect tokens.
+   const { readFiles: redirectReads, writeFiles: redirectWrites } =
+-    extractRedirects(tokens, cwd);
++    extractRedirects(tokens, cwd, fdRedirects, fdCloses);
+ 
+   while (tokens[0] && isEnvAssignmentToken(tokens[0])) {
+     tokens.shift();
+@@ -2063,8 +2177,10 @@ function resolveCdTargetCwd(
+   cwd: string,
+   cwdUnknown: boolean,
+ ): CdResolution {
+-  const words = tokenize(command);
+-  extractRedirects(words, cwd);
++  const fdRedirects = new Set<number>();
++  const fdCloses = new Set<number>();
++  const words = tokenize(command, fdRedirects, fdCloses);
++  extractRedirects(words, cwd, fdRedirects, fdCloses);
+ 
+   if (words[0] === 'popd') return { kind: 'dynamic' };
+   if (words[0] !== 'cd' && words[0] !== 'pushd') return { kind: 'not-cd' };
+@@ -2330,8 +2446,12 @@ function hasAbsolutePathTokenForOperation(
+   filePath: string,
+ ): boolean {
+   for (const token of tokenize(command)) {
++    // `[12]?>&` and `<&` come before `1>`, `>` and `<`, or those would match
++    // first and leave `&/abs/path`. A quoted `&` (`>"&"/tmp/x` writes the
++    // relative `&/tmp/x`) can't match by mistake: the resolved path must
++    // equal the operation's path.
+     const redirectTarget = token.match(
+-      /^(?:1>>|1>|>>|>|2>>|2>|&>>|&>|<)([\s\S]+)$/,
++      /^(?:1>>|[12]?>&|<&|1>|>>|>|2>>|2>|&>>|&>|<)([\s\S]+)$/,
+     )?.[1];
+     const candidate = redirectTarget ?? token;
+     if (
