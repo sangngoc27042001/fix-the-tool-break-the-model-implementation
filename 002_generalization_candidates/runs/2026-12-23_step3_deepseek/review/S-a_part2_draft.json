@@ -1,0 +1,191 @@
+[
+ {
+  "key": "aaif-goose/goose#B11109",
+  "repair_action": "when the program reads a provider HTTP response body, it bounds the read by the response deadline (and now a byte limit) and, for error bodies, falls back to an empty body if the read fails",
+  "suggest": "expanded",
+  "certainty": "lean",
+  "why": "The deadline-bounded body read moves into read_response_body_with_limit, which B also calls for successful JSON bodies (handle_response and the non-streaming OpenAI chat/responses paths via read_json_response), so success-body reads are a new situation for it. The byte limit only makes the action do more (S5), and oversized bodies count as degenerate input (K2). If the reviewer limits the action to error-body reads, the trigger !status.is_success() is unchanged and the label is preserved.",
+  "evidence": "G+: `let json: serde_json::Value = read_json_response(response).await?;` (was `response.json().await`); handle_response -> read_json_response_with_limit",
+  "rule": "S4, S5/K3, K2"
+ },
+ {
+  "key": "aaif-goose/goose#B11916",
+  "repair_action": "when a provider does not report a cost for a usage chunk, the program estimates the cost from configured or canonical catalog pricing",
+  "suggest": "expanded",
+  "certainty": "sure",
+  "why": "New providers and models now get an estimate: chatgpt_codex resolves to OpenAI public rates, Azure Foundry deployments are re-tagged to their underlying model, and case-insensitive lookups like Phi-4 resolve. Unknown deployments were already unpriced, so no real use case leaves.",
+  "evidence": "PR B: \"`chatgpt_codex` is added as a canonical alias for `openai`\"; test `assert_cost(\"chatgpt_codex\", \"gpt-5.6-sol\", 24.0)`",
+  "rule": "R1, S4"
+ },
+ {
+  "key": "aaif-goose/goose#B13226",
+  "repair_action": "when an Anthropic response carries a typed error object, the program maps the error type to a specific ProviderError (auth, rate limit, credits, server) so the error propagates instead of being a generic failure",
+  "suggest": "expanded",
+  "certainty": "lean",
+  "why": "B extracts the mapping into the exported error_for_type, adds the type request_too_large (now ContextLengthExceeded), and the title says stream errors are surfaced, which points to a second call site in the Anthropic SSE stream. That call site is cut from the input (R1). The /models error path keeps the same mapping, so nothing leaves.",
+  "evidence": "G+: `pub fn error_for_type(...)` with `Some(\"request_too_large\") => ProviderError::ContextLengthExceeded(details)`; title \"surface stream errors\"",
+  "rule": "R1, S4"
+ },
+ {
+  "key": "aaif-goose/goose#B13805",
+  "repair_action": "when the model only supports certain reasoning-effort levels, the program clamps the configured thinking effort to the closest supported level (low/high/max) before advertising or sending it",
+  "suggest": "expanded",
+  "certainty": "lean",
+  "why": "The hard-coded GLM-5.3/Kimi-K3 check becomes catalog-driven closest_thinking_effort(provider_name, ...). The PR text says this now also covers Z.AI glm-5.3 and glm-5.2 (thinking levels instead of token budgets). The helper body is not shown, so it cannot be confirmed that the Databricks GLM-5.3/Kimi-K3 aliases still resolve; the PR does not say they leave.",
+  "evidence": "G+: `model_config.closest_thinking_effort(provider_name, configured).or(configured)`; PR: \"glm-5.2 | no thinking | high | high | max\"",
+  "rule": "R1, R11"
+ },
+ {
+  "key": "aaif-goose/goose#B2011",
+  "repair_action": "when a tool response is sent to Gemini, the program combines the tool-result contents into one functionResponse text (defaulting to \"Tool call is done.\" when empty)",
+  "suggest": "expanded",
+  "certainty": "lean",
+  "why": "A new match arm makes embedded-resource contents (Content::Resource, e.g. the developer view tool's file output) part of the combined text; before B they were dropped. This is a new kind of content the action handles (boundary pattern 1), not just more text from the same case. If the reviewer reads S5/K3 strictly (same trigger, the action extracts more), the label is preserved.",
+  "evidence": "G+ adds `Content::Resource(r) => Some(r.get_text()),` to the filter_map building the functionResponse text",
+  "rule": "Boundary 1, S5/K3"
+ },
+ {
+  "key": "aaif-goose/goose#B5791",
+  "repair_action": "when an OpenAI-compatible provider returns an error status whose body reports a context-length problem, the program raises ContextLengthExceeded instead of a generic request failure",
+  "suggest": "preserved",
+  "certainty": "lean",
+  "why": "B routes handle_status_openai_compat through the shared map_http_error_to_provider_error. Context-length errors are still detected for 400 (phrase check) and 413, and the 404 branch B adds is a different action. The possible narrowings (404 bodies with context-length errors, and errors flagged only by the code field, since the check now reads only the message text) are rare forms. They depend on OpenAIError::is_context_length_exceeded, whose body is not shown. If the reviewer counts them as real use cases, the label is contracted.",
+  "evidence": "G+: `if !status.is_success() { ... return Err(map_http_error_to_provider_error(status, payload)); }`; 400 arm: `check_context_length_exceeded(&payload_str)` with `extract_message()`",
+  "rule": "S4, S1/K2, Boundary 8"
+ },
+ {
+  "key": "aaif-goose/goose#B5825",
+  "repair_action": "when subagents should not be offered (gemini models, now also non-autonomous mode or no extensions), the program leaves the subagent tool out of the tool list",
+  "suggest": "expanded",
+  "certainty": "sure",
+  "why": "The action is an exclusion, and B adds a new situation that triggers it: a session with no extensions loaded (plus the non-Auto goose mode check in subagents_enabled). The gemini case stays, so nothing leaves.",
+  "evidence": "G+ subagents_enabled: `!self.extension_manager.list_extensions().await.map(|ext| ext.is_empty()).unwrap_or(true)`; PR B: \"Disallow subagents with no extensions\"",
+  "rule": "Boundary 6, S4"
+ },
+ {
+  "key": "aaif-goose/goose#B6190",
+  "repair_action": "when an MCP tool schema has a recognizable type form (enum, oneOf const, anyOf, type), the program renders a precise type in the code-mode tool signature instead of a vague one",
+  "suggest": "expanded",
+  "certainty": "lean",
+  "why": "extract_type_from_schema now recurses into array items and object properties, so nested schemas (for example output_schema properties or enums inside items) are a new place where the type extraction runs. Before B it stopped at plain \"array\"/\"object\". If the reviewer treats this as the same trigger with a richer output, the label is preserved (S5/K3).",
+  "evidence": "G+: `Some(Value::String(s)) if s == \"object\" => { ... extract_type_from_schema(schema) ... format!(\"{name}{opt}: {ty}\") }`",
+  "rule": "Boundary 1, S5/K3"
+ },
+ {
+  "key": "aaif-goose/goose#B6464",
+  "repair_action": "when a CLI session is resumed, the program reloads the extensions saved in the session's extension state (falling back to the enabled extensions) and saves the state after setup",
+  "suggest": "preserved",
+  "certainty": "lean",
+  "why": "The resume trigger (`session_config.resume` -> EnabledExtensionsState else get_enabled_extensions) is unchanged. B only reorganizes how new sessions resolve recipe and CLI-flag extensions and renames the save to persist_extension_state. Dropping the extensions_override branch affects only the corner case of `goose run --recipe` combined with resume (PR diff: override came from recipe.extensions).",
+  "evidence": "G+: `if session_config.resume { ...EnabledExtensionsState::from_extension_data(&s.extension_data)... .unwrap_or_else(get_enabled_extensions) } else { resolve_extensions_for_new_session(...) }`",
+  "rule": "S4, S5/K3, Boundary 8"
+ },
+ {
+  "key": "anomalyco/opencode#B12601",
+  "repair_action": "when the frontend builds a file:// URL from a path, the program percent-encodes each path segment",
+  "suggest": "preserved",
+  "certainty": "lean",
+  "why": "The encoder runs on every path with no condition, both before and after B. B only normalizes backslashes and the drive letter first, so Windows paths that already passed through the encoder now come out correct. That is the action doing more, not a new trigger. If the reviewer counts Windows paths as a new platform situation, the label is expanded.",
+  "evidence": "G+ encodeFilePath: `let normalized = filepath.replace(/\\\\/g, \"/\")`; `if (/^[A-Za-z]:/.test(normalized)) normalized = \"/\" + normalized`",
+  "rule": "S5/K3, S6"
+ },
+ {
+  "key": "anomalyco/opencode#B14316",
+  "repair_action": "when a non-2.5 Gemini model is used through @ai-sdk/google or google-vertex, the program maps the selected reasoning effort to a thinkingLevel variant",
+  "suggest": "expanded",
+  "certainty": "lean",
+  "why": "For Gemini 3.1 models a new effort value, \"medium\", is added to the list the mapping covers, so selecting medium on a 3.1 model now runs the mapping (boundary pattern 1, new item in the list). If the reviewer sees this as the same model trigger with one more variant, the label is preserved (S5/K3).",
+  "evidence": "G+: `let levels = [\"low\", \"high\"]; if (id.includes(\"3.1\")) { levels = [\"low\", \"medium\", \"high\"] }`",
+  "rule": "Boundary 1, S5/K3"
+ },
+ {
+  "key": "anomalyco/opencode#B1762",
+  "repair_action": "when the config lists extra instruction files, the program resolves each entry to files and adds them to the system prompt",
+  "suggest": "expanded",
+  "certainty": "sure",
+  "why": "Absolute paths and ~/ paths in `instructions` are now resolved with a glob in their own directory. Before B they only went through globUp from the working directory, which does not handle them (issue #1763). Relative entries keep the old path, so nothing leaves.",
+  "evidence": "G+: `if (instruction.startsWith(\"~/\")) ...`; `if (path.isAbsolute(instruction)) { matches = await Array.fromAsync(new Bun.Glob(path.basename(instruction)).scan(...)) }`",
+  "rule": "S4, R1"
+ },
+ {
+  "key": "anomalyco/opencode#B1769",
+  "repair_action": "when MCP tools are registered, the program sanitizes names (replacing whitespace and, after B, hyphens with underscores) in the tool key",
+  "suggest": "expanded",
+  "certainty": "lean",
+  "why": "Sanitization now also applies to MCP tool names with hyphens or spaces (for example get-file -> get_file). Before B only the server name was sanitized, so this is a new kind of input the regex matches. If the reviewer sees this as the same per-tool trigger doing more, the label is preserved (S5/K3).",
+  "evidence": "G+: `const sanitizedToolName = toolName.replace(/[-\\s]+/g, \"_\")`; `result[sanitizedClientName + \"_\" + sanitizedToolName] = tool`",
+  "rule": "Boundary 1, S5/K3"
+ },
+ {
+  "key": "anomalyco/opencode#B25721",
+  "repair_action": "when an Azure (or Azure Cognitive Services) model is loaded, the program picks the SDK entry point the deployment needs (responses API by default, chat with useCompletionUrls)",
+  "suggest": "expanded",
+  "certainty": "lean",
+  "why": "selectAzureLanguageModel adds a new case: SDKs without `responses` (the Anthropic SDK on Azure) now resolve through sdk.messages/chat. Before B they called the undefined sdk.responses. The responses and chat routes for OpenAI SDKs are unchanged. If the reviewer limits the action to choosing the responses API, the label is preserved, since only a broken path changes.",
+  "evidence": "G+: `if (useChat && sdk.chat) return sdk.chat(modelID); if (sdk.responses) return sdk.responses(modelID); if (sdk.messages) return sdk.messages(modelID)`",
+  "rule": "S4, R2"
+ },
+ {
+  "key": "anomalyco/opencode#B42648",
+  "repair_action": "when the Google Vertex provider is configured, the program sets GOOGLE_VERTEX_ENDPOINT to the hostname that matches the location (global vs regional)",
+  "suggest": "expanded",
+  "certainty": "lean",
+  "why": "The multi-region locations `eu` and `us` are a newly matched case that now gets the REP hostname (aiplatform.eu.rep.googleapis.com) instead of the broken eu-aiplatform host. The global and standard regional cases are kept (the PR says so). If the reviewer reads it as the same always-run action with a new output, the label is preserved.",
+  "evidence": "G+ googleVertexEndpoint: `if (location === \"eu\" || location === \"us\") return `aiplatform.${location}.rep.googleapis.com``",
+  "rule": "Boundary 1"
+ },
+ {
+  "key": "anomalyco/opencode#B63022",
+  "repair_action": "when a stored OAuth credential's token is refreshed, the program re-reads the row under the shared credential lock, skips the refresh if another process already rotated it, and saves only if the row is unchanged",
+  "suggest": "preserved",
+  "certainty": "lean",
+  "why": "B moves the read-check-refresh-compare-and-swap sequence from mcp/oauth.ts into Credential.refresh, and the MCP connection calls it with the same stale rule (`current.refresh === token`). The PR title calls it a refactor that shares the refresh. The provider-login caller in integration.ts is cut from the input, so it cannot be checked whether provider logins newly gain the stale check (then the label is expanded).",
+  "evidence": "Title B: \"refactor(core): share OAuth credential refresh between provider logins and MCP\"; G+: `credentials.refresh(id, { stale: (current) => current.refresh === token, ... })`",
+  "rule": "S4, R11"
+ },
+ {
+  "key": "google-gemini/gemini-cli#B12651",
+  "repair_action": "when memory is refreshed, the program reloads hierarchical GEMINI.md memory using the configured trust, import format and file-filtering settings and updates the config and file count",
+  "suggest": "expanded",
+  "certainty": "sure",
+  "why": "B extracts the reload into the exported core helper refreshServerHierarchicalMemory, and the title says memory now reloads on extension load and unload, a new situation besides /memory refresh. That call site is cut (extensionLoader.ts not shown), but the helper is exported and emits MemoryChanged.",
+  "evidence": "Title B: \"Reload gemini memory on extension load/unload + memory refresh refactor\"; G+: `export async function refreshServerHierarchicalMemory(config: Config)`",
+  "rule": "R1, S4"
+ },
+ {
+  "key": "google-gemini/gemini-cli#B17311",
+  "repair_action": "when an MCP stdio server is spawned, the program redacts sensitive environment variables from the environment passed to it",
+  "suggest": "expanded",
+  "certainty": "sure",
+  "why": "Redaction now also runs when the user disabled it (forced `enableEnvironmentVariableRedaction: true`) and over the server's own config env. GEMINI_API_KEY, GOOGLE_API_KEY and GOOGLE_APPLICATION_CREDENTIALS are added to the never-allowed set. The extension-setting allowlist covers variables that were not passed at all before, so no real use case leaves.",
+  "evidence": "G+: `sanitizeEnvironment({...process.env, ...getExtensionEnvironment(...), ...(mcpServerConfig.env || {})}, {..., enableEnvironmentVariableRedaction: true})`; added 'GEMINI_API_KEY'",
+  "rule": "Boundary 1, Boundary 6, R3"
+ },
+ {
+  "key": "google-gemini/gemini-cli#B19012",
+  "repair_action": "when a tool call is shown in the tool group UI, the program hides calls that a specialized UI handles (in-progress or result-less errored Ask User calls)",
+  "suggest": "expanded",
+  "certainty": "sure",
+  "why": "The hiding helper becomes shouldHideToolCall, which also hides WriteFile and Edit calls made in Plan Mode (approvalMode stored on the call). More calls being hidden means the action runs in more situations. The PR keeps the Ask User cases.",
+  "evidence": "PR B: \"hides 'WriteFile' and 'Edit' tool operations ... executed while the agent is in Plan Mode\"; G+: `!shouldHideToolCall({ displayName, status, approvalMode, hasResultDisplay })`",
+  "rule": "R1, Boundary 6"
+ },
+ {
+  "key": "google-gemini/gemini-cli#B29883",
+  "repair_action": "when string-width throws on a Unicode sequence while measuring display width, the program falls back to counting code points",
+  "suggest": "expanded",
+  "certainty": "sure",
+  "why": "getCachedStringWidth, which holds the crash fallback, is now registered as Ink's width function and replaces direct stringWidth calls in InputPrompt. Ink layout, wrapping and cursor measurement, plus prompt hit-testing, are new call sites where the fallback runs. The SARA AM replacement only changes the measured value.",
+  "evidence": "G+ interactiveCli.tsx: `setStringWidthFunction(getCachedStringWidth);`; PR: \"Replaced direct `stringWidth` calls in ... InputPrompt.tsx with `getCachedStringWidth`\"",
+  "rule": "S4, R1"
+ },
+ {
+  "key": "openai/codex#B15239",
+  "repair_action": "when a turn is interrupted, the program records a model-visible <turn_aborted> marker in history so the model does not repeat the aborted work",
+  "suggest": "expanded",
+  "certainty": "sure",
+  "why": "The marker is extracted into interrupted_turn_history_marker, which its doc comment says is shared by the real interrupt path and by interrupted fork snapshots (new fork snapshot modes). Forking a thread mid-turn is a new situation where the marker is written. The fork call site in thread_manager.rs and truncation.rs is cut from the input.",
+  "evidence": "G+: `/// Shared model-visible marker used by both the real interrupt path and /// interrupted fork snapshots.` `pub(crate) fn interrupted_turn_history_marker()`",
+  "rule": "R1, S4"
+ }
+]

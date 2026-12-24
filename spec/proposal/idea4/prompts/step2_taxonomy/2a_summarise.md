@@ -13,7 +13,7 @@
 Tips
 - The summaries will represent the input data for clustering in the next step.
 - Write a free-text description of each field in your own words. Do not choose from any list of categories.
-- **trigger_location**: say where the decision that makes the repair action run is made, in the code after B (G+).
+- **trigger_location**: say where the decision that makes the repair action run is made, in the code after B (G+), relative to the code that performs the repair action: name the function or piece of code that holds the decision and the one that performs the action, and how they relate.
 - **trigger_basis**: say which information that decision uses, in the code after B (G+).
 - Quote the short piece of the trigger condition from the code (a few tokens in backticks) that supports each summary, and use your words for the rest. If one field has more than one answer, describe all of them.
 - If the trigger condition is not in the code shown, write "not shown" for that field. Do not guess.

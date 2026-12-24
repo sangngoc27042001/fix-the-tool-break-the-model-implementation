@@ -116,7 +116,34 @@ The input is the list of maybe-generalization PRs, one row per PR B with its can
     ```json
     [{"value": "caller", "score": 70}, {"value": "shared function", "score": 80}, {"value": "configuration table", "score": 10}]
     ```
-* **The prompts are split by step and stored in `implementation_v2/spec/proposal/idea4/prompts/`.** The folder has one subfolder per step (`step1_screening/`, `step2_taxonomy/`, `step3_coding/`) and a README that lists the files. The first drafts are written. Step 3 will be revised once the Step 2 taxonomies exist, and the parameter values of Step 2 (summary length, number of categories, batch size) are still to be set.
+* **The prompts are split by step and stored in `implementation_v2/spec/proposal/idea4/prompts/`.** The folder has one subfolder per step (`step1_screening/`, `step2_taxonomy/`, `step3_coding/`) and a README that lists the files. The first drafts are written. Step 3 will be revised once the Step 2 taxonomies exist. The parameter values of Step 2 are set below.
+
+* **Step 2 models and parameters (Sang, 2026-12-22).**
+  * **Corpus.** The 868 generalization PRs of Step 1, one (B, best A) pair each (`002_generalization_candidates/runs/2026-12-22_best-A_sonnet/generalization_pairs.csv`).
+  * **Summarisation (`2a`, one call per event): `deepseek/deepseek-v4.1-flash-1214`** (OpenRouter). Reasons: it is among the most used models on OpenRouter (top weekly ranking, 2026-12-22); it already ran on our inputs in exp01 (366 of 368 golden cases answered, $0.0019 per case); and summarising is a reading task with the code quoted as evidence, which a small model can do and the pilot checks.
+  * **Taxonomy generation, update and review (`2b`, `2c`, `2d`, about 19 calls): `anthropic/claude-opus-5.5`** (OpenRouter), the most capable model among the five most used on OpenRouter that week. Reasons: this stage needs reasoning over many summaries at once, there are few calls so the cost is small, and TnT-LLM also uses its strongest model for this stage.
+  * **Parameters.**
+
+    | Parameter | Value |
+    |---|---|
+    | `summary_length` | 60 words per field (first set to 40; raised by Sang after the 20-event pilot) |
+    | `explanation_length` | 30 words |
+    | `batch_size` (generate, update) | 50 summaries, so about 17 update rounds over 868 events |
+    | `max_num_clusters` | 12 per field |
+    | `cluster_name_length` | 5 words |
+    | `cluster_description_length` | 30 words |
+    | `suggestion_length` | 40 words |
+
+  * **Input per event.** PR B and PR A (titles and descriptions) and the code of the function(s) where the repair action is decided, taken from git at B's parent commit (G−) and B's merge commit (G+).
+  * **Location definition (2026-12-22, after the first run).** `trigger_location` is where the decision sits relative to the code that performs the repair action, not the application layer, the kind of statement or the number of places (see `prompts/README.md`).
+  * **Pilot.** 20 events are summarised first, and Sang checks that the summaries quote the right trigger condition before the other 848 run.
+
+* **Main taxonomy (Sang, 2026-12-22).** Sang reviewed the Step 2 result and accepted it unchanged: 6 `trigger_location` and 12 `trigger_basis` categories, stored in `taxonomy/`. Step 3 uses `prompts/step3_coding/system_prompt_in_use.md`, which contains them.
+* **Step 3 thresholds and golden set (Sang, 2026-12-22).**
+  * **One confidence threshold per field** (`trigger_location`, `trigger_basis`), not per category. The threshold is the lowest one at which the **average Cohen's κ over the field's categories** reaches the target; every category of the field shares it. Reason: small categories have too few positives in the golden set to fit a threshold of their own.
+  * **Golden set: 267 events**, a simple random sample (seed 2027) of the 866 generalization events that have a Step 2 input, sized with the same Cochran formula (N = 866). List: `002_generalization_candidates/golden_step3/golden_step3_sample.csv`. They are labelled only after the taxonomy review, on the final categories.
+
+* **Step 3 golden set final (Sang, 2026-12-22).** The 267 events have labels for scope, the 6 location and the 12 basis categories in `002_generalization_candidates/golden_step3/golden_step3_final.csv`: Claude Opus drafts (medium effort, batches of 10, blind; 8 hard cases relabelled at high effort), revised with Sang's decisions S1-S6 (`prompts/step3_coding/reviewer_decisions.md`), then reviewed and accepted by Sang. The Step 3 thresholds are chosen on these labels.
 
 ## Decisions that still need an answer
 
