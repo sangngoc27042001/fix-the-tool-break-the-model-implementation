@@ -10,6 +10,15 @@ Status: plan only (2026-12-25). Nothing has been run yet.
 - **Correction C.** A later merged change that reverts or fixes behaviour B broke.
 - **Version pairs.** G− and G+ are the commits immediately before and after B's merge; C− and C+ the same around C. G− versus G+ is the main comparison, because comparing against A's version would mix in the changes made in between (proposal §5.1 [P]).
 
+## Denominator decision (user, 2026-12-26)
+
+- **Denominator:** all 866 generalization PRs.
+- **Window:** each PR is followed for up to 90 days after its merge.
+- **Newer PRs included:** the 252 PRs merged less than 90 days before the cutoff are included with their shorter observation period.
+- **Threat to validity:** this shorter period goes in the threats section. Their regressions are a lower bound.
+- **Main rate and sensitivity:** the rate over the 614 PRs with a full window is kept as a sensitivity result.
+- **Pairs not classified:** corrections that came more than 90 days after the merge.
+
 ## Step 1. Collect candidate corrections for every B (automatic, high recall)
 
 For each of the 866 B's, collect later changes C that may correct B, from four signals:
@@ -95,6 +104,12 @@ Inputs: B's and C's diff, titles and bodies, linked issues, and the lines where 
   - **Pending decisions do not count:** a pair still awaiting a human decision does not count as a regression.
   - **The user decided the last 2** (Q4 → `other_defect_in_B`, Q5 → `regression`; see `human_decisions.csv`).
   - **Result:** every final regression pair is supported by at least two of the three models or decided by the user.
+- **Newer PRs (2026-12-26).** The 538 pairs of the 252 PRs observed for less than 90 days (`02_classify/young/`) went through the same chain:
+  - Qwen4 agents, 24 in parallel; all 538 answered.
+  - Sonnet review of all 26 regressions and 6 uncertain pairs.
+  - Opus for 8 pairs (unsure, or regressions confirmed with low confidence).
+  - Result: 19 regression pairs in 13 of the 252 PRs.
+  - **Overall: 112 regression pairs in 87 of 866 PRs (10.0%)**; sensitivity over the 614 PRs with a full window: 74 (12.1%).
 - **Results:** `data/step2_pairs.csv` (per pair, with reasons), `data/regressions.csv` (per B), `results/step2_counts.md`.
 
 **Output:** `data/regressions.csv` with one row per B: has a regression (yes/no) and the list of C's.

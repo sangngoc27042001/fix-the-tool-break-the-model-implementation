@@ -1,0 +1,123 @@
+{
+ "pair": "QwenLM__qwen-code__B18440__PR18641",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "incomplete_generalization",
+  "p": {
+   "regression": 0.06,
+   "incomplete_generalization": 0.58,
+   "other_defect_in_B": 0.26,
+   "unrelated": 0.1
+  },
+  "broken_behavior": "For an active Turn the explicit recovery recheck (targetRecovery) still read live attachment-backed Harness evidence after B, so a warm replica holding an in-memory observation advertised a cleanup recheck while a cold replica refused with 409 for the same active Turn. B made the public query/projection views durable across replicas but left this recheck path non-durable; C is the follow-up that generalises the durable active-Turn view to it.",
+  "reason": "B = QwenLM/qwen-code#18440, merge d2a4ab155a42 ('feat(managed-agent): Read Harness recovery status across replicas (#18440)'), a squash of 'Read Harness recovery across server instances' + 'Keep active recovery views durable across replicas'. In SessionRecoveryService.java B renamed the inspect() flag includeActiveHarnessEvidence -> publicView and inverted every call site: query/projection went inspect(...,false) -> inspect(...,true) and targetRecovery went inspect(...,true) -> inspect(...,false), while the guard 'if (active && !includeActiveHarnessEvidence)' became 'if (active && publicView)'. Net effect on active Turns is unchanged (verified by diffing d2a4ab155a42 against d2a4ab155a42^): pre-B query/projection had includeActiveHarnessEvidence=false so 'active && !false' entered the durable stored-view branch; post-B they carry publicView=true so 'active && publicView' enters it. Pre-B targetRecovery had includeActiveHarnessEvidence=true so 'active && !true' skipped the branch; post-B publicView=false so 'active && false' skips it and falls through to the live attachment-backed Harness read. B's evidence() rewrite is also behaviour-preserving. B additionally added a NEW cross-replica unattached read (unattachedEvidence()/harness.inspectUnattachedRecovery) gated on publicView, and a '!unattached &&' guard on the cleanup-recheck advertisement. B's design doc (docs/design/2026-11-26-managed-harness-unattached-status.md) states 'Public views of active Turns use the stored Turn and journal' and 'Explicit recovery recheck verifies the original Turn and uses attachment-backed Harness evidence for its prompt' - i.e. B deliberately scoped durability to public views and left the explicit recovery recheck attachment-backed. C = QwenLM/qwen-code#18641, merge b8dbe8ed88c0. C widens the durable active-Turn branch from 'if (active && publicView)' to 'if (active)' so EVERY caller - including targetRecovery/the operator recheck - uses the durable view for active Turns, and deletes the now-unreachable active/!active conditions below it (SpotBugs UC_USELESS_CONDITION, 'mvn verify fails with or without this PR'). C's message: 'there a warm replica answering from its in-memory observation advertised a cleanup recheck while a cold replica refused with 409, for the same active Turn.' C adds activeTurnRecheckAgreesOnColdAndWarmReplicas and siblings. C's stdioHelpers.ts hunk (a local stripAnsiAndControl copy reused from #18640) is unrelated to B. Why not regression: the warm/cold recheck divergence C repairs was reachable before B. B changed no call site's active-turn behaviour (query/projection durable before and after; targetRecovery live-evidence before and after), and B's unattached feature only touches publicView=true paths, so nothing that worked before B fails after B because of B; C is not repairing a B-introduced break. Why incomplete_generalization: B's stated goal was cross-replica durability ('Keep active recovery views durable across replicas' / 'Read Harness recovery across server instances'), realised for the public query/projection views but NOT for the explicit recovery recheck, which B's own design doc left attachment-backed. C completes that generalisation by applying the durable active-Turn view to every caller, so the recheck path agrees across warm/cold replicas. That is the closest fit. Runner-up other_defect_in_B: one could read B's deliberate recheck design as a defect C corrects, but B's behaviour is deliberate and pinned by tests (e.g. cleanupStatusOnAReplicaDoesNotAdvertiseAnAttachmentBackedRecheck), not buggy. unrelated is unlikely because C edits the same method and references B's guard (link signal c_trace). Git commands used (read-only, bare clone QwenLM_qwen-code.git): git show --stat d2a4ab155a42 and b8dbe8ed88c0; git show d2a4ab155a42 -- .../SessionRecoveryService.java; git show d2a4ab155a42^:.../SessionRecoveryService.java; git show d2a4ab155a42^:.../SessionRecoveryServiceTest.java; git log --oneline on the file (order C b8dbe8ed88 <- B d2a4ab155a <- f43f4d1813 <- 18ac669a3a); git show for observation-routes.ts, the harness connectors, the design doc, and b8dbe8ed88c0's diff.",
+  "need_review_again": true,
+  "review_note": "Top probability 0.58 (< 0.7) and two labels are plausible, so flagged for re-review. Key verified fact: the divergence C fixes was reachable before B (active-turn call-site behaviour is identical pre/post B), which rules out regression. The genuine judgment call is whether C completes B's cross-replica-durability generalisation (incomplete_generalization) or overrides B's deliberate, documented choice to keep the recheck path attachment-backed (other_defect_in_B). Conclusion rests on own code reading of SessionRecoveryService.java at d2a4ab155a42 and d2a4ab155a42^; C's stdioHelpers.ts hunk is unrelated to B. A human should confirm B's design-doc intent for the recheck path before finalising."
+ },
+ "final_text": "I've now confirmed the decisive fact directly from the diff. Let me lay out the reasoning before the final label.\n\n**What B (#18440, `d2a4ab155a42`) did to `SessionRecoveryService.java`:** renamed the `inspect()` flag `includeActiveHarnessEvidence`\u2192`publicView` and inverted every call site \u2014 `query`/`projection` went `inspect(...,false)`\u2192`inspect(...,true)`, `targetRecovery` went `inspect(...,true)`\u2192`inspect(...,false)`, and the guard `if (active && !includeActiveHarnessEvidence)`\u2192`if (active && publicView)`. Diffing against `d2a4ab155a42^` shows the **net active-turn behaviour is identical**: pre-B, `query`/`projection` (`false`) hit `active && !false` = durable branch; post-B they carry `publicView=true` so `active && publicView` = same durable branch. Pre-B `targetRecovery` (`true`) hit `active && !true` = skip\u2192live evidence; post-B `publicView=false` so `active && false` = skip\u2192same live evidence. B's `evidence()` rewrite is also behaviour-preserving, and its new `unattachedEvidence`/`inspectUnattachedRecovery` cross-replica read is gated on `publicView` (never the recheck path). B's own design doc says recheck \"uses attachment-backed Harness evidence\" \u2014 durability was deliberately scoped to public views.\n\n**What C (#18641, `b8dbe8ed88c0`) did:** widened `if (active && publicView)`\u2192`if (active)` so *every* caller (including `targetRecovery`) uses the durable active-turn view, then removed the now-unreachable `active`/`!active` conditions below it. That repairs the warm-vs-cold recheck divergence (\"a warm replica \u2026 advertised a cleanup recheck while a cold replica refused with 409, for the same active Turn\").\n\n**Why this is not a `regression`:** that warm/cold divergence was reachable *before* B \u2014 B changed no call site's active-turn behaviour. So nothing that worked pre-B fails post-B because of B. C is completing B's cross-replica-durability generalisation (B realised it for public views but left the recheck path attachment-backed), which makes `incomplete_generalization` the best fit, with `other_defect_in_B` a close runner-up. Top probability < 0.7 and two labels are plausible, so this needs re-review.\n\n{\"label\":\"incomplete_generalization\",\"p\":{\"regression\":0.06,\"incomplete_generalization\":0.58,\"other_defect_in_B\":0.26,\"unrelated\":0.10},\"broken_behavior\":\"For an active Turn the explicit recovery recheck (targetRecovery) still read live attachment-backed Harness evidence after B, so a warm replica holding an in-memory observation advertised a cleanup recheck while a cold replica refused with 409 for the same active Turn. B made the public query/projection views durable across replicas but left this recheck path non-durable; C is the follow-up that generalises the durable active-Turn view to it.\",\"reason\":\"B = QwenLM/qwen-code#18440, merge d2a4ab155a42 ('feat(managed-agent): Read Harness recovery status across replicas (#18440)'), a squash of 'Read Harness recovery across server instances' + 'Keep active recovery views durable across replicas'. In SessionRecoveryService.java B renamed the inspect() flag includeActiveHarnessEvidence -> publicView and inverted every call site: query/projection went inspect(...,false) -> inspect(...,true) and targetRecovery went inspect(...,true) -> inspect(...,false), while the guard 'if (active && !includeActiveHarnessEvidence)' became 'if (active && publicView)'. Net effect on active Turns is unchanged (verified by diffing d2a4ab155a42 against d2a4ab155a42^): pre-B query/projection had includeActiveHarnessEvidence=false so 'active && !false' entered the durable stored-view branch; post-B they carry publicView=true so 'active && publicView' enters it. Pre-B targetRecovery had includeActiveHarnessEvidence=true so 'active && !true' skipped the branch; post-B publicView=false so 'active && false' skips it and falls through to the live attachment-backed Harness read. B's evidence() rewrite is also behaviour-preserving. B additionally added a NEW cross-replica unattached read (unattachedEvidence()/harness.inspectUnattachedRecovery) gated on publicView, and a '!unattached &&' guard on the cleanup-recheck advertisement. B's design doc (docs/design/2026-11-26-managed-harness-unattached-status.md) states 'Public views of active Turns use the stored Turn and journal' and 'Explicit recovery recheck verifies the original Turn and uses attachment-backed Harness evidence for its prompt' - i.e. B deliberately scoped durability to public views and left the explicit recovery recheck attachment-backed. C = QwenLM/qwen-code#18641, merge b8dbe8ed88c0. C widens the durable active-Turn branch from 'if (active && publicView)' to 'if (active)' so EVERY caller - including targetRecovery/the operator recheck - uses the durable view for active Turns, and deletes the now-unreachable active/!active conditions below it (SpotBugs UC_USELESS_CONDITION, 'mvn verify fails with or without this PR'). C's message: 'there a warm replica answering from its in-memory observation advertised a cleanup recheck while a cold replica refused with 409, for the same active Turn.' C adds activeTurnRecheckAgreesOnColdAndWarmReplicas and siblings. C's stdioHelpers.ts hunk (a local stripAnsiAndControl copy reused from #18640) is unrelated to B. Why not regression: the warm/cold recheck divergence C repairs was reachable before B. B changed no call site's active-turn behaviour (query/projection durable before and after; targetRecovery live-evidence before and after), and B's unattached feature only touches publicView=true paths, so nothing that worked before B fails after B because of B; C is not repairing a B-introduced break. Why incomplete_generalization: B's stated goal was cross-replica durability ('Keep active recovery views durable across replicas' / 'Read Harness recovery across server instances'), realised for the public query/projection views but NOT for the explicit recovery recheck, which B's own design doc left attachment-backed. C completes that generalisation by applying the durable active-Turn view to every caller, so the recheck path agrees across warm/cold replicas. That is the closest fit. Runner-up other_defect_in_B: one could read B's deliberate recheck design as a defect C corrects, but B's behaviour is deliberate and pinned by tests (e.g. cleanupStatusOnAReplicaDoesNotAdvertiseAnAttachmentBackedRecheck), not buggy. unrelated is unlikely because C edits the same method and references B's guard (link signal c_trace). Git commands used (read-only, bare clone QwenLM_qwen-code.git): git show --stat d2a4ab155a42 and b8dbe8ed88c0; git show d2a4ab155a42 -- .../SessionRecoveryService.java; git show d2a4ab155a42^:.../SessionRecoveryService.java; git show d2a4ab155a42^:.../SessionRecoveryServiceTest.java; git log --oneline on the file (order C b8dbe8ed88 <- B d2a4ab155a <- f43f4d1813 <- 18ac669a3a); git show for observation-routes.ts, the harness connectors, the design doc, and b8dbe8ed88c0's diff.\",\"need_review_again\":true,\"review_note\":\"Top probability 0.58 (< 0.7) and two labels are plausible, so flagged for re-review. Key verified fact: the divergence C fixes was reachable before B (active-turn call-site behaviour is identical pre/post B), which rules out regression. The genuine judgment call is whether C completes B's cross-replica-durability generalisation (incomplete_generalization) or overrides B's deliberate, documented choice to keep the recheck path attachment-backed (other_defect_in_B). Conclusion rests on own code reading of SessionRecoveryService.java at d2a4ab155a42 and d2a4ab155a42^; C's stdioHelpers.ts hunk is unrelated to B. A human should confirm B's design-doc intent for the recheck path before finalising.\"}",
+ "seconds": 771.0,
+ "tokens": {
+  "input": 857076,
+  "output": 4132,
+  "reasoning": 72682
+ },
+ "n_tool_calls": 19,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/QwenLM__qwen-code__B18440__PR18641/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/QwenLM__qwen-code__B18440__PR18641/input.md', 'offset': 942}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat b8dbe8ed88c0'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat d2a4ab155a42'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d2a4ab155a42 -- packages/managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/session/SessionRecoveryServi"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d2a4ab155a42^:packages/managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/session/SessionRecoveryService"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show b8dbe8ed88c0 -- packages/managed-agent-server/verification/src/test/java/com/alibaba/qwen/code/managedagent/session/SessionRecoveryServic"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d2a4ab155a42 -- packages/cli/src/serve/hosted-harness-session/observation-routes.ts packages/managed-agent-server/adapters/src/main/java/"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -6 d2a4ab155a42'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -12 b8dbe8ed88c0 -- packages/managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/session/Session"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d2a4ab155a42 -- packages/managed-agent-server/verification/src/test/java/com/alibaba/qwen/code/managedagent/session/SessionRecoveryServic"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" cat-file -p d2a4ab155a42'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d2a4ab155a42 --stat=200 --name-only'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e 17471 b8dbe8ed88c0 -- packages/managed-agent-server docs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d2a4ab155a42:docs/design/2026-11-26-managed-harness-unattached-status.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"stdioHelpers\" d2a4ab155a42 -- packages/cli/src scripts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -8 b8dbe8ed88c0 -- packages/cli/src/utils/stdioHelpers.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show \"d2a4ab155a42^:packages/managed-agent-server/verification/src/test/java/com/alibaba/qwen/code/managedagent/session/SessionRecoveryService"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show \"d2a4ab155a42\" -- \"packages/managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/session/SessionRecoverySe"
+  }
+ ],
+ "error": null
+}

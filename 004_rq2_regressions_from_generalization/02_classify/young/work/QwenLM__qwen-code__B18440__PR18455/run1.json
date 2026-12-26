@@ -1,0 +1,118 @@
+{
+ "pair": "QwenLM__qwen-code__B18440__PR18455",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.27,
+   "other_defect_in_B": 0.02,
+   "unrelated": 0.68
+  },
+  "broken_behavior": "",
+  "reason": "B = PR #18440 (commit d2a4ab155a42, 'feat(managed-agent): Read Harness recovery status across replicas'), a generalization of A (#18132). Its diff (verified with 'git diff --stat d2a4ab155a42~1 d2a4ab155a42') touches 16 files, all in the recovery STATUS-READ path: SessionRecoveryService.java (flips the inspect() flag semantics to publicView while preserving per-call-site behavior, adds an unattachedEvidence() path calling harness.inspectUnattachedRecovery, and tightens the cleanup-recheck condition with '!unattached && hasCleanupTarget(evidence)'), the Harness connector stack (HarnessPoolConnector, QwenHostedHarnessConnector, SdkHarnessBoundary, HarnessConnector), HostedHarnessClient.java (adds getUnattachedStatus; the attached status read is refactored but behavior-preserving), and 7 lines in observation-routes.ts allowing /session/:id/status without an X-Qwen-Client-Id header (the 3-argument identity() helper with 'allowMissingClientId = false' default already existed at d2a4ab155a42~1, verified by git grep in session-http.ts, so attached-client behavior is unchanged). B's design doc (docs/design/2026-11-26-managed-harness-unattached-status.md, read via git show) explicitly scopes out the failover area: 'Coordinator replay, admission, and takeover keep their existing paths. A later investigation can cover takeover while a different Java instance is still live.'\n\nC = PR #18455 (commit afcc98595ac6, 'fix(managed-agent): Resume Managed Turns after Broker failover'), merged 0 days after B. Its diff (verified with 'git diff --stat afcc98595ac6~1 afcc98595ac6') touches 13 files with ZERO overlap with B's files: on the Harness side it adds runtimeRecoveryPromptId tracking (session-state.ts), blockOnTurnRecovery() (runtime-ownership.ts) for broker rejections with runtime_session_not_found/runtime_reconciliation_required, and lifts the block on adoption when recovery.phase === 'results_ready' with matching checkpoint/activation (session-open.ts); on the broker side it makes RuntimeBrokerService reconcile EXECUTING executions owned by a different dispatch owner against the original Worker (bounded 2s) instead of serving the stale SQL row, and generalizes ExecutionObservationCooldown's cache replay to terminal records.\n\nWhy not regression: (1) The behaviour C repairs existed and failed identically before B, in code B never touched. 'git log afcc98595ac6..d2a4ab155a42' is empty, so B is an ancestor of C; 'git log --oneline -n 5 d2a4ab155a42~1 -- packages/cli/src/serve/hosted-harness-session/takeover-routes.ts' shows its last pre-B change was 21df50dbff (#18290, the session-split refactor), and RuntimeBrokerService.java's last pre-B changes were #18267/#18325/#18058 etc. \u2014 all before B. 'git grep -n' at d2a4ab155a42 shows takeover-routes.ts lines 882-890 already contain exactly the 'before' side of C's diff ('session.recoveryCancelPromptId = ...', 'session.blocked = true' on HostedToolRecoveryRequiredError). (2) No mechanism links B to C's failure: C's stuck-turn paths are Harness admission blocking (takeover/turn code) and broker execution observation (runtime-broker module); B changed only the control-plane recovery view, the connector/SDK read stack, and a read-only relaxation of the status route. (3) C's own description frames the pre-C state as a long-standing failover limitation ('A cutover to a cold Broker can park an active Turn... Both paths can leave the original Turn running indefinitely') and never mentions a regression from #18440; B's design doc explicitly deferred exactly this area to 'a later investigation', which C is.\n\nWhy not other_defect_in_B: C does not modify or repair any code B added or changed (zero file overlap; the defects are in pre-B code).\n\nWhy not incomplete_generalization (kept as the runner-up, 0.27): C does not extend B's repair mechanism. B's repair is the unattached recovery-status read (SessionRecoveryService + connectors + SDK + status route); C implements an entirely different mechanism in different modules for a different failure mode (turn resumption/settlement after broker failover vs. read-only status readability). The relationship is epic-level: both serve multi-replica recovery, C's body says 'Related to #18440, which added read-only recovery status across Java replicas' (a related-work mention), and the link signal is b_xref_pr (textual cross-reference). Under the task's rule that 'a feature that merely mentions B' is unrelated, and since C neither repairs a B-caused breakage nor extends B's code to more call sites/providers/error types, unrelated is the best-supported label. Residual uncertainty is flagged in review_note.",
+  "need_review_again": true,
+  "review_note": "The unrelated vs incomplete_generalization boundary is a judgment call. Both PRs were merged the same day in the same multi-replica-recovery epic, C explicitly cites B ('Related to #18440, which added read-only recovery status across Java replicas'), and B's design doc explicitly deferred the takeover/failover area that C covers ('A later investigation can cover takeover while a different Java instance is still live') \u2014 so a reviewer applying an epic-level reading of 'extends B's repair to situations B did not cover' could label this incomplete_generalization. I labelled unrelated because B's and C's diffs share zero files and zero mechanisms (B: SessionRecoveryService.java, observation-routes.ts, connector/SDK read stack; C: takeover-routes.ts, session-open.ts, turn.ts, runtime-ownership.ts, session-state.ts, RuntimeBrokerService.java, ExecutionObservationCooldown.java), C's repaired behaviour verifiably predates B untouched (git grep at d2a4ab155a42 shows C's 'before' lines already present; file histories last touched by #18290/#18267), and the link is a textual xref. A reviewer should also confirm the non-regression reading of C's 'Before the fix' evidence: it describes the state at C's time, but since B's diff is disjoint from the failover causal chain (Harness admission block + broker observation), that behaviour was equally present before B."
+ },
+ "final_text": "All evidence is in place. Let me summarize my analysis before giving the final label.\n\n**What B did** (verified via `git diff --stat d2a4ab155a42~1 d2a4ab155a42`): 16 files, all in the recovery *read* path \u2014 `SessionRecoveryService.java` (publicView flag + new `unattachedEvidence()` path), the Harness connector stack, `HostedHarnessClient.java` (new `getUnattachedStatus`), and 7 lines in `observation-routes.ts` letting the status route accept requests without a client id (the 3-arg `identity` helper already existed pre-B with `allowMissingClientId = false`, so attached clients are unaffected). B's own design doc says: \"Coordinator replay, admission, and takeover keep their existing paths. **A later investigation can cover takeover while a different Java instance is still live.**\"\n\n**What C did** (`git diff --stat afcc98595ac6~1 afcc98595ac6`): 13 files with **zero overlap** with B \u2014 the Harness takeover module (`runtime-ownership.ts`, `session-open.ts`, `takeover-routes.ts`, `turn.ts`, `session-state.ts`) and the `runtime-broker` module (`RuntimeBrokerService.java`, `ExecutionObservationCooldown.java`). It adds `runtimeRecoveryPromptId`/`blockOnTurnRecovery` block-tracking with lifting on adoption, and broker-side reconciliation of executions owned by another (dead) broker.\n\n**Key facts:** B is an ancestor of C (`git log afcc98595ac6..d2a4ab155a42` empty). The exact code C repairs predates B untouched: at B's merge `d2a4ab155a42`, `takeover-routes.ts` lines 882\u2013890 already contain C's \"before\" side (`session.blocked = true` on `HostedToolRecoveryRequiredError`); that file and `runtime-ownership.ts` were last changed by #18290, and `RuntimeBrokerService.java` by #18267 \u2014 all before B. The link is purely textual: C's body says \"Related to #18440, which added read-only recovery status across Java replicas.\"\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.27, \"other_defect_in_B\": 0.02, \"unrelated\": 0.68}, \"broken_behavior\": \"\", \"reason\": \"B = PR #18440 (commit d2a4ab155a42, 'feat(managed-agent): Read Harness recovery status across replicas'), a generalization of A (#18132). Its diff (verified with 'git diff --stat d2a4ab155a42~1 d2a4ab155a42') touches 16 files, all in the recovery STATUS-READ path: SessionRecoveryService.java (flips the inspect() flag semantics to publicView while preserving per-call-site behavior, adds an unattachedEvidence() path calling harness.inspectUnattachedRecovery, and tightens the cleanup-recheck condition with '!unattached && hasCleanupTarget(evidence)'), the Harness connector stack (HarnessPoolConnector, QwenHostedHarnessConnector, SdkHarnessBoundary, HarnessConnector), HostedHarnessClient.java (adds getUnattachedStatus; the attached status read is refactored but behavior-preserving), and 7 lines in observation-routes.ts allowing /session/:id/status without an X-Qwen-Client-Id header (the 3-argument identity() helper with 'allowMissingClientId = false' default already existed at d2a4ab155a42~1, verified by git grep in session-http.ts, so attached-client behavior is unchanged). B's design doc (docs/design/2026-11-26-managed-harness-unattached-status.md, read via git show) explicitly scopes out the failover area: 'Coordinator replay, admission, and takeover keep their existing paths. A later investigation can cover takeover while a different Java instance is still live.'\\n\\nC = PR #18455 (commit afcc98595ac6, 'fix(managed-agent): Resume Managed Turns after Broker failover'), merged 0 days after B. Its diff (verified with 'git diff --stat afcc98595ac6~1 afcc98595ac6') touches 13 files with ZERO overlap with B's files: on the Harness side it adds runtimeRecoveryPromptId tracking (session-state.ts), blockOnTurnRecovery() (runtime-ownership.ts) for broker rejections with runtime_session_not_found/runtime_reconciliation_required, and lifts the block on adoption when recovery.phase === 'results_ready' with matching checkpoint/activation (session-open.ts); on the broker side it makes RuntimeBrokerService reconcile EXECUTING executions owned by a different dispatch owner against the original Worker (bounded 2s) instead of serving the stale SQL row, and generalizes ExecutionObservationCooldown's cache replay to terminal records.\\n\\nWhy not regression: (1) The behaviour C repairs existed and failed identically before B, in code B never touched. 'git log afcc98595ac6..d2a4ab155a42' is empty, so B is an ancestor of C; 'git log --oneline -n 5 d2a4ab155a42~1 -- packages/cli/src/serve/hosted-harness-session/takeover-routes.ts' shows its last pre-B change was 21df50dbff (#18290, the session-split refactor), and RuntimeBrokerService.java's last pre-B changes were #18267/#18325/#18058 etc. \u2014 all before B. 'git grep -n' at d2a4ab155a42 shows takeover-routes.ts lines 882-890 already contain exactly the 'before' side of C's diff ('session.recoveryCancelPromptId = ...', 'session.blocked = true' on HostedToolRecoveryRequiredError). (2) No mechanism links B to C's failure: C's stuck-turn paths are Harness admission blocking (takeover/turn code) and broker execution observation (runtime-broker module); B changed only the control-plane recovery view, the connector/SDK read stack, and a read-only relaxation of the status route. (3) C's own description frames the pre-C state as a long-standing failover limitation ('A cutover to a cold Broker can park an active Turn... Both paths can leave the original Turn running indefinitely') and never mentions a regression from #18440; B's design doc explicitly deferred exactly this area to 'a later investigation', which C is.\\n\\nWhy not other_defect_in_B: C does not modify or repair any code B added or changed (zero file overlap; the defects are in pre-B code).\\n\\nWhy not incomplete_generalization (kept as the runner-up, 0.27): C does not extend B's repair mechanism. B's repair is the unattached recovery-status read (SessionRecoveryService + connectors + SDK + status route); C implements an entirely different mechanism in different modules for a different failure mode (turn resumption/settlement after broker failover vs. read-only status readability). The relationship is epic-level: both serve multi-replica recovery, C's body says 'Related to #18440, which added read-only recovery status across Java replicas' (a related-work mention), and the link signal is b_xref_pr (textual cross-reference). Under the task's rule that 'a feature that merely mentions B' is unrelated, and since C neither repairs a B-caused breakage nor extends B's code to more call sites/providers/error types, unrelated is the best-supported label. Residual uncertainty is flagged in review_note.\", \"need_review_again\": true, \"review_note\": \"The unrelated vs incomplete_generalization boundary is a judgment call. Both PRs were merged the same day in the same multi-replica-recovery epic, C explicitly cites B ('Related to #18440, which added read-only recovery status across Java replicas'), and B's design doc explicitly deferred the takeover/failover area that C covers ('A later investigation can cover takeover while a different Java instance is still live') \u2014 so a reviewer applying an epic-level reading of 'extends B's repair to situations B did not cover' could label this incomplete_generalization. I labelled unrelated because B's and C's diffs share zero files and zero mechanisms (B: SessionRecoveryService.java, observation-routes.ts, connector/SDK read stack; C: takeover-routes.ts, session-open.ts, turn.ts, runtime-ownership.ts, session-state.ts, RuntimeBrokerService.java, ExecutionObservationCooldown.java), C's repaired behaviour verifiably predates B untouched (git grep at d2a4ab155a42 shows C's 'before' lines already present; file histories last touched by #18290/#18267), and the link is a textual xref. A reviewer should also confirm the non-regression reading of C's 'Before the fix' evidence: it describes the state at C's time, but since B's diff is disjoint from the failover causal chain (Harness admission block + broker observation), that behaviour was equally present before B.\"}",
+ "seconds": 368.1,
+ "tokens": {
+  "input": 445557,
+  "output": 3954,
+  "reasoning": 37413
+ },
+ "n_tool_calls": 18,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/QwenLM__qwen-code__B18440__PR18455/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/QwenLM__qwen-code__B18440__PR18455/input.md', 'offset': 900, 'limit': 2000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 4 d2a4ab155a42'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 4 afcc98595ac6'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff --stat d2a4ab155a42~1 d2a4ab155a42'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff --stat afcc98595ac6~1 afcc98595ac6'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline afcc98595ac6..d2a4ab155a42'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff d2a4ab155a42~1 d2a4ab155a42 -- packages/cli/src/serve/hosted-harness-session/observation-routes.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 6 d2a4ab155a42~1 -- packages/cli/src/serve/hosted-harness-session/takeover-routes.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 5 d2a4ab155a42~1 -- packages/managed-agent-server/runtime-broker/src/main/java/com/alibaba/qwen/code/runtimebroker/service/Ru"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff d2a4ab155a42~1 d2a4ab155a42 -- packages/sdk-java/qwencode/src/main/java/com/alibaba/qwen/code/daemon/HostedHarnessClient.java'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 5 d2a4ab155a42~1 -- packages/cli/src/serve/hosted-harness-session/runtime-ownership.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff d2a4ab155a42 afcc98595ac6~1 -- packages/cli/src/serve/hosted-harness-session/ packages/managed-agent-server/runtime-broker/'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d2a4ab155a42:docs/design/2026-11-26-managed-harness-unattached-status.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show afcc98595ac6:docs/design/2026-11-26-managed-broker-turn-recovery.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"function identity\" -e \"const identity\" d2a4ab155a42 -- packages/cli/src/serve/hosted-harness-session/'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"HostedToolRecoveryRequiredError\" -e \"recoveryCancelPromptId\" -e \"session.blocked = true\" d2a4ab155a42 -- packages/cli/src/serve/ho"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -A 12 \"export function identity\" d2a4ab155a42~1 -- packages/cli/src/serve/hosted-harness-session/session-http.ts'}"
+  }
+ ],
+ "error": null
+}

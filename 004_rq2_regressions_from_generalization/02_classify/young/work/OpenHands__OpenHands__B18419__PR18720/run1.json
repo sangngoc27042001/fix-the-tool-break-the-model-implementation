@@ -1,0 +1,143 @@
+{
+ "pair": "OpenHands__OpenHands__B18419__PR18720",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.04,
+   "incomplete_generalization": 0.17,
+   "other_defect_in_B": 0.07,
+   "unrelated": 0.72
+  },
+  "broken_behavior": "",
+  "reason": "B (#18419, 'fix(agent-profiles): keep the profile on per-launch LLM picks and in /new', merge commit 5958302c1c5d, 2026-10-15) generalized A (#17237)'s secret-scope preservation: it extracted the launch-resolution logic out of src/hooks/mutation/use-create-conversation.ts into a new shared module src/hooks/mutation/resolve-conversation-launch.ts (resolveConversationLaunch/launchConversation), wired it into use-create-conversation, use-new-conversation-command (/new) and src/services/child-conversation-launch.ts, added per-launch LLM selection via agent_launch_additions.llm_profile_ref gated by a new backendSupportsLaunchLlmOverride() capability check (agent_launch_pipeline_v1), and carried over A's secret_refs check that keeps restricted profiles on the server-resolved path when the agent_settings compatibility fallback would otherwise apply.\n\nC (#18720, 'feat(agent-profiles): launch `default` by id; profiles own their settings', merge commit 61cd03c89ed7, 2026-10-20) is a large feature PR, not a repair. It makes the well-known `default` profile launch by id like every other profile, deletes the inline agent_settings launch path wholesale (buildConfiguredAcpAgentSettings, buildConfiguredOpenHandsAgentSettings, backendSupportsLaunchLlmOverride, the capabilities field on AgentServerInfo), adds a one-time migration of global settings into `default` (new src/hooks/use-migrate-default-agent-profile.ts, sync-agent-profiles.ts), and reassigns ownership of skills/MCP/LLM/secrets to profiles. It closes #17991 and #18675.\n\nWhy this is not a regression of B: (1) Neither linked issue reports behaviour that worked before B and broke after it. #17991 ('Launch the default profile like every other profile instead of from global settings') was filed before B and describes problems that exist identically before and after B \u2014 I ran `git show 5958302c1c5d^:src/hooks/mutation/use-create-conversation.ts` and confirmed the pre-B code already had the `default`-profile-to-agent_settings branch (prefersAgentSettingsFallback = true for WELL_KNOWN_DEFAULT_AGENT_PROFILE_NAME) and A's secret_refs check; B merely moved that same logic into the new resolver, keeping it. #18675 is a Skills-page feature request; B never touched skills. (2) C's body positions itself independently of B: 'This replaces #18456 and the Skills page part of #18676, rebuilt on main after the four split PRs merged' \u2014 its lineage is an earlier unmerged attempt (#18456), not B's fix. (3) C's rewrite of B's resolve-conversation-launch.ts (git show 61cd03c89ed7 -- src/hooks/mutation/resolve-conversation-launch.ts) removes the prefersAgentSettings/secret_refs fallback block because the agent_settings path no longer exists, adds the migration gate, profileHasRouter/acpServer, a subscription-auth check, and a new cloudFallsBackToDefault that re-implements the same secret_refs check for the cloud dangling-ref fallback \u2014 a situation B's code already handled for cloud. (4) C's 'works again' items are not B-related: 'Deleting the active LLM profile works again' is handled by moveDefaultOffLlmProfile in use-delete-llm-profile.ts because C's own new sync design makes `default`'s llm_profile_ref track the active LLM (the server then refuses deletion); B never touched LLM-profile deletion, MCP servers, or skills. (5) Between B and C no commit fixed B's launch code: `git log 5958302c1c5d..61cd03c89ed7 -- src/hooks/mutation/resolve-conversation-launch.ts src/hooks/mutation/use-create-conversation.ts src/hooks/use-active-agent-profile.ts src/hooks/use-llm-configured.ts` shows only C itself; the only other commit touching agent-server-adapter.ts in that window is #18622 ('fix(plugins): reject unsupported Local launch parameters explicitly'), about plugin parameters, unrelated to profiles. (6) C's changes to B's other touched files are feature-driven: use-create-conversation.ts and use-new-conversation-command.ts get comment-only edits in C; use-active-agent-profile.ts narrows the global-settings agentKind fallback to isLoading/cloud because 'A local server always keeps a profile active' under C's design; use-llm-configured.ts and use-chat-input-llm-profile-state.ts are rewritten for C's 'profiles own their LLM' design.\n\nWhy not incomplete_generalization: C could loosely be read as completing B's 'keep the profile' principle by removing the agent_settings path entirely. But C does not extend B's repair action (the secret_refs preservation check) to call sites B did not cover; it replaces the whole launch architecture for different goals (settings ownership, #17991/#18675), and the secret check survives only in the new cloud fallback, which reproduces what B already did. Why not other_defect_in_B: C removes B's capability gate (backendSupportsLaunchLlmOverride / agent_launch_pipeline_v1, confirmed gone from src at C via git grep) and changes dangling-ref handling (a gone ref now falls back to the active LLM instead of reaching the server), but nothing in C's description or issues presents either as fixing a defect in B's new code; the removal is a simplification accompanying the feature (agent-server was also bumped to 1.56.0 in #18670 between B and C).\n\nThe link between B and C is [c_trace]: C rewrites files/lines B created or changed, but concerns a different feature with pre-existing motivations \u2014 the 'same files by coincidence / feature' case of the unrelated label.",
+  "need_review_again": true,
+  "review_note": "Two residual uncertainties. (1) C's PR body in input.md is truncated by ~12,400 characters mid-summary ('Home shows the agent profile and its LLM. The home input gets an a...[cut 12399 chars]'), so a sentence tying C to B (#18419) or describing a regression cannot be fully excluded from the visible text; a reviewer with web access should check the full PR #18720 body for any mention of #18419 or of a launch regression. (2) A defensible alternative label is incomplete_generalization: one could argue C 'completes' B's profile-preservation principle by making every local launch a profile launch (deleting the agent_settings fallback B generalized around). I rejected that because C's stated motivation, closed issues (#17991, #18675, both pre-B) and declared lineage (replaces #18456, rebuilt after the four split PRs) are unrelated to B's secret-scope repair, and C does not extend the secret_refs check to new call sites. Reviewer should weigh whether a wholesale architectural supersession counts as generalization or as unrelated feature work in this study's taxonomy."
+ },
+ "final_text": "I now have a complete picture. Let me summarize my analysis before giving the label.\n\n**What B did (#18419, merged 2026-10-15, `5958302c1c5d`):** generalized A's (#17237) secret-scope-preservation fix by extracting launch resolution into a new shared module `src/hooks/mutation/resolve-conversation-launch.ts` (used by `use-create-conversation`, `/new`, and child-conversation launch), adding per-launch LLM selection (`agent_launch_additions.llm_profile_ref`, gated by a new `backendSupportsLaunchLlmOverride()` capability check on `agent_launch_pipeline_v1`), while carrying A's `secret_refs` check that keeps restricted profiles on the server-resolved path when the `agent_settings` fallback would apply.\n\n**What C did (#18720, merged 2026-10-20, `61cd03c89ed7`):** a large **feature** PR (\"launch `default` by id; profiles own their settings\") that deletes the inline `agent_settings` launch path entirely, makes every local launch go by `agent_profile_id`, adds a one-time migration of global settings into `default`, and reassigns ownership of skills/MCP/LLM/secrets. It closes #17991 and #18675 \u2014 both predate B and describe problems that existed identically before and after B (I verified the pre-B code at `5958302c1c5d^` already had the `default`\u2192agent_settings branch and the secret check). C's body states its own lineage: \"This replaces #18456 and the Skills page part of #18676, rebuilt on `main` after the four split PRs merged\" \u2014 no mention of B or A anywhere. C's rewrite of B's resolver removes the fallback block because the path it guarded no longer exists; its new `cloudFallsBackToDefault` re-implements the same secret_refs check B already had for cloud. The \"works again\" items in C (LLM-profile deletion, MCP renames) are consequences of C's own new design or pre-existing defects; B never touched deletion, MCP, or skills. Between B and C, no other commit fixed B's launch code (only C touched `resolve-conversation-launch.ts`; #18622 was about plugin parameters).\n\nThe B\u2013C link is purely code-trace overlap: C rewrites the area B created for unrelated feature goals.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.04, \"incomplete_generalization\": 0.17, \"other_defect_in_B\": 0.07, \"unrelated\": 0.72}, \"broken_behavior\": \"\", \"reason\": \"B (#18419, 'fix(agent-profiles): keep the profile on per-launch LLM picks and in /new', merge commit 5958302c1c5d, 2026-10-15) generalized A (#17237)'s secret-scope preservation: it extracted the launch-resolution logic out of src/hooks/mutation/use-create-conversation.ts into a new shared module src/hooks/mutation/resolve-conversation-launch.ts (resolveConversationLaunch/launchConversation), wired it into use-create-conversation, use-new-conversation-command (/new) and src/services/child-conversation-launch.ts, added per-launch LLM selection via agent_launch_additions.llm_profile_ref gated by a new backendSupportsLaunchLlmOverride() capability check (agent_launch_pipeline_v1), and carried over A's secret_refs check that keeps restricted profiles on the server-resolved path when the agent_settings compatibility fallback would otherwise apply.\\n\\nC (#18720, 'feat(agent-profiles): launch `default` by id; profiles own their settings', merge commit 61cd03c89ed7, 2026-10-20) is a large feature PR, not a repair. It makes the well-known `default` profile launch by id like every other profile, deletes the inline agent_settings launch path wholesale (buildConfiguredAcpAgentSettings, buildConfiguredOpenHandsAgentSettings, backendSupportsLaunchLlmOverride, the capabilities field on AgentServerInfo), adds a one-time migration of global settings into `default` (new src/hooks/use-migrate-default-agent-profile.ts, sync-agent-profiles.ts), and reassigns ownership of skills/MCP/LLM/secrets to profiles. It closes #17991 and #18675.\\n\\nWhy this is not a regression of B: (1) Neither linked issue reports behaviour that worked before B and broke after it. #17991 ('Launch the default profile like every other profile instead of from global settings') was filed before B and describes problems that exist identically before and after B \u2014 I ran `git show 5958302c1c5d^:src/hooks/mutation/use-create-conversation.ts` and confirmed the pre-B code already had the `default`-profile-to-agent_settings branch (prefersAgentSettingsFallback = true for WELL_KNOWN_DEFAULT_AGENT_PROFILE_NAME) and A's secret_refs check; B merely moved that same logic into the new resolver, keeping it. #18675 is a Skills-page feature request; B never touched skills. (2) C's body positions itself independently of B: 'This replaces #18456 and the Skills page part of #18676, rebuilt on main after the four split PRs merged' \u2014 its lineage is an earlier unmerged attempt (#18456), not B's fix. (3) C's rewrite of B's resolve-conversation-launch.ts (git show 61cd03c89ed7 -- src/hooks/mutation/resolve-conversation-launch.ts) removes the prefersAgentSettings/secret_refs fallback block because the agent_settings path no longer exists, adds the migration gate, profileHasRouter/acpServer, a subscription-auth check, and a new cloudFallsBackToDefault that re-implements the same secret_refs check for the cloud dangling-ref fallback \u2014 a situation B's code already handled for cloud. (4) C's 'works again' items are not B-related: 'Deleting the active LLM profile works again' is handled by moveDefaultOffLlmProfile in use-delete-llm-profile.ts because C's own new sync design makes `default`'s llm_profile_ref track the active LLM (the server then refuses deletion); B never touched LLM-profile deletion, MCP servers, or skills. (5) Between B and C no commit fixed B's launch code: `git log 5958302c1c5d..61cd03c89ed7 -- src/hooks/mutation/resolve-conversation-launch.ts src/hooks/mutation/use-create-conversation.ts src/hooks/use-active-agent-profile.ts src/hooks/use-llm-configured.ts` shows only C itself; the only other commit touching agent-server-adapter.ts in that window is #18622 ('fix(plugins): reject unsupported Local launch parameters explicitly'), about plugin parameters, unrelated to profiles. (6) C's changes to B's other touched files are feature-driven: use-create-conversation.ts and use-new-conversation-command.ts get comment-only edits in C; use-active-agent-profile.ts narrows the global-settings agentKind fallback to isLoading/cloud because 'A local server always keeps a profile active' under C's design; use-llm-configured.ts and use-chat-input-llm-profile-state.ts are rewritten for C's 'profiles own their LLM' design.\\n\\nWhy not incomplete_generalization: C could loosely be read as completing B's 'keep the profile' principle by removing the agent_settings path entirely. But C does not extend B's repair action (the secret_refs preservation check) to call sites B did not cover; it replaces the whole launch architecture for different goals (settings ownership, #17991/#18675), and the secret check survives only in the new cloud fallback, which reproduces what B already did. Why not other_defect_in_B: C removes B's capability gate (backendSupportsLaunchLlmOverride / agent_launch_pipeline_v1, confirmed gone from src at C via git grep) and changes dangling-ref handling (a gone ref now falls back to the active LLM instead of reaching the server), but nothing in C's description or issues presents either as fixing a defect in B's new code; the removal is a simplification accompanying the feature (agent-server was also bumped to 1.56.0 in #18670 between B and C).\\n\\nThe link between B and C is [c_trace]: C rewrites files/lines B created or changed, but concerns a different feature with pre-existing motivations \u2014 the 'same files by coincidence / feature' case of the unrelated label.\", \"need_review_again\": true, \"review_note\": \"Two residual uncertainties. (1) C's PR body in input.md is truncated by ~12,400 characters mid-summary ('Home shows the agent profile and its LLM. The home input gets an a...[cut 12399 chars]'), so a sentence tying C to B (#18419) or describing a regression cannot be fully excluded from the visible text; a reviewer with web access should check the full PR #18720 body for any mention of #18419 or of a launch regression. (2) A defensible alternative label is incomplete_generalization: one could argue C 'completes' B's profile-preservation principle by making every local launch a profile launch (deleting the agent_settings fallback B generalized around). I rejected that because C's stated motivation, closed issues (#17991, #18675, both pre-B) and declared lineage (replaces #18456, rebuilt after the four split PRs) are unrelated to B's secret-scope repair, and C does not extend the secret_refs check to new call sites. Reviewer should weigh whether a wholesale architectural supersession counts as generalization or as unrelated feature work in this study's taxonomy.\"}",
+ "seconds": 263.4,
+ "tokens": {
+  "input": 1063945,
+  "output": 4496,
+  "reasoning": 24161
+ },
+ "n_tool_calls": 23,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/OpenHands__OpenHands__B18419__PR18720/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/OpenHands__OpenHands__B18419__PR18720/input.md', 'offset': 1024, 'limit': 1200}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat 5958302c1c5d'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat 61cd03c89ed7'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 61cd03c89ed7 -- src/hooks/mutation/resolve-conversation-launch.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 5958302c1c5d -- src/api/agent-server-compatibility.ts src/api/agent-server-conversation-service.api.ts src/hooks/mutation/use-new-conv"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 61cd03c89ed7 -- src/api/agent-server-compatibility.ts src/hooks/mutation/use-create-conversation.ts src/hooks/mutation/use-new-convers"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 5958302c1c5d -- src/hooks/use-llm-configured.ts src/hooks/use-acp-model-context.ts src/api/agent-server-adapter.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline 5958302c1c5d..61cd03c89ed7 -- src/hooks/mutation/resolve-conversation-launch.ts src/hooks/mutation/use-create-conversation.ts"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 61cd03c89ed7 -- src/hooks/mutation/use-delete-llm-profile.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 61cd03c89ed7 -- src/hooks/use-llm-configured.ts src/api/agent-server-conversation-service.api.ts src/hooks/use-chat-input-llm-profile-"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -8 61cd03c89ed7'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 61cd03c89ed7 -- src/services/child-conversation-launch.ts src/hooks/use-acp-model-context.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 61cd03c89ed7 -- src/api/agent-server-conversation-service.api.ts src/api/agent-profiles-service/agent-profiles-service.api.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -3 5958302c1c5d'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 61cd03c89ed7 -- src/api/conversation-service/agent-server-conversation-service.api.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline 5958302c1c5d..61cd03c89ed7'}"
+  },
+  {
+   "tool": "grep",
+   "status": "completed",
+   "input": "{'pattern': '18419|17237|18456|regress|broke|broken', 'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/OpenHands__OpenHands__B18419__PR18720/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"backendSupportsLaunchLlmOverride\" -e \"agent_launch_pipeline_v1\" 61cd03c89ed7 -- src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline 5958302c1c5d..61cd03c89ed7 -- src/services/child-conversation-launch.ts src/hooks/mutation/use-new-conversation-command.ts sr"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 5958302c1c5d:src/hooks/mutation/resolve-conversation-launch.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat 83c9b64af6'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 5958302c1c5d^:src/hooks/mutation/use-create-conversation.ts', 'timeout': 30000}"
+  }
+ ],
+ "error": null
+}

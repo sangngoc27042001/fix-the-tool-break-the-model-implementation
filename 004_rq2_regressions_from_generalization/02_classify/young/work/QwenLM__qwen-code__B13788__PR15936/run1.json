@@ -1,0 +1,109 @@
+{
+ "pair": "QwenLM__qwen-code__B13788__PR15936",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "incomplete_generalization",
+  "p": {
+   "regression": 0.02,
+   "incomplete_generalization": 0.5,
+   "other_defect_in_B": 0.05,
+   "unrelated": 0.43
+  },
+  "broken_behavior": "",
+  "reason": "B (#13788, merge 6c9c573f5d0c, 2026-10-11) generalised A's (#9109) compression-budget clamp by threading the server-reported context ceiling into reactive compaction: it added observedServerCeiling/observedServerCeilingKind/requestRouteKey to CompressOptions/TryCompressOptions, derived reactiveContextCeiling = min(contextLimit, ceiling) scoped to the route that reported it and to non-'input' limit kinds, and used it for budgetWindow and sharedRequestFits; it also added limitKind ('input'/'total'/unset) classification to parseTokenCounts in contextLengthError.ts. B is behaviour-identical when no ceiling is present, and with a ceiling it only lowers the sizing window to the one the server enforces (in the #13432 repro the pre-B behaviour was a wasted full-history round trip rejected by the server, i.e. compression did not work there before B either). C (#15936, merge f6517cfe25d1, 2026-11-19) is a large new feature for issue #9455 (first half of #14953): admission control (a cold request must leave 4,096 tokens or a quarter-window of output room), reduction of the request by cutting every text part to the #10380 4,000-char payload-overflow cap with block-closing logic, local refusal with a new COMPRESSION_FAILED_INPUT_TOO_LARGE status, one retry after a context-length rejection sized by the new statedContextWindows, refined truncation guards (unclosed/ends-inside-tag checks, reasoning tokens counted), and reduced-request accounting. WHY NOT REGRESSION: every behaviour C repairs existed before B. The floor-at-1 regime ('Once the estimated input fills the window it still sends the request, now with max_tokens: 1, which the provider rejects or answers with a one-token fragment' \u2014 C's design doc) was introduced by A (#9109, commit 5c56b67182, 2026-08-18: 'floored at 1 so the request parameters stay valid even when the estimate already exhausts the window'); C's description lists two earlier unmerged attempts (#9541, #13072), both pre-B. The truncation-guard 'floor regime (budget 1)' exception C refines was added by A (git log -S 'floor regime' f6517cfe25d1^1 \u2192 5c56b67182). Issue #9455 is not referenced anywhere in packages/core/src at C's parent (git grep -e 9455 f6517cfe25d1^1 \u2192 no hits). C preserves B's reactiveContextCeiling/sideQueryOnMainRoute/sharedRequestFits logic verbatim (git grep at f6517cfe25d1 shows them intact); the only two lines of B's code C modifies are the budget-clamp debug log (window \u2192 sizing.window) inside a parameter-threading refactor of runColdCompression. WHY NOT OTHER_DEFECT_IN_B: C fixes no defect in code B added. C's compactionInputSlimming.ts block-closing fixes target the #10380/#10408 payload-overflow cut (last touched by 70edbf475e/8cdb55386a before C; B's diff touched only llm-chat.ts, chatCompressionService.ts, contextLengthError.ts). WHY INCOMPLETE_GENERALIZATION: C extends B's repair in two concrete ways. (a) Provider: C widens parseTokenCounts' regex from /maximum context length is\\s*(\\d...) to /maximum context length (?:is|of)\\s*(\\d...)/ so SGLang's 'maximum context length of N tokens' is parsed as limitKind 'total'; since B's reactive clamp consumes parseTokenCounts' limitTokens/limitKind, B's repair now covers SGLang servers \u2014 a situation B did not cover. C's own design doc (docs/design/2026-10-19-compression-request-admission.md, added by C) states 'The parser's reading for the main chat path changes only for SGLang's \"of N\" wording' and its validation lists a test for 'SGLang's \"of N\" read as the window on the main path' \u2014 i.e. C itself witnesses B's repaired path gaining SGLang coverage. (b) Call site: C's new retry applies B's repair principle \u2014 size against the server-stated window, where 'a stated window can only shrink' the sizing and 'an untyped \"N tokens > M\"' and input bounds 'are left out (#13876)' \u2014 to the cold compression request's own rejection, via statedContextWindows which filters counts.limitKind === 'total' (B's classification). Nothing that worked before B is broken by C. CAVEAT: C is predominantly an independent new feature (~3,000 lines) for #9455 that would exist regardless of B; C never states it generalises B and its description does not mention B (#13788) at all. The link was found by line-trace only. unrelated is therefore also plausible \u2014 see review note.",
+  "need_review_again": true,
+  "review_note": "The label rests partly on my reading of C's design doc, parser diff and tests rather than any statement in C that it generalises B: C's description never mentions B (#13788) or the observed-ceiling work, and its dominant content (admission control, reduction, refusal, block-closing, ~3,000 lines) is an independent feature for #9455/#14953 that does not concern B. The genuine B-related extensions are small: the one-line SGLang 'of N' parser widening (which C's own doc and tests acknowledge as the only change to the main/reactive path reading, extending B's clamp coverage to another provider) and the retry sizing that reuses B's limitKind parser field and #13876 exclusion rules at a new call site. A reviewer should decide whether this small, deliberate extension of B's repair coverage counts as incomplete_generalization or whether C should be labelled unrelated as a feature that merely shares the subsystem and touches two of B's log lines by refactoring. All four labels were checked against the repo: regression is excluded (the floor-at-1/rejection/truncated-summary behaviours pre-date B and trace to A #9109 commit 5c56b67182 and #10380), other_defect_in_B is excluded (B's reactiveContextCeiling logic is preserved unchanged by C; the slimming fixes target #10408 code B never touched).",
+  "review_note_extra": ""
+ },
+ "final_text": "I now have a complete picture. Let me summarize my analysis.\n\n**B (#13788, merged 2026-10-11, 6c9c573f5d0c):** threads the server-reported context ceiling (`observedServerCeiling`, `observedServerCeilingKind`, `requestRouteKey`) from the reactive overflow handler into `ChatCompressionService.compress`, derives `reactiveContextCeiling = min(contextLimit, ceiling)` (only on the reporting route, only for non-'input' kinds), and uses it for `budgetWindow` and `sharedRequestFits`. Also added `limitKind` classification to `parseTokenCounts`. Behaviour-identical when no ceiling is present.\n\n**C (#15936, merged 2026-11-19, f6517cfe25d1):** a large new feature for #9455 (first half of #14953): admission control (min 4,096/quarter-window output room), input reduction (cut text parts to the #10380 4,000-char cap with block-closing), local refusal with a new `COMPRESSION_FAILED_INPUT_TOO_LARGE` status, one retry after a context-length rejection sized via new `statedContextWindows`, and refined truncation guards.\n\nKey findings from the repo:\n- The behaviour C repairs \u2014 cold path sending `max_tokens: 1` once the estimate fills the window, provider rejections failing compaction outright \u2014 was introduced by **A (#9109, commit 5c56b67182, 2026-08-18)** (\"floored at 1\"), with two earlier unmerged attempts (#9541, #13072). It existed before B and after B; C's own description describes it as the status quo (\"Today the cold path clamps... but floors it at 1\").\n- The truncation-guard \"floor regime\" exception C refines was added by A (`git log -S \"floor regime\"` \u2192 5c56b67182), not B.\n- C leaves B's `reactiveContextCeiling`/`sharedRequestFits`/route-scoping logic untouched (verified by `git grep` at f6517cfe25d1); it changes only two of B's log lines as a parameter-threading refactor.\n- C's `compactionInputSlimming.ts` fixes target the #10408/#10380 payload-overflow cut (pre-B code B never touched).\n- Genuine extension components: C widens the parser regex to SGLang's \"maximum context length **of** N\" \u2014 extending the parser B's clamp consumes to another provider (C's design doc: \"The parser's reading for the main chat path changes only for SGLang's 'of N' wording\"; tests include \"SGLang's 'of N' read as the window on the main path\") \u2014 and the retry sizing applies B's repair principle (stated window can only shrink; input bounds and untyped \"N > M\" excluded, citing #13876) at a new call site via `statedContextWindows`, which filters on B's `limitKind === 'total'`.\n\n{\"label\": \"incomplete_generalization\", \"p\": {\"regression\": 0.02, \"incomplete_generalization\": 0.5, \"other_defect_in_B\": 0.05, \"unrelated\": 0.43}, \"broken_behavior\": \"\", \"reason\": \"B (#13788, merge 6c9c573f5d0c, 2026-10-11) generalised A's (#9109) compression-budget clamp by threading the server-reported context ceiling into reactive compaction: it added observedServerCeiling/observedServerCeilingKind/requestRouteKey to CompressOptions/TryCompressOptions, derived reactiveContextCeiling = min(contextLimit, ceiling) scoped to the route that reported it and to non-'input' limit kinds, and used it for budgetWindow and sharedRequestFits; it also added limitKind ('input'/'total'/unset) classification to parseTokenCounts in contextLengthError.ts. B is behaviour-identical when no ceiling is present, and with a ceiling it only lowers the sizing window to the one the server enforces (in the #13432 repro the pre-B behaviour was a wasted full-history round trip rejected by the server, i.e. compression did not work there before B either). C (#15936, merge f6517cfe25d1, 2026-11-19) is a large new feature for issue #9455 (first half of #14953): admission control (a cold request must leave 4,096 tokens or a quarter-window of output room), reduction of the request by cutting every text part to the #10380 4,000-char payload-overflow cap with block-closing logic, local refusal with a new COMPRESSION_FAILED_INPUT_TOO_LARGE status, one retry after a context-length rejection sized by the new statedContextWindows, refined truncation guards (unclosed/ends-inside-tag checks, reasoning tokens counted), and reduced-request accounting. WHY NOT REGRESSION: every behaviour C repairs existed before B. The floor-at-1 regime ('Once the estimated input fills the window it still sends the request, now with max_tokens: 1, which the provider rejects or answers with a one-token fragment' \u2014 C's design doc) was introduced by A (#9109, commit 5c56b67182, 2026-08-18: 'floored at 1 so the request parameters stay valid even when the estimate already exhausts the window'); C's description lists two earlier unmerged attempts (#9541, #13072), both pre-B. The truncation-guard 'floor regime (budget 1)' exception C refines was added by A (git log -S 'floor regime' f6517cfe25d1^1 \u2192 5c56b67182). Issue #9455 is not referenced anywhere in packages/core/src at C's parent (git grep -e 9455 f6517cfe25d1^1 \u2192 no hits). C preserves B's reactiveContextCeiling/sideQueryOnMainRoute/sharedRequestFits logic verbatim (git grep at f6517cfe25d1 shows them intact); the only two lines of B's code C modifies are the budget-clamp debug log (window \u2192 sizing.window) inside a parameter-threading refactor of runColdCompression. WHY NOT OTHER_DEFECT_IN_B: C fixes no defect in code B added. C's compactionInputSlimming.ts block-closing fixes target the #10380/#10408 payload-overflow cut (last touched by 70edbf475e/8cdb55386a before C; B's diff touched only llm-chat.ts, chatCompressionService.ts, contextLengthError.ts). WHY INCOMPLETE_GENERALIZATION: C extends B's repair in two concrete ways. (a) Provider: C widens parseTokenCounts' regex from /maximum context length is\\\\s*(\\\\d...) to /maximum context length (?:is|of)\\\\s*(\\\\d...)/ so SGLang's 'maximum context length of N tokens' is parsed as limitKind 'total'; since B's reactive clamp consumes parseTokenCounts' limitTokens/limitKind, B's repair now covers SGLang servers \u2014 a situation B did not cover. C's own design doc (docs/design/2026-10-19-compression-request-admission.md, added by C) states 'The parser's reading for the main chat path changes only for SGLang's \\\"of N\\\" wording' and its validation lists a test for 'SGLang's \\\"of N\\\" read as the window on the main path' \u2014 i.e. C itself witnesses B's repaired path gaining SGLang coverage. (b) Call site: C's new retry applies B's repair principle \u2014 size against the server-stated window, where 'a stated window can only shrink' the sizing and 'an untyped \\\"N tokens > M\\\"' and input bounds 'are left out (#13876)' \u2014 to the cold compression request's own rejection, via statedContextWindows which filters counts.limitKind === 'total' (B's classification). Nothing that worked before B is broken by C. CAVEAT: C is predominantly an independent new feature (~3,000 lines) for #9455 that would exist regardless of B; C never states it generalises B and its description does not mention B (#13788) at all. The link was found by line-trace only. unrelated is therefore also plausible \u2014 see review note.\", \"need_review_again\": true, \"review_note\": \"The label rests partly on my reading of C's design doc, parser diff and tests rather than any statement in C that it generalises B: C's description never mentions B (#13788) or the observed-ceiling work, and its dominant content (admission control, reduction, refusal, block-closing, ~3,000 lines) is an independent feature for #9455/#14953 that does not concern B. The genuine B-related extensions are small: the one-line SGLang 'of N' parser widening (which C's own doc and tests acknowledge as the only change to the main/reactive path reading, extending B's clamp coverage to another provider) and the retry sizing that reuses B's limitKind parser field and #13876 exclusion rules at a new call site. A reviewer should decide whether this small, deliberate extension of B's repair coverage counts as incomplete_generalization or whether C should be labelled unrelated as a feature that merely shares the subsystem and touches two of B's log lines by refactoring. All four labels were checked against the repo: regression is excluded (the floor-at-1/rejection/truncated-summary behaviours pre-date B and trace to A #9109 commit 5c56b67182 and #10380), other_defect_in_B is excluded (B's reactiveContextCeiling logic is preserved unchanged by C; the slimming fixes target #10408 code B never touched).\", \"review_note_extra\": \"\"}",
+ "seconds": 289.2,
+ "tokens": {
+  "input": 827143,
+  "output": 4019,
+  "reasoning": 30505
+ },
+ "n_tool_calls": 16,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/QwenLM__qwen-code__B13788__PR15936/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/QwenLM__qwen-code__B13788__PR15936/input.md', 'offset': 935, 'limit': 2000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 6c9c573f5d0c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat f6517cfe25d1'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 6c9c573f5d0c -- packages/core/src/services/chatCompressionService.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show f6517cfe25d1 -- packages/core/src/utils/contextLengthError.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"reactiveContextCeiling\" -e \"sharedRequestFits\" f6517cfe25d1 -- packages/core/src/services/chatCompressionService.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -8 f6517cfe25d1^1 -- packages/core/src/services/chatCompressionService.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"coldOutputBudget > 1\" -e \"floor regime\" f6517cfe25d1^1 -- packages/core/src/services/chatCompressionService.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 -S \"coldOutputBudget > 1\" f6517cfe25d1^1 -- packages/core/src/services/chatCompressionService.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"truncationThreshold\" -e \"floor regime\" f6517cfe25d1^1 -- packages/core/src/services/chatCompressionService.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -5 -S \"floor regime\" f6517cfe25d1^1 -- packages/core/src/services/chatCompressionService.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --no-patch --format=\"%h %ad %s\" 5c56b67182'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"9455\" f6517cfe25d1^1 -- packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show f6517cfe25d1:docs/design/2026-10-19-compression-request-admission.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 f6517cfe25d1^1 -- packages/core/src/services/compactionInputSlimming.ts'}"
+  }
+ ],
+ "error": null
+}

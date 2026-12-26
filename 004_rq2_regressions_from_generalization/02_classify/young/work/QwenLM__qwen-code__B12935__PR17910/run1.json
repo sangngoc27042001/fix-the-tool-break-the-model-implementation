@@ -1,0 +1,113 @@
+{
+ "pair": "QwenLM__qwen-code__B12935__PR17910",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.07,
+   "other_defect_in_B": 0.05,
+   "unrelated": 0.85
+  },
+  "broken_behavior": "",
+  "reason": "B (#12935, merged 2026-09-29, merge commit 420cf3a1bfc8) is a feature PR (Managed Session recording M4). Its changes to packages/core/src/services/session-transcript-reader.ts were limited to: importing readManagedSessionRecordsAndTitle instead of readManagedSessionRecords + readManagedSessionTitleInfoSync, re-typing the managedProjections WeakMap value from ChatRecord[] to {records, titleInfo}, reading the persisted restore title from managedProjections.get(index)?.titleInfo, and adding session_source capture in buildManagedSessionRestoreProjection. B did not touch the transcript index cache (getCachedIndex, offerFreshIndexToCache, pruneCache, INDEX_CACHE_MAX_BYTES).\n\nC (#17910, merge commit 535d3ad42ddd) fixes issue #17889. Per C's own commit message: 'The transcript index cache refused admission to any index whose byte estimate exceeded the shared 64 MiB budget, so the sessions that most need the cache \u2014 hundreds of MB of JSONL \u2014 rebuilt it from a full parse on every request: limit=1 cost the same as limit=500 (~4.2 s on a 199.9 MB / 84,352-record session) and stalled the event loop for unrelated clients (#17889).' C gives oversized indexes their own 256 MiB bounded budget class (INDEX_CACHE_OVERSIZED_MAX_BYTES), adds hook-aggregate class accounting, superseded-snapshot/orphan eviction, frozen-snapshot re-verification, a shared build-completion wrapper, daemon-local serving of the default transcript/turn-index routes, and memory-retention accounting for managed projections.\n\nEvidence that the behaviour C repairs predates B and was not caused by B: (1) `git log -S INDEX_CACHE_MAX_BYTES -- packages/core/src/services/session-transcript-reader.ts` returns exactly one commit: 38384ae7b9 'feat(serve): Add cursor-paged transcript replay endpoint (#6525)', dated 2026-07-11 \u2014 about 2.5 months before B. (2) `git grep -n -e 'byte-budget admission' -e 'INDEX_CACHE_MAX_BYTES' -e 'skipped oversized' 420cf3a1bfc8^ -- packages/core/src/services/session-transcript-reader.ts` shows at B's parent the constant `INDEX_CACHE_MAX_BYTES = 64 * 1024 * 1024` (line 536) and the refusal paths 'index cache skipped oversized entry' (line 2418) and 'index cache skipped byte-budget admission' (line 2429) already existed. So 'oversized indexes are refused, every page reparses' worked that way (badly) before B, was unchanged by B, and is what C improves. (3) `git log -S 'managedProjections = new WeakMap'` shows the projection cache was introduced by #12693 (53afcb6930), before B; B only changed its value type. (4) The hookTurns aggregate retention that C also adjusts was introduced by #17015 (fcfddc3700), between B and C \u2014 not B's concern. (5) `git show 420cf3a1bfc8 -- packages/core/src/services/session-transcript-reader.ts` confirms B's diff in that file contains no index-cache changes.\n\nThe only overlap between C and B's lines is the managedProjections/titleInfo area (the c_trace signal, lines_of_B=2). C's new retention accounting (accountManagedProjection) initially deleted the whole managedProjections entry, dropping the titleInfo field B had added; C's own review round R12-1 fixed this within the same PR by moving titles into a separate managedProjectionTitles WeakMap. That defect was introduced by C's own new code, not by B: after B and before C, readManagedRestoreProjection read titleInfo correctly from the projection cache. So this is not a defect in B's code either.\n\nRejected labels: regression \u2014 no behaviour worked before B and broke because of B; the repaired behaviour (cache refusal of oversized indexes) dates to #6525. incomplete_generalization \u2014 C does not extend any repair of B's; B is a feature, and C's budget classes generalize the #6525 index cache, not B's change; the managed-projection accounting is C's own new mechanism applied to a cache B's code populates, not a generalization of B. other_defect_in_B \u2014 the only B-adjacent defect (titleInfo dropped) was introduced by C's own new accountManagedProjection code inside the same PR, not by B.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I have gathered enough evidence. Let me summarize my analysis:\n\n**What B did (#12935, merged 2026-09-29):** A feature PR (M4) making Managed sessions record through the authority's record sink. Its only changes to `session-transcript-reader.ts` were: switching to `readManagedSessionRecordsAndTitle`, re-typing the `managedProjections` WeakMap value to `{records, titleInfo}`, reading the restore title from that cache, and capturing `session_source` in the restore projection. It did **not** touch the index-cache code.\n\n**What C does (#17910, merged 2026-11-22):** Fixes issue #17889 \u2014 the transcript index cache refused admission to any index above the shared 64 MiB budget, so large sessions reparsed the whole JSONL on every page. C adds a 256 MiB oversized budget class, plus many hardening rounds (superseded-snapshot eviction, frozen-snapshot re-verification, shared build-completion wrapper), hook-aggregate accounting, daemon-local route serving, and managed-projection retention accounting.\n\n**Key verification:**\n- `git log -S INDEX_CACHE_MAX_BYTES` shows the 64 MiB budget was introduced solely by commit `38384ae7b9` (#6525, 2026-07-11) \u2014 ~2.5 months **before** B.\n- `git grep` at B's parent (`420cf3a1bfc8^`) confirms `INDEX_CACHE_MAX_BYTES = 64 * 1024 * 1024` and the refusal log lines (\"skipped oversized entry\", \"skipped byte-budget admission\") already existed before B.\n- The `managedProjections` WeakMap predates B too (introduced by #12693); B only re-typed its value.\n- The only place C touches B's code is the `managedProjections`/titleInfo area: C's R12-1 round fixed a defect introduced by **C's own new** `accountManagedProjection` code (which deleted the whole entry, dropping B-added `titleInfo`) by moving titles to a separate WeakMap. That defect never existed in B's code.\n- `hookTurns` aggregate retention was introduced by #17015, also between B and C \u2014 not B's concern.\n\nSo C repairs a pre-existing cache-budget limitation (present since #6525) and hardens C-era features; nothing that worked before B is shown broken by B. The link (c_trace, 2 of B's lines) is coincidental overlap in the same file.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.07, \"other_defect_in_B\": 0.05, \"unrelated\": 0.85}, \"broken_behavior\": \"\", \"reason\": \"B (#12935, merged 2026-09-29, merge commit 420cf3a1bfc8) is a feature PR (Managed Session recording M4). Its changes to packages/core/src/services/session-transcript-reader.ts were limited to: importing readManagedSessionRecordsAndTitle instead of readManagedSessionRecords + readManagedSessionTitleInfoSync, re-typing the managedProjections WeakMap value from ChatRecord[] to {records, titleInfo}, reading the persisted restore title from managedProjections.get(index)?.titleInfo, and adding session_source capture in buildManagedSessionRestoreProjection. B did not touch the transcript index cache (getCachedIndex, offerFreshIndexToCache, pruneCache, INDEX_CACHE_MAX_BYTES).\\n\\nC (#17910, merge commit 535d3ad42ddd) fixes issue #17889. Per C's own commit message: 'The transcript index cache refused admission to any index whose byte estimate exceeded the shared 64 MiB budget, so the sessions that most need the cache \u2014 hundreds of MB of JSONL \u2014 rebuilt it from a full parse on every request: limit=1 cost the same as limit=500 (~4.2 s on a 199.9 MB / 84,352-record session) and stalled the event loop for unrelated clients (#17889).' C gives oversized indexes their own 256 MiB bounded budget class (INDEX_CACHE_OVERSIZED_MAX_BYTES), adds hook-aggregate class accounting, superseded-snapshot/orphan eviction, frozen-snapshot re-verification, a shared build-completion wrapper, daemon-local serving of the default transcript/turn-index routes, and memory-retention accounting for managed projections.\\n\\nEvidence that the behaviour C repairs predates B and was not caused by B: (1) `git log -S INDEX_CACHE_MAX_BYTES -- packages/core/src/services/session-transcript-reader.ts` returns exactly one commit: 38384ae7b9 'feat(serve): Add cursor-paged transcript replay endpoint (#6525)', dated 2026-07-11 \u2014 about 2.5 months before B. (2) `git grep -n -e 'byte-budget admission' -e 'INDEX_CACHE_MAX_BYTES' -e 'skipped oversized' 420cf3a1bfc8^ -- packages/core/src/services/session-transcript-reader.ts` shows at B's parent the constant `INDEX_CACHE_MAX_BYTES = 64 * 1024 * 1024` (line 536) and the refusal paths 'index cache skipped oversized entry' (line 2418) and 'index cache skipped byte-budget admission' (line 2429) already existed. So 'oversized indexes are refused, every page reparses' worked that way (badly) before B, was unchanged by B, and is what C improves. (3) `git log -S 'managedProjections = new WeakMap'` shows the projection cache was introduced by #12693 (53afcb6930), before B; B only changed its value type. (4) The hookTurns aggregate retention that C also adjusts was introduced by #17015 (fcfddc3700), between B and C \u2014 not B's concern. (5) `git show 420cf3a1bfc8 -- packages/core/src/services/session-transcript-reader.ts` confirms B's diff in that file contains no index-cache changes.\\n\\nThe only overlap between C and B's lines is the managedProjections/titleInfo area (the c_trace signal, lines_of_B=2). C's new retention accounting (accountManagedProjection) initially deleted the whole managedProjections entry, dropping the titleInfo field B had added; C's own review round R12-1 fixed this within the same PR by moving titles into a separate managedProjectionTitles WeakMap. That defect was introduced by C's own new code, not by B: after B and before C, readManagedRestoreProjection read titleInfo correctly from the projection cache. So this is not a defect in B's code either.\\n\\nRejected labels: regression \u2014 no behaviour worked before B and broke because of B; the repaired behaviour (cache refusal of oversized indexes) dates to #6525. incomplete_generalization \u2014 C does not extend any repair of B's; B is a feature, and C's budget classes generalize the #6525 index cache, not B's change; the managed-projection accounting is C's own new mechanism applied to a cache B's code populates, not a generalization of B. other_defect_in_B \u2014 the only B-adjacent defect (titleInfo dropped) was introduced by C's own new accountManagedProjection code inside the same PR, not by B.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 135.3,
+ "tokens": {
+  "input": 811518,
+  "output": 3332,
+  "reasoning": 12638
+ },
+ "n_tool_calls": 17,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/QwenLM__qwen-code__B12935__PR17910/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/QwenLM__qwen-code__B12935__PR17910/input.md', 'offset': 1252, 'limit': 800}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -8 420cf3a1bfc8'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -S INDEX_CACHE_MAX_BYTES -- packages/core/src/services/session-transcript-reader.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -5 420cf3a1bfc8 -- packages/core/src/services/session-transcript-reader.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 38384ae7b9 -- packages/core/src/services/session-transcript-reader.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 420cf3a1bfc8 -- packages/core/src/services/session-transcript-reader.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 535d3ad42ddd'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"byte-budget admission\" -e \"INDEX_CACHE_MAX_BYTES\" -e \"skipped oversized\" 420cf3a1bfc8^ -- packages/core/src/services/session-trans"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 535d3ad42ddd^ -- packages/cli/src/serve/routes/session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 535d3ad42ddd^ -- packages/core/src/services/session-hook-history.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"hookAggregate\" -e \"hookAggregateBytes\" 420cf3a1bfc8^ -- packages/core/src/services/session-transcript-reader.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -i -e \"hook\" 420cf3a1bfc8^ -- packages/core/src/services/session-transcript-reader.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff 535d3ad42ddd^ 535d3ad42ddd -- packages/core/src/services/session-transcript-reader.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"hookTurns\" 420cf3a1bfc8^ -- packages/core/src/services/session-transcript-reader.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -S hookTurns -5 535d3ad42ddd -- packages/core/src/services/session-transcript-reader.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -S \"managedProjections = new WeakMap\" -5 420cf3a1bfc8 -- packages/core/src/services/session-transcript-reader.ts'}"
+  }
+ ],
+ "error": null
+}

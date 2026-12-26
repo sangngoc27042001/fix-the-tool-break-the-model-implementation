@@ -1,0 +1,163 @@
+{
+ "pair": "QwenLM__qwen-code__B14681__PR17521",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.02,
+   "incomplete_generalization": 0.05,
+   "other_defect_in_B": 0.15,
+   "unrelated": 0.78
+  },
+  "broken_behavior": "",
+  "reason": "B (#14681, merge ac0c567cc931, 2026-10-19) generalized A's (#14461/#14387) fix: a Turn whose parked Runtime execution's outcome stays unknown is now parked on RUNTIME_RECOVERY_BLOCKED (new store methods parkTurnForRuntimeRecovery/findRuntimeRecoveryParked in ManagedAgentStore; new recoverExpiredTurns scan and recoverParkedRuntime/parkRuntimeRecovery in HarnessCoordinator; findDispatchable now excludes both WORKFLOW_RECOVERY_BLOCKED and RUNTIME_RECOVERY_BLOCKED; insertCancelCommand clears retry_after). In QwenHostedHarnessConnector.java B's whole contribution is the new 10-line discardManagedRecovery method (verified with git show ac0c567cc931 -- <that file>: only that method was added). C (#17521, merge 36274f6a2597, 2026-11-17) fixes a different, pre-existing defect: when another control plane reopens a Session under a new client identity, this process's cached Harness Session reference answers 404 hosted_session_not_found to every later call and never heals (C's commit message: 'approval responses, renames, streams and relay operations from this process keep failing until it restarts'). C adds evict-and-retry-once for safe admission verbs (new HarnessAttachmentLostFailure, evictVanished, turnAdmission/withAttachment in QwenHostedHarnessConnector, admissionCall in HarnessPoolConnector), coordinator re-entry into runClaimed, pool placement reselection, atomic identity-checked attachment/recovery-marker management (publishAttachment/removeAttachment/completeRecovery/setRecoveryMarker), and hosted_session_closing wait handling; it implements part of the idle-parking design prerequisite (#17527) and references design docs, not any B regression. The c_trace link (lines_of_B=2) corresponds exactly to C rewriting the two body lines of B's new discardManagedRecovery ('pendingRecovery.remove(key);' and 'attachments.remove(key);' -> 'removeAttachment(key, attachments.get(key));'), confirmed by git blame -L 1976,1984 53c2d449fd (lines blamed to ac0c567cc93). That rewrite is behavior-preserving apart from a narrow race with a concurrently published replacement attachment; the identical non-atomic 'remove by key + remove marker' pattern C refactors appears in many places B never touched (doCloseSession, close, releaseOwnership, lifecycle detach - blame shows those lines from a147c397124/4970bfa1720, Sep-Oct 2026, pre-B mechanisms). Regression is rejected because nothing that worked before B is shown broken by B and repaired by C: the stale-reference defect and the marker-race defect both predate B (attachment cache, takeover recovery and pendingRecovery markers come from commits 34246c66068, 4970bfa1720, 728c13de219, 59d21e1c691, 277b7d37a05, a147c397124), B's discardManagedRecovery path never existed before B so it cannot break earlier behaviour, and C never touches B's store-level changes (park, cancel retry_after, findDispatchable); C's runClaimed condition narrowing ('recoveringCancellation || claimed.harnessEventEpoch() != null') serves C's own new coordinator-re-entry path, not any B failure. incomplete_generalization is rejected because C does not extend B's park/recheck repair to new inputs, call sites or stages - it builds an independent vanished-admission recovery feature for a different design goal. other_defect_in_B is the only residual possibility (C's rewrite hardens B's new method against a concurrent-publish race), but C nowhere describes it as repairing a B defect, the rewrite is a uniform refactor applied system-wide including non-B sites, and rule 3 treats a rewrite of B's lines without a behaviour change as unrelated.",
+  "need_review_again": true,
+  "review_note": "The pair was linked only because C rewrites the 2 lines of B's new discardManagedRecovery method. The judgement that this rewrite is a behaviour-preserving refactor (rule 3 -> unrelated) rather than a fix of a real defect in B's method (other_defect_in_B) rests on my code reading: the only semantic difference is under a race where a different attachment is published concurrently between the get and the computeIfPresent, and C's PR text/commit messages never mention B, D7-2, parking, or any regression. A reviewer should confirm that reading, e.g. by checking whether any of C's tests (QwenHostedHarnessConnectorTest, QwenHostedVanishedAttachmentReproductionTest, HarnessCoordinatorTest) target a discardManagedRecovery/marker race introduced by B; git grep for '14681|D7-2|RUNTIME_RECOVERY_BLOCKED|discardManagedRecovery' in QwenHostedVanishedAttachmentReproductionTest returned no matches, which supports unrelated."
+ },
+ "final_text": "I've gathered all the evidence needed. Let me summarize my analysis before giving the label.\n\n**What B did** (ac0c567cc931, #14681, 2026-10-19, \"park a Turn whose Runtime evidence stays unknown (D7-2)\"): generalized A's (#14461/#14387) workflow-recovery refusal to Runtime recovery \u2014 a Turn whose parked Runtime execution's outcome is unknown is now parked (`parkTurnForRuntimeRecovery`, `RUNTIME_RECOVERY_BLOCKED`) instead of retried budget-exempt; new sweep `findRuntimeRecoveryParked` + recheck `recoverParkedRuntime` discards the cached takeover snapshot through a brand-new `HarnessConnector.discardManagedRecovery` and re-drives the cancellation load; `findDispatchable` excludes both block codes; cancels clear `retry_after`. In `QwenHostedHarnessConnector.java` B's entire contribution is the 10-line `discardManagedRecovery` method (verified via `git show ac0c567cc931`).\n\n**What C did** (36274f6a2597, #17521, 2026-11-17, \"recover vanished Harness admissions safely\"): fixes a pre-existing defect \u2014 after another control plane takes over a Session, this process's cached Harness reference answers `404 hosted_session_not_found` forever (\"approval responses, renames, streams and relay operations from this process keep failing until it restarts\" \u2014 C's own commit message). Adds evict+retry-once for safe admissions (`HarnessAttachmentLostFailure`, `evictVanished`, `turnAdmission`/`withAttachment`/`admissionCall`), coordinator re-entry into `runClaimed`, pool placement reselection, atomic/identity-checked attachment+marker management, and `hosted_session_closing` wait handling; implements part of the idle-parking design prerequisite (#17527).\n\n**The only B\u2229C overlap** (the c_trace link, lines_of_B=2): C rewrites the body of B's new `discardManagedRecovery` from `pendingRecovery.remove(key); attachments.remove(key);` to `removeAttachment(key, attachments.get(key));` \u2014 a refactor onto the new identity-checked helper, behavior-preserving except a narrow concurrent-publish race. The same non-atomic remove-by-key+marker pattern C refactors exists in many non-B places (`doCloseSession`, `close`, `releaseOwnership`, lifecycle detach \u2014 blame shows those lines from a147c397124/4970bfa1720, not B). C's description never mentions B, D7-2, or parking; `git grep` for `14681|D7-2|RUNTIME_RECOVERY_BLOCKED|discardManagedRecovery` in C's new `QwenHostedVanishedAttachmentReproductionTest` returns nothing. The stale-reference and marker-race defects predate B (attachment cache, takeover recovery, `pendingRecovery` markers all from Sep\u2013Oct 2026 commits), and B's `discardManagedRecovery` path never existed before B, so nothing that worked before B can have broken because of it. C never touches B's store-level changes (`ManagedAgentStore` park/cancel/`findDispatchable`).\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.02, \"incomplete_generalization\": 0.05, \"other_defect_in_B\": 0.15, \"unrelated\": 0.78}, \"broken_behavior\": \"\", \"reason\": \"B (#14681, merge ac0c567cc931, 2026-10-19) generalized A's (#14461/#14387) fix: a Turn whose parked Runtime execution's outcome stays unknown is now parked on RUNTIME_RECOVERY_BLOCKED (new store methods parkTurnForRuntimeRecovery/findRuntimeRecoveryParked in ManagedAgentStore; new recoverExpiredTurns scan and recoverParkedRuntime/parkRuntimeRecovery in HarnessCoordinator; findDispatchable now excludes both WORKFLOW_RECOVERY_BLOCKED and RUNTIME_RECOVERY_BLOCKED; insertCancelCommand clears retry_after). In QwenHostedHarnessConnector.java B's whole contribution is the new 10-line discardManagedRecovery method (verified with git show ac0c567cc931 -- <that file>: only that method was added). C (#17521, merge 36274f6a2597, 2026-11-17) fixes a different, pre-existing defect: when another control plane reopens a Session under a new client identity, this process's cached Harness Session reference answers 404 hosted_session_not_found to every later call and never heals (C's commit message: 'approval responses, renames, streams and relay operations from this process keep failing until it restarts'). C adds evict-and-retry-once for safe admission verbs (new HarnessAttachmentLostFailure, evictVanished, turnAdmission/withAttachment in QwenHostedHarnessConnector, admissionCall in HarnessPoolConnector), coordinator re-entry into runClaimed, pool placement reselection, atomic identity-checked attachment/recovery-marker management (publishAttachment/removeAttachment/completeRecovery/setRecoveryMarker), and hosted_session_closing wait handling; it implements part of the idle-parking design prerequisite (#17527) and references design docs, not any B regression. The c_trace link (lines_of_B=2) corresponds exactly to C rewriting the two body lines of B's new discardManagedRecovery ('pendingRecovery.remove(key);' and 'attachments.remove(key);' -> 'removeAttachment(key, attachments.get(key));'), confirmed by git blame -L 1976,1984 53c2d449fd (lines blamed to ac0c567cc93). That rewrite is behavior-preserving apart from a narrow race with a concurrently published replacement attachment; the identical non-atomic 'remove by key + remove marker' pattern C refactors appears in many places B never touched (doCloseSession, close, releaseOwnership, lifecycle detach - blame shows those lines from a147c397124/4970bfa1720, Sep-Oct 2026, pre-B mechanisms). Regression is rejected because nothing that worked before B is shown broken by B and repaired by C: the stale-reference defect and the marker-race defect both predate B (attachment cache, takeover recovery and pendingRecovery markers come from commits 34246c66068, 4970bfa1720, 728c13de219, 59d21e1c691, 277b7d37a05, a147c397124), B's discardManagedRecovery path never existed before B so it cannot break earlier behaviour, and C never touches B's store-level changes (park, cancel retry_after, findDispatchable); C's runClaimed condition narrowing ('recoveringCancellation || claimed.harnessEventEpoch() != null') serves C's own new coordinator-re-entry path, not any B failure. incomplete_generalization is rejected because C does not extend B's park/recheck repair to new inputs, call sites or stages - it builds an independent vanished-admission recovery feature for a different design goal. other_defect_in_B is the only residual possibility (C's rewrite hardens B's new method against a concurrent-publish race), but C nowhere describes it as repairing a B defect, the rewrite is a uniform refactor applied system-wide including non-B sites, and rule 3 treats a rewrite of B's lines without a behaviour change as unrelated.\", \"need_review_again\": true, \"review_note\": \"The pair was linked only because C rewrites the 2 lines of B's new discardManagedRecovery method. The judgement that this rewrite is a behaviour-preserving refactor (rule 3 -> unrelated) rather than a fix of a real defect in B's method (other_defect_in_B) rests on my code reading: the only semantic difference is under a race where a different attachment is published concurrently between the get and the computeIfPresent, and C's PR text/commit messages never mention B, D7-2, parking, or any regression. A reviewer should confirm that reading, e.g. by checking whether any of C's tests (QwenHostedHarnessConnectorTest, QwenHostedVanishedAttachmentReproductionTest, HarnessCoordinatorTest) target a discardManagedRecovery/marker race introduced by B; git grep for '14681|D7-2|RUNTIME_RECOVERY_BLOCKED|discardManagedRecovery' in QwenHostedVanishedAttachmentReproductionTest returned no matches, which supports unrelated.\"}",
+ "seconds": 193.4,
+ "tokens": {
+  "input": 1283774,
+  "output": 4834,
+  "reasoning": 18925
+ },
+ "n_tool_calls": 27,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/QwenLM__qwen-code__B14681__PR17521/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/QwenLM__qwen-code__B14681__PR17521/input.md', 'offset': 882}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 36274f6a2597'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat ac0c567cc931'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show ac0c567cc931 -- packages/managed-agent-server/adapters/src/main/java/com/alibaba/qwen/code/managedagent/harness/QwenHostedHarnessConnecto"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show ac0c567cc931 -- packages/managed-agent-server/contracts/src/main/java/com/alibaba/qwen/code/managedagent/harness/HarnessConnector.java'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --name-only ac0c567cc931'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show ac0c567cc931 -- packages/managed-agent-server/src/main/java/com/alibaba/qwen/code/managedagent/harness/QwenHostedHarnessConnector.java pa"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e discardManagedRecovery ac0c567cc931'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e discardManagedRecovery 36274f6a2597'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 36274f6a2597:packages/managed-agent-server/adapters/src/main/java/com/alibaba/qwen/code/managedagent/harness/QwenHostedHarnessConnector.j"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 36274f6a2597 -- packages/managed-agent-server/adapters/src/main/java/com/alibaba/qwen/code/managedagent/harness/QwenHostedHarnessConnecto"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 36274f6a2597 -- packages/managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/session/HarnessCoordinator.j"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 36274f6a2597:packages/managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/session/HarnessCoordinator.java"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 36274f6a2597'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 ac0c567cc931'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"private boolean runClaimed\" -e \"recoveringCancellation\" 53c2d449fd -- packages/managed-agent-server/control-plane/src/main/java/co"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" blame -L 500,620 53c2d449fd -- packages/managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/session/HarnessCoo"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -i -e \"14681\" -e \"D7-2\" -e \"RUNTIME_RECOVERY_BLOCKED\" -e \"discardManagedRecovery\" 36274f6a2597 -- packages/managed-agent-server/verifi"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 36274f6a2597 -- packages/managed-agent-server/adapters/src/main/java/com/alibaba/qwen/code/managedagent/harness/QwenHostedHar"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" blame -L 2090,2105 53c2d449fd -- packages/managed-agent-server/adapters/src/main/java/com/alibaba/qwen/code/managedagent/harness/QwenHostedHar"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" blame -L 1115,1130 53c2d449fd -- packages/managed-agent-server/adapters/src/main/java/com/alibaba/qwen/code/managedagent/harness/QwenHostedHar"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"discardManagedRecovery\" 53c2d449fd -- packages/managed-agent-server/adapters/src/main/java/com/alibaba/qwen/code/managedagent/harn"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" blame -L 1968,1990 53c2d449fd -- packages/managed-agent-server/adapters/src/main/java/com/alibaba/qwen/code/managedagent/harness/QwenHostedHar"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" blame -L 738,760 53c2d449fd -- packages/managed-agent-server/adapters/src/main/java/com/alibaba/qwen/code/managedagent/harness/QwenHostedHarne"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" blame -L 1600,1615 53c2d449fd -- packages/managed-agent-server/adapters/src/main/java/com/alibaba/qwen/code/managedagent/harness/QwenHostedHar"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" blame -L 636,660 53c2d449fd -- packages/managed-agent-server/adapters/src/main/java/com/alibaba/qwen/code/managedagent/harness/QwenHostedHarne"
+  }
+ ],
+ "error": null
+}

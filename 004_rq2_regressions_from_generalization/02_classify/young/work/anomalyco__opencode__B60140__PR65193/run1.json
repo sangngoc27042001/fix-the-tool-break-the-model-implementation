@@ -1,0 +1,133 @@
+{
+ "pair": "anomalyco__opencode__B60140__PR65193",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.02,
+   "other_defect_in_B": 0.04,
+   "unrelated": 0.91
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #60140, merge c24c5af3d87c, 2026-10-29) is a feature PR that adds Code Mode checks to schedules: it creates packages/codemode/src/scan.ts (scanTools with static tools.<path> extraction), exports parseProgram (A's function) from packages/codemode/src/interpreter/execute.ts, adds CodeModeTool.check plus the inventoryTools/resultContent/resultValue helpers in packages/core/src/codemode/tool.ts, adds Tool.Interface.check/CheckInput and its implementation in packages/core/src/tool.ts, adds bindings to codemode.ts, and updates schedule schema/prompt/openapi. C (PR #65193, merge 2ae191014080, 2026-11-21) is titled 'fix(core): record top-level Code Mode tool calls as execute programs': it adds CodeModeTool.find, Snapshot.codeModeExpression, Prepared.codeModeExpression, and asProgram() in packages/core/src/session/runner/step.ts so that a top-level call such as opencode.session.search is rewritten into execute({ code: 'return await tools.opencode.session.search(...)' }).\n\nWhy this is not a regression of B: (1) The failing behaviour C describes ('Today that call fails with \"No tool named \u2026\"') is produced by the tool-registry dispatch in packages/core/src/tool.ts, which is byte-identical in kind before and after B. I ran `git grep -n -e \"No tool named\" -e \"codeModeEnabled\" -e \"options?.codemode\" 7130211909 -- packages/core/src/tool.ts` (B's parent) and got lines 258-277 and 316 showing the same direct-vs-CodeMode split (direct = tools with codemode === false; codeModeTools = codemode !== false) and the same fall-through error `No tool named \"<name>\" is currently available`. `git show c24c5af3d87c -- packages/core/src/tool.ts` shows B's only edits to that file are additive: a new `check` method on Interface, a new CheckInput interface, and the `check` implementation. Nothing in B changes how a tool call name is resolved, so a top-level call to a Code Mode tool failed the same way before B as after B. (2) The very tool in C's example did not exist at B's merge: `git log --oneline --diff-filter=A -n 3 -- packages/core/src/tool/plugin/session-search.ts` returns 8e1c6a43a2 'feat(core): session_search and session_read tools behind sqlite_fts (#65076)', dated Fri Nov 20 2026 (`git show -s --format=\"%h %ad %s\" 8e1c6a43a2`), i.e. one day before C and about three weeks after B. `git show 2ae191014080:packages/core/src/tool/plugin/session-search.ts` shows it registered with `options: { namespace: \"opencode.session\", codemode: true }`, so it is a Code Mode tool reachable only inside an execute program by the pre-existing design. The mistake C tolerates is a model error against a tool introduced by a different PR. (3) C repairs no code B added: it does not touch scan.ts, ScheduleCheck, Tool.check, or bindings; its changes are in the session runner, model request, and tool registry snapshot. (4) The link signal is explained by adjacency: B's single changed line in packages/core/src/codemode/tool.ts is `function qualifiedName` -> `export function qualifiedName` (confirmed with `git show c24c5af3d87c -- packages/core/src/codemode/tool.ts`, last hunk), and C's diff adds `export const find = ...` immediately above that same exported function and calls it. That is the lines_of_B=1 c_trace hit \u2014 a context-line coincidence.\n\nOther labels rejected: `regression` requires something that worked before B and fails after B because of B; the top-level-call failure predates B (same dispatch code) and the affected tool postdates B, so nothing regressed. `incomplete_generalization` would need C to extend B's repair to more situations; B's work is schedule Code Mode checks and static tool scanning, and C neither extends nor calls into that machinery (it only reuses the qualifiedName export B made public). `other_defect_in_B` would need C to fix a defect in code B added or changed; C adds new rewrite logic and does not correct scanTools, Tool.check, bindings, or the schedule check path.",
+  "need_review_again": true,
+  "review_note": "The negative determination (that top-level Code Mode calls failed identically before B) comes from my own inspection of packages/core/src/tool.ts at B's parent 7130211909 versus B's merge c24c5af3d87c, plus the fact that session-search.ts was added by #65076 (8e1c6a43a2, 2026-11-20) after B. A reviewer should confirm (a) that B's diff to packages/core/src/tool.ts is purely additive (check/CheckInput only) and does not alter the direct/codeModeTools split or the 'No tool named' fall-through, and (b) that no other change between B and C moved opencode.session.* from direct tools to Code Mode tools \u2014 the only candidate I found is #65076 itself, which created them as codemode: true. If (b) turned out to be a later change by another PR, C would still not be a regression of B."
+ },
+ "final_text": "I've gathered the evidence. Here's my analysis.\n\n**Key findings from the clone:**\n\n1. **B (#60140, `c24c5af3d87c`)** added Code Mode *schedule checks*: new `packages/codemode/src/scan.ts` (`scanTools`), exported `parseProgram` from A, added `CodeModeTool.check`/`inventoryTools`, `Tool.Interface.check`/`CheckInput`, `bindings` in `codemode.ts`, plus schema/prompt changes. It did **not** touch tool-call dispatch or the session runner.\n\n2. **The behaviour C fixes already existed before B.** `git show 7130211909:packages/core/src/tool.ts` (B's parent) and `git show c24c5af3d87c:packages/core/src/tool.ts` have the same dispatch: Code Mode tools (`codemode !== false`) are only reachable through `execute`; any other name falls through to `No tool named \"\u2026\" is currently available`. B's diff to that file only *adds* `check` \u2014 the dispatch lines are untouched.\n\n3. **The tool in C's example didn't exist at B's merge.** `opencode.session.search` comes from `packages/core/src/tool/plugin/session-search.ts`, added by `8e1c6a43a2` \"feat(core): session_search and session_read tools behind sqlite_fts (#65076)\" on 2026-11-20 \u2014 one day before C (2026-11-21) and three weeks after B (2026-10-29). It is registered with `options: { namespace: \"opencode.session\", codemode: true }`, so by design it is only callable inside an `execute` program.\n\n4. **The B\u2194C link is a one-line adjacency.** B's only change in `packages/core/src/codemode/tool.ts` near C's hunk is `function qualifiedName` \u2192 `export function qualifiedName`; C's new `CodeModeTool.find` sits directly above it and uses it. That is the `lines_of_B=1` trace \u2014 coincidence, not causation.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.02, \"other_defect_in_B\": 0.04, \"unrelated\": 0.91}, \"broken_behavior\": \"\", \"reason\": \"B (PR #60140, merge c24c5af3d87c, 2026-10-29) is a feature PR that adds Code Mode checks to schedules: it creates packages/codemode/src/scan.ts (scanTools with static tools.<path> extraction), exports parseProgram (A's function) from packages/codemode/src/interpreter/execute.ts, adds CodeModeTool.check plus the inventoryTools/resultContent/resultValue helpers in packages/core/src/codemode/tool.ts, adds Tool.Interface.check/CheckInput and its implementation in packages/core/src/tool.ts, adds bindings to codemode.ts, and updates schedule schema/prompt/openapi. C (PR #65193, merge 2ae191014080, 2026-11-21) is titled 'fix(core): record top-level Code Mode tool calls as execute programs': it adds CodeModeTool.find, Snapshot.codeModeExpression, Prepared.codeModeExpression, and asProgram() in packages/core/src/session/runner/step.ts so that a top-level call such as opencode.session.search is rewritten into execute({ code: 'return await tools.opencode.session.search(...)' }).\\n\\nWhy this is not a regression of B: (1) The failing behaviour C describes ('Today that call fails with \\\"No tool named \u2026\\\"') is produced by the tool-registry dispatch in packages/core/src/tool.ts, which is byte-identical in kind before and after B. I ran `git grep -n -e \\\"No tool named\\\" -e \\\"codeModeEnabled\\\" -e \\\"options?.codemode\\\" 7130211909 -- packages/core/src/tool.ts` (B's parent) and got lines 258-277 and 316 showing the same direct-vs-CodeMode split (direct = tools with codemode === false; codeModeTools = codemode !== false) and the same fall-through error `No tool named \\\"<name>\\\" is currently available`. `git show c24c5af3d87c -- packages/core/src/tool.ts` shows B's only edits to that file are additive: a new `check` method on Interface, a new CheckInput interface, and the `check` implementation. Nothing in B changes how a tool call name is resolved, so a top-level call to a Code Mode tool failed the same way before B as after B. (2) The very tool in C's example did not exist at B's merge: `git log --oneline --diff-filter=A -n 3 -- packages/core/src/tool/plugin/session-search.ts` returns 8e1c6a43a2 'feat(core): session_search and session_read tools behind sqlite_fts (#65076)', dated Fri Nov 20 2026 (`git show -s --format=\\\"%h %ad %s\\\" 8e1c6a43a2`), i.e. one day before C and about three weeks after B. `git show 2ae191014080:packages/core/src/tool/plugin/session-search.ts` shows it registered with `options: { namespace: \\\"opencode.session\\\", codemode: true }`, so it is a Code Mode tool reachable only inside an execute program by the pre-existing design. The mistake C tolerates is a model error against a tool introduced by a different PR. (3) C repairs no code B added: it does not touch scan.ts, ScheduleCheck, Tool.check, or bindings; its changes are in the session runner, model request, and tool registry snapshot. (4) The link signal is explained by adjacency: B's single changed line in packages/core/src/codemode/tool.ts is `function qualifiedName` -> `export function qualifiedName` (confirmed with `git show c24c5af3d87c -- packages/core/src/codemode/tool.ts`, last hunk), and C's diff adds `export const find = ...` immediately above that same exported function and calls it. That is the lines_of_B=1 c_trace hit \u2014 a context-line coincidence.\\n\\nOther labels rejected: `regression` requires something that worked before B and fails after B because of B; the top-level-call failure predates B (same dispatch code) and the affected tool postdates B, so nothing regressed. `incomplete_generalization` would need C to extend B's repair to more situations; B's work is schedule Code Mode checks and static tool scanning, and C neither extends nor calls into that machinery (it only reuses the qualifiedName export B made public). `other_defect_in_B` would need C to fix a defect in code B added or changed; C adds new rewrite logic and does not correct scanTools, Tool.check, bindings, or the schedule check path.\", \"need_review_again\": true, \"review_note\": \"The negative determination (that top-level Code Mode calls failed identically before B) comes from my own inspection of packages/core/src/tool.ts at B's parent 7130211909 versus B's merge c24c5af3d87c, plus the fact that session-search.ts was added by #65076 (8e1c6a43a2, 2026-11-20) after B. A reviewer should confirm (a) that B's diff to packages/core/src/tool.ts is purely additive (check/CheckInput only) and does not alter the direct/codeModeTools split or the 'No tool named' fall-through, and (b) that no other change between B and C moved opencode.session.* from direct tools to Code Mode tools \u2014 the only candidate I found is #65076 itself, which created them as codemode: true. If (b) turned out to be a later change by another PR, C would still not be a regression of B.\"}",
+ "seconds": 98.5,
+ "tokens": {
+  "input": 544930,
+  "output": 3701,
+  "reasoning": 7604
+ },
+ "n_tool_calls": 21,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/anomalyco__opencode__B60140__PR65193/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/anomalyco__opencode__B60140__PR65193/input.md', 'offset': 1139, 'limit': 1200}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat c24c5af3d87c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 6 c24c5af3d87c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show c24c5af3d87c -- packages/core/src/tool.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline --diff-filter=A -n 3 -- packages/codemode/src/interpreter/execute.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n \"No tool named\" c24c5af3d87c -- packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline --diff-filter=A -n 3 -- packages/core/src/codemode/tool.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show c24c5af3d87c:packages/core/src/tool.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 2ae191014080'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"No tool named\" -e \"codeModeEnabled\" -e \"options?.codemode\" 7130211909 -- packages/core/src/tool.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -rn -e \"session.search\" -e \"\\\\\"search\\\\\"\" 7130211909 -- packages/core/src/tool packages/core/src/session'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 8 2ae191014080 -- packages/core/src/session/runner/step.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" ls-tree --name-only 7130211909 packages/core/src/tool/plugin/'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"search\" 2ae191014080 -- packages/core/src/tool/plugin/session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"namespace: \\\\\"session\\\\\"\" -e \"name: \\\\\"search\\\\\"\" 2ae191014080 -- packages'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 2ae191014080:packages/core/src/tool/plugin/session-search.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline --diff-filter=A -n 3 -- packages/core/src/tool/plugin/session-search.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" merge-base --is-ancestor c24c5af3d87c 8e1c6a43a2'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show -s --format=\"%h %ad %s\" 8e1c6a43a2'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show c24c5af3d87c -- packages/core/src/codemode/tool.ts'}"
+  }
+ ],
+ "error": null
+}

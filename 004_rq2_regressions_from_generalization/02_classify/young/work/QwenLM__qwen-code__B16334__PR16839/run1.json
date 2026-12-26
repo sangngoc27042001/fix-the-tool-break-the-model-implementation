@@ -1,0 +1,108 @@
+{
+ "pair": "QwenLM__qwen-code__B16334__PR16839",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "incomplete_generalization",
+  "p": {
+   "regression": 0.04,
+   "incomplete_generalization": 0.72,
+   "other_defect_in_B": 0.14,
+   "unrelated": 0.1
+  },
+  "broken_behavior": "",
+  "reason": "B (#16334, merge ef6914c1d9d6, 2026-11-05) generalized the GitHub channel's 'definite no-write' detection so that secondary rate limits (403/429 carrying an exhausted budget, retry-after, or GitHub's secondary-limit wording) are kept as pending deliveries instead of being dropped as ambiguous, added 60s/120s minimum waits for such limits, a disconnect stop guard, a notSent marker on pre-send aborts, and a rule stopping the start-up retry pass at the first rate-limited record. B's own commit message defines the pre/post contract: before, a secondary-limit-refused reply 'was not retried, not kept as a pending delivery... the answer was lost'; after, 'The reply is retried in process and, if the limit persists, kept as a pending delivery for the next channel start.' C (#16839, merge 21772e54048f, 2026-11-11) extends that keep-and-retry repair to situations B did not cover: (1) a NEW background retry pass while the channel runs \u2014 scheduled from pollOnce after a successful listNotifications (PENDING_REPLY_RETRY_MIN_DELAY_MS 5 min, doubling after fruitless passes, capped at 1 h, rateLimitWaitHintMs from the refusal's retry-after/reset) \u2014 where until C only the connect()-time pass retried stored replies; (2) the pass stop rule extended beyond B's rate-limit stop to 401 and to classifyThreadFailure(err) !== 'permanent' (5xx, network, header-less rate limits), while per-reply answers (404, permission 403, 422) drop only that reply; (3) settledPendingDeliveryIds so a posted/ambiguous reply is never re-sent in-process even when the audit row or pending-file rewrite fails (C relates this to #16394). C's stated motivation is E2E 'Finding R1': 'a reply refused by the primary rate limit was stored and its task moved to reply_pending, but the running daemon never posted it. Only a restart did.' This is NOT a regression of B: I verified in the pre-B tree (git show 6611b8aeb2:packages/channels/github/src/GithubAdapter.ts, lines 1466-1491) that retryPendingFinalDeliveries was already triggered ONLY inside connect() (after startPollLoop()), and git log -S 'retryPendingFinalDeliveries' shows the whole pending-delivery retry mechanism was introduced by #8087 (9a4e924cf1, 'fix(github-channel): retry definite no-write deliveries', 2026-07-31), months before B; git log --grep on 6611b8aeb2 confirms 9a4e924cf1 is an ancestor of B's parent. B's full diff (git diff ef6914c1d9d6^ ef6914c1d9d6 -- packages/channels/github/src/GithubAdapter.ts) changes only the retry-pass loop body (rateLimited flag), githubApi waits/stop guard, and classifiers \u2014 it does not touch the pass trigger, so 'stored replies retried only at start, never while running' was identical before and after B. For the primary-rate-limit shape in C's R1 (exhausted budget, x-ratelimit-remaining: 0), B's classification is also unchanged (it is a definite no-write both before and after B). C's other 'before' statement \u2014 'Before, a 401 or an outage dropped every stored reply in turn' \u2014 likewise predates B (the pre-B pass dropped non-definite-no-write records as failed_ambiguous and continued; B changed nothing for 401/5xx). Rejected labels: regression \u2014 no behaviour C reports worked before B and failed after B; the startup-only retry and the 401/outage drop-in-turn both existed since #8087, and C nowhere claims B broke anything (it frames R1 as an E2E finding with a maintainer-chosen design). other_defect_in_B \u2014 C repairs no defect in code B added: the limitations C fixes live in #8087-era code, and B's targeted behaviour (secondary limits kept, retried in-process with the new waits, kept for the next start) is exactly what B's commit message promises and what C builds on; the stop-rule hunks do touch lines B changed, but the defective 401/5xx drop behaviour predates B, so C extends B's stop rule rather than repairing a B bug. unrelated \u2014 rejected because C is directly built on B's machinery: it replaces B's rateLimited flag with halted+refusal, keeps B's notSent handling, schedules passes off the refusals B's generalized classifier produces, and extends the same publication-contract test suite B grew; the link is substantive, not coincidental. Git commands run: log --oneline -8 ef6914c1d9d6; show --stat ef6914c1d9d6; grep -n retryPendingFinalDeliveries/pendingFinalDeliveryRetry 6611b8aeb2; show 6611b8aeb2:packages/channels/github/src/GithubAdapter.ts; log -S retryPendingFinalDeliveries --all; log --grep 'retry definite no-write deliveries' 6611b8aeb2; log --oneline ef6914c1d9d6..21772e54048f -- .../GithubAdapter.ts; diff ef6914c1d9d6^ ef6914c1d9d6 -- .../GithubAdapter.ts.",
+  "need_review_again": true,
+  "review_note": "The decisive fact \u2014 that the 'stored replies retried only at channel start, never while the daemon runs' behaviour predates B (introduced by #8087 on 2026-07-31 and untouched by B's diff, which changes only the retry-pass loop body and githubApi) \u2014 rests on my own git inspection of the pre-B tree rather than on any statement in C or its issues; a reviewer should confirm via `git show 6611b8aeb2:packages/channels/github/src/GithubAdapter.ts` (retry kicked off only in connect(), ~lines 1466-1491) and B's diff. Secondarily, the line between incomplete_generalization and other_defect_in_B is a taxonomy judgement: C's stop-rule and settled-ids hunks modify lines B changed, but the underlying behaviours they improve (401/outage dropping every stored reply; re-send after failed removal, cf. #16394) predate B, which is why I chose incomplete_generalization."
+ },
+ "final_text": "I now have all the evidence needed. Let me summarize my findings before giving the label.\n\n**What B (#16334) did:** Generalized the \"definite no-write\" classifier (`isDefiniteNoWriteGithubError`) so GitHub secondary rate limits (403/429 with exhausted budget, `retry-after`, or secondary-limit wording) count as definite no-writes, added a 60 s/120 s minimum wait for rate limits without usable `retry-after`/reset, a stop guard on disconnect, a `notSent` marker, and a rule making the start-up retry pass stop at the first rate-limited record. Its commit message states the pre-B defect: secondary-limit replies \"was not retried, not kept as a pending delivery\u2026 the answer was lost\", and the post-B contract: \"retried in process and, if the limit persists, kept as a pending delivery for the next channel start.\"\n\n**What C (#16839) does:** Adds background retry of stored replies *while the channel runs* (schedule after a successful notification poll, \u22655 min, doubling, capped at 1 h), extends the pass stop rule to 401/5xx/network (`classifyThreadFailure !== 'permanent'`), and adds `settledPendingDeliveryIds` to prevent in-process re-sends (related to #16394).\n\n**Key regression check:** C's R1 finding \u2014 \"a reply refused by the primary rate limit was stored\u2026 but the running daemon never posted it. Only a restart did\" \u2014 describes behavior that predates B. I verified in the pre-B file (`git show 6611b8aeb2:packages/channels/github/src/GithubAdapter.ts`) that `retryPendingFinalDeliveries` was triggered only inside `connect()` (lines 1466\u20131491, right after `startPollLoop()`), and `git log -S \"retryPendingFinalDeliveries\"` shows the mechanism came from #8087 (9a4e924cf1, 2026-07-31), months before B. B's own diff (`git diff ef6914c1d9d6^ ef6914c1d9d6`) does not touch the pass trigger at all \u2014 it only changes the loop body and `githubApi`. For the primary-rate-limit shape in C's R1 (exhausted budget), B's classification is unchanged. Same for C's \"Before, a 401 or an outage dropped every stored reply in turn\" \u2014 that drop-on-ambiguous behavior predates B too. So nothing that worked before B is broken by B; C extends B's keep-and-retry repair to a stage (running daemon) and error types (401/5xx/network) B did not cover.\n\n{\"label\": \"incomplete_generalization\", \"p\": {\"regression\": 0.04, \"incomplete_generalization\": 0.72, \"other_defect_in_B\": 0.14, \"unrelated\": 0.1}, \"broken_behavior\": \"\", \"reason\": \"B (#16334, merge ef6914c1d9d6, 2026-11-05) generalized the GitHub channel's 'definite no-write' detection so that secondary rate limits (403/429 carrying an exhausted budget, retry-after, or GitHub's secondary-limit wording) are kept as pending deliveries instead of being dropped as ambiguous, added 60s/120s minimum waits for such limits, a disconnect stop guard, a notSent marker on pre-send aborts, and a rule stopping the start-up retry pass at the first rate-limited record. B's own commit message defines the pre/post contract: before, a secondary-limit-refused reply 'was not retried, not kept as a pending delivery... the answer was lost'; after, 'The reply is retried in process and, if the limit persists, kept as a pending delivery for the next channel start.' C (#16839, merge 21772e54048f, 2026-11-11) extends that keep-and-retry repair to situations B did not cover: (1) a NEW background retry pass while the channel runs \u2014 scheduled from pollOnce after a successful listNotifications (PENDING_REPLY_RETRY_MIN_DELAY_MS 5 min, doubling after fruitless passes, capped at 1 h, rateLimitWaitHintMs from the refusal's retry-after/reset) \u2014 where until C only the connect()-time pass retried stored replies; (2) the pass stop rule extended beyond B's rate-limit stop to 401 and to classifyThreadFailure(err) !== 'permanent' (5xx, network, header-less rate limits), while per-reply answers (404, permission 403, 422) drop only that reply; (3) settledPendingDeliveryIds so a posted/ambiguous reply is never re-sent in-process even when the audit row or pending-file rewrite fails (C relates this to #16394). C's stated motivation is E2E 'Finding R1': 'a reply refused by the primary rate limit was stored and its task moved to reply_pending, but the running daemon never posted it. Only a restart did.' This is NOT a regression of B: I verified in the pre-B tree (git show 6611b8aeb2:packages/channels/github/src/GithubAdapter.ts, lines 1466-1491) that retryPendingFinalDeliveries was already triggered ONLY inside connect() (after startPollLoop()), and git log -S 'retryPendingFinalDeliveries' shows the whole pending-delivery retry mechanism was introduced by #8087 (9a4e924cf1, 'fix(github-channel): retry definite no-write deliveries', 2026-07-31), months before B; git log --grep on 6611b8aeb2 confirms 9a4e924cf1 is an ancestor of B's parent. B's full diff (git diff ef6914c1d9d6^ ef6914c1d9d6 -- packages/channels/github/src/GithubAdapter.ts) changes only the retry-pass loop body (rateLimited flag), githubApi waits/stop guard, and classifiers \u2014 it does not touch the pass trigger, so 'stored replies retried only at start, never while running' was identical before and after B. For the primary-rate-limit shape in C's R1 (exhausted budget, x-ratelimit-remaining: 0), B's classification is also unchanged (it is a definite no-write both before and after B). C's other 'before' statement \u2014 'Before, a 401 or an outage dropped every stored reply in turn' \u2014 likewise predates B (the pre-B pass dropped non-definite-no-write records as failed_ambiguous and continued; B changed nothing for 401/5xx). Rejected labels: regression \u2014 no behaviour C reports worked before B and failed after B; the startup-only retry and the 401/outage drop-in-turn both existed since #8087, and C nowhere claims B broke anything (it frames R1 as an E2E finding with a maintainer-chosen design). other_defect_in_B \u2014 C repairs no defect in code B added: the limitations C fixes live in #8087-era code, and B's targeted behaviour (secondary limits kept, retried in-process with the new waits, kept for the next start) is exactly what B's commit message promises and what C builds on; the stop-rule hunks do touch lines B changed, but the defective 401/5xx drop behaviour predates B, so C extends B's stop rule rather than repairing a B bug. unrelated \u2014 rejected because C is directly built on B's machinery: it replaces B's rateLimited flag with halted+refusal, keeps B's notSent handling, schedules passes off the refusals B's generalized classifier produces, and extends the same publication-contract test suite B grew; the link is substantive, not coincidental. Git commands run: log --oneline -8 ef6914c1d9d6; show --stat ef6914c1d9d6; grep -n retryPendingFinalDeliveries/pendingFinalDeliveryRetry 6611b8aeb2; show 6611b8aeb2:packages/channels/github/src/GithubAdapter.ts; log -S retryPendingFinalDeliveries --all; log --grep 'retry definite no-write deliveries' 6611b8aeb2; log --oneline ef6914c1d9d6..21772e54048f -- .../GithubAdapter.ts; diff ef6914c1d9d6^ ef6914c1d9d6 -- .../GithubAdapter.ts.\", \"need_review_again\": true, \"review_note\": \"The decisive fact \u2014 that the 'stored replies retried only at channel start, never while the daemon runs' behaviour predates B (introduced by #8087 on 2026-07-31 and untouched by B's diff, which changes only the retry-pass loop body and githubApi) \u2014 rests on my own git inspection of the pre-B tree rather than on any statement in C or its issues; a reviewer should confirm via `git show 6611b8aeb2:packages/channels/github/src/GithubAdapter.ts` (retry kicked off only in connect(), ~lines 1466-1491) and B's diff. Secondarily, the line between incomplete_generalization and other_defect_in_B is a taxonomy judgement: C's stop-rule and settled-ids hunks modify lines B changed, but the underlying behaviours they improve (401/outage dropping every stored reply; re-send after failed removal, cf. #16394) predate B, which is why I chose incomplete_generalization.\"}",
+ "seconds": 167.3,
+ "tokens": {
+  "input": 505719,
+  "output": 4000,
+  "reasoning": 15001
+ },
+ "n_tool_calls": 16,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/QwenLM__qwen-code__B16334__PR16839/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/QwenLM__qwen-code__B16334__PR16839/input.md', 'offset': 1116}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -8 ef6914c1d9d6'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat ef6914c1d9d6'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -6 6611b8aeb2 -- packages/channels/github/src/GithubAdapter.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"retryPendingFinalDeliveries\" -e \"pendingFinalDeliveryRetry\" -e \"startPendingFinalDeliveryRetry\" 6611b8aeb2 -- packages/channels/gi"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 6611b8aeb2:packages/channels/github/src/GithubAdapter.ts'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/.local/share/opencode/shell/358a312f4b6a5889e6898fd58aaf506336f63314/sh_2b208117c001ayGE58eBjOQNfs.out', 'offset': 1400, 'limit': 130}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"queuePendingFinalDelivery\" -e \"writePendingFinalDeliveries\" -e \"readPendingFinalDeliveries\" -e \"FinalPublicationError\" 6611b8aeb2 "
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -S \"retryPendingFinalDeliveries\" --all -- packages/channels/github/src/GithubAdapter.ts'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'limit': 120, 'offset': 1560, 'path': '/Users/ngocsang/.local/share/opencode/shell/358a312f4b6a5889e6898fd58aaf506336f63314/sh_2b208117c001ayGE58eBjOQNfs.out'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --no-patch --format=\"%H %ad %s\" 9a4e924cf1 514a21dd38'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'limit': 60, 'offset': 1915, 'path': '/Users/ngocsang/.local/share/opencode/shell/358a312f4b6a5889e6898fd58aaf506336f63314/sh_2b208117c001ayGE58eBjOQNfs.out'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline ef6914c1d9d6..21772e54048f -- packages/channels/github/src/GithubAdapter.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff ef6914c1d9d6^ ef6914c1d9d6 -- packages/channels/github/src/GithubAdapter.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 3 --grep=\"retry definite no-write deliveries\" 6611b8aeb2'}"
+  }
+ ],
+ "error": null
+}

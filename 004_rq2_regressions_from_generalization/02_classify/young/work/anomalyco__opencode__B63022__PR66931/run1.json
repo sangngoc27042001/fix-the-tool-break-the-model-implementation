@@ -1,0 +1,108 @@
+{
+ "pair": "anomalyco__opencode__B63022__PR66931",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.04,
+   "incomplete_generalization": 0.02,
+   "other_defect_in_B": 0.06,
+   "unrelated": 0.88
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #63022, merge 94ee60df53aa, merged 2026-11-10) is a refactor that shares the OAuth credential refresh between provider logins and MCP: `git show --stat 94ee60df53aa` shows it touched only packages/core/src/credential.ts (new `Credential.refresh(id, {stale, refresh})` method and `Credential.expiring` helper, replacing the public `lock`), packages/core/src/integration.ts (provider-login refresh path now calls `credentials.refresh` with `stale: Credential.expiring`), and packages/core/src/mcp/oauth.ts (34 insertions/43 deletions, confirmed via `git diff --stat 94ee60df53aa^ 94ee60df53aa -- packages/core/src/mcp/oauth.ts`: a single hunk replacing the inline `credentials.lock(...)` body inside `connectProvider`'s `refresh` closure with `credentials.refresh(id, { stale: (current) => current.refresh === token, refresh: ... })`). C (PR #66931, merge eeeeaa0db3c1, merged 2026-11-28) is titled 'fix(core): parse MCP server configs once before connecting or signing in' and its body states 'No issue. Part of an internal audit of the MCP service (config boundary item).' C adds packages/core/src/mcp/target.ts, which parses each server config once at entry creation into a typed McpTarget (Local: non-empty command; Remote: url, redirect, metadata URLs parsed), gives unparseable configs an `McpConnection.invalid` connection that reports `failed` with the reason, and skips OAuth-integration registration for them; it threads `McpTarget` through McpConnection.Spec, McpClient.connect, McpOAuth.authorize and McpOAuth.connectProvider, and moves the `?codemode=false` rule into `McpTarget.dialUrl` (the removed `rejectsUnknownQuery` function is carried over verbatim \u2014 I compared client.ts's deleted function with target.ts's version: identical body and comments) and the protected-resource codemode stripping into `McpTarget.withoutDialParams` (behaviour-equivalent since `searchParams.delete` is a no-op when the param is absent).\n\nThe only file both B and C change is packages/core/src/mcp/oauth.ts, and there C's edits to B's code are renames only: `connectProvider({config})` becomes `connectProvider({target})`, `exchange({config})` becomes `exchange({target})`, `input.config.url` becomes `input.target.config.url`, `input.config.oauth` becomes `input.target.config.oauth`. B's `credentials.refresh(id, {stale, ...})` refresh logic is untouched by C, and C never touches credential.ts or integration.ts where B's new refresh code lives.\n\nEvery behaviour C changes/repairs is a pre-existing defect in code B never touched, verified in the clone: (1) the uncaught TypeError from `new URL(oauth.redirect_uri)` at sign-in \u2014 the line `const redirect = oauth?.redirect_uri ? new URL(oauth.redirect_uri) : undefined` exists at 94ee60df53aa^:packages/core/src/mcp/oauth.ts:471 (`git grep -n -e 'new URL(oauth.redirect_uri)' ... 94ee60df53aa^`); (2) invalid `oauth.auth_server_metadata_url` crashing discovery \u2014 `configuredDiscovery` reading the raw string exists at oauth.ts:150-154 before B (same grep); (3) the empty-local-command error 'undefined is not an object (evaluating command.command.includes)' comes from packages/util/src/cross-spawn-spawner.ts:57, last modified before B by cb79aef052 (PR #62140) per `git log --oneline -n 3 94ee60df53aa -- packages/util/src/cross-spawn-spawner.ts`; (4) invalid remote URLs being registered as OAuth integrations \u2014 the registration gate `if (entry.config.type !== \"remote\" || entry.config.oauth === false) return` is pre-existing code in packages/core/src/mcp/index.ts visible as `-` lines in C's diff, and B never touched index.ts; likewise the `URL.canParse` check C removes from connection.ts was not added by B (connection.ts is absent from B's stat). C's own description corroborates this framing: it lists the broken behaviours as the status quo ('on `dev` it fails at the integration check, the empty-command message, and the `redirect_uri` status') and presents the PR as an audit item, not a regression fix. Note also that PRs between B and C (e.g. #63028 'refresh MCP OAuth tokens before they expire', found via `git log --oneline 94ee60df53aa..eeeeaa0db3c1 -- packages/core/src/mcp/oauth.ts`) reshaped `connectProvider`'s surroundings, so C's context lines around B's code reflect those intermediate changes.\n\nLabel rejections: `regression` \u2014 none of the behaviours C repairs worked before B and broke after B; all four broken behaviours predate B and live in code B never changed, and C reports no regression. `incomplete_generalization` \u2014 C does not extend B's shared-credential-refresh repair to any new provider, call site or error type; it concerns MCP config parsing, an orthogonal concern. `other_defect_in_B` \u2014 C fixes no defect in code B added or changed: the overlap with B's lines is a behaviour-preserving rename, and C never touches credential.ts where B's new `refresh`/`expiring` code lives. That leaves `unrelated`: C's link to B is coincidental (c_trace on oauth.ts lines that C merely renames), and C's substantive changes concern the MCP config boundary that B never touched.",
+  "need_review_again": true,
+  "review_note": "The decisive fact \u2014 that the four broken behaviours C repairs (new URL(oauth.redirect_uri) TypeError, configuredDiscovery with raw auth_server_metadata_url, cross-spawn command.command.includes TypeError, integration registration of unparseable URLs) all predate B \u2014 rests on my own git reading rather than on a statement in C or an issue. A reviewer should confirm: (1) `git show --stat 94ee60df53aa` shows B touched only credential.ts, integration.ts, mcp/oauth.ts plus tests; (2) `git grep -n -e 'new URL(oauth.redirect_uri)' -e 'configuredDiscovery' 94ee60df53aa^ -- packages/core/src/mcp/oauth.ts` shows those lines exist before B (lines 471 and 150-154); (3) C's oauth.ts hunks touching connectProvider/exchange/authorize are renames of config\u2192target only, with no change to B's credentials.refresh logic. Also note intermediate PRs between B and C (notably #63028) reshaped connectProvider, so C's diff context around B's code reflects those, not B alone."
+ },
+ "final_text": "All evidence is verified. Here is my assessment:\n\n**Summary of findings:**\n- **B** (#63022, merge `94ee60df53aa`) changed only `credential.ts`, `integration.ts`, and `mcp/oauth.ts` (single hunk: `connectProvider`'s refresh closure, 34+/43\u2212). It moved A's locked credential refresh into a shared `Credential.refresh(id, {stale, refresh})` + `Credential.expiring`, used by both MCP and provider logins.\n- **C** (#66931, merge `eeeeaa0db3c1`) is an audit item (\"No issue. Part of an internal audit of the MCP service (config boundary item)\") that parses MCP server configs once into a typed `McpTarget` (new `target.ts`), fails invalid servers early, and stops registering invalid-URL servers as OAuth integrations.\n- The only overlap with B is `mcp/oauth.ts`, where C's edits to B's `connectProvider`/`exchange` are **renames only** (`config` \u2192 `target`); B's refresh logic is untouched, and C never touches `credential.ts`.\n- Every broken behavior C repairs **predates B** in code B never touched: `new URL(oauth.redirect_uri)` (oauth.ts:471 at `94ee60df53aa^`), `configuredDiscovery` with raw `auth_server_metadata_url` (oauth.ts:150\u2013154 pre-B), the `command.command.includes` TypeError from `cross-spawn-spawner.ts:57` (last touched pre-B by #62140), and the integration-registration gating in `index.ts` (B never touched `index.ts`). The `?codemode=false`/`rejectsUnknownQuery` rule is carried over verbatim into `McpTarget.dialUrl`.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.04, \"incomplete_generalization\": 0.02, \"other_defect_in_B\": 0.06, \"unrelated\": 0.88}, \"broken_behavior\": \"\", \"reason\": \"B (PR #63022, merge 94ee60df53aa, merged 2026-11-10) is a refactor that shares the OAuth credential refresh between provider logins and MCP: `git show --stat 94ee60df53aa` shows it touched only packages/core/src/credential.ts (new `Credential.refresh(id, {stale, refresh})` method and `Credential.expiring` helper, replacing the public `lock`), packages/core/src/integration.ts (provider-login refresh path now calls `credentials.refresh` with `stale: Credential.expiring`), and packages/core/src/mcp/oauth.ts (34 insertions/43 deletions, confirmed via `git diff --stat 94ee60df53aa^ 94ee60df53aa -- packages/core/src/mcp/oauth.ts`: a single hunk replacing the inline `credentials.lock(...)` body inside `connectProvider`'s `refresh` closure with `credentials.refresh(id, { stale: (current) => current.refresh === token, refresh: ... })`). C (PR #66931, merge eeeeaa0db3c1, merged 2026-11-28) is titled 'fix(core): parse MCP server configs once before connecting or signing in' and its body states 'No issue. Part of an internal audit of the MCP service (config boundary item).' C adds packages/core/src/mcp/target.ts, which parses each server config once at entry creation into a typed McpTarget (Local: non-empty command; Remote: url, redirect, metadata URLs parsed), gives unparseable configs an `McpConnection.invalid` connection that reports `failed` with the reason, and skips OAuth-integration registration for them; it threads `McpTarget` through McpConnection.Spec, McpClient.connect, McpOAuth.authorize and McpOAuth.connectProvider, and moves the `?codemode=false` rule into `McpTarget.dialUrl` (the removed `rejectsUnknownQuery` function is carried over verbatim \u2014 I compared client.ts's deleted function with target.ts's version: identical body and comments) and the protected-resource codemode stripping into `McpTarget.withoutDialParams` (behaviour-equivalent since `searchParams.delete` is a no-op when the param is absent).\\n\\nThe only file both B and C change is packages/core/src/mcp/oauth.ts, and there C's edits to B's code are renames only: `connectProvider({config})` becomes `connectProvider({target})`, `exchange({config})` becomes `exchange({target})`, `input.config.url` becomes `input.target.config.url`, `input.config.oauth` becomes `input.target.config.oauth`. B's `credentials.refresh(id, {stale, ...})` refresh logic is untouched by C, and C never touches credential.ts or integration.ts where B's new refresh code lives.\\n\\nEvery behaviour C changes/repairs is a pre-existing defect in code B never touched, verified in the clone: (1) the uncaught TypeError from `new URL(oauth.redirect_uri)` at sign-in \u2014 the line `const redirect = oauth?.redirect_uri ? new URL(oauth.redirect_uri) : undefined` exists at 94ee60df53aa^:packages/core/src/mcp/oauth.ts:471 (`git grep -n -e 'new URL(oauth.redirect_uri)' ... 94ee60df53aa^`); (2) invalid `oauth.auth_server_metadata_url` crashing discovery \u2014 `configuredDiscovery` reading the raw string exists at oauth.ts:150-154 before B (same grep); (3) the empty-local-command error 'undefined is not an object (evaluating command.command.includes)' comes from packages/util/src/cross-spawn-spawner.ts:57, last modified before B by cb79aef052 (PR #62140) per `git log --oneline -n 3 94ee60df53aa -- packages/util/src/cross-spawn-spawner.ts`; (4) invalid remote URLs being registered as OAuth integrations \u2014 the registration gate `if (entry.config.type !== \\\"remote\\\" || entry.config.oauth === false) return` is pre-existing code in packages/core/src/mcp/index.ts visible as `-` lines in C's diff, and B never touched index.ts; likewise the `URL.canParse` check C removes from connection.ts was not added by B (connection.ts is absent from B's stat). C's own description corroborates this framing: it lists the broken behaviours as the status quo ('on `dev` it fails at the integration check, the empty-command message, and the `redirect_uri` status') and presents the PR as an audit item, not a regression fix. Note also that PRs between B and C (e.g. #63028 'refresh MCP OAuth tokens before they expire', found via `git log --oneline 94ee60df53aa..eeeeaa0db3c1 -- packages/core/src/mcp/oauth.ts`) reshaped `connectProvider`'s surroundings, so C's context lines around B's code reflect those intermediate changes.\\n\\nLabel rejections: `regression` \u2014 none of the behaviours C repairs worked before B and broke after B; all four broken behaviours predate B and live in code B never changed, and C reports no regression. `incomplete_generalization` \u2014 C does not extend B's shared-credential-refresh repair to any new provider, call site or error type; it concerns MCP config parsing, an orthogonal concern. `other_defect_in_B` \u2014 C fixes no defect in code B added or changed: the overlap with B's lines is a behaviour-preserving rename, and C never touches credential.ts where B's new `refresh`/`expiring` code lives. That leaves `unrelated`: C's link to B is coincidental (c_trace on oauth.ts lines that C merely renames), and C's substantive changes concern the MCP config boundary that B never touched.\", \"need_review_again\": true, \"review_note\": \"The decisive fact \u2014 that the four broken behaviours C repairs (new URL(oauth.redirect_uri) TypeError, configuredDiscovery with raw auth_server_metadata_url, cross-spawn command.command.includes TypeError, integration registration of unparseable URLs) all predate B \u2014 rests on my own git reading rather than on a statement in C or an issue. A reviewer should confirm: (1) `git show --stat 94ee60df53aa` shows B touched only credential.ts, integration.ts, mcp/oauth.ts plus tests; (2) `git grep -n -e 'new URL(oauth.redirect_uri)' -e 'configuredDiscovery' 94ee60df53aa^ -- packages/core/src/mcp/oauth.ts` shows those lines exist before B (lines 471 and 150-154); (3) C's oauth.ts hunks touching connectProvider/exchange/authorize are renames of config\u2192target only, with no change to B's credentials.refresh logic. Also note intermediate PRs between B and C (notably #63028) reshaped connectProvider, so C's diff context around B's code reflects those, not B alone.\"}",
+ "seconds": 159.2,
+ "tokens": {
+  "input": 483206,
+  "output": 3899,
+  "reasoning": 15804
+ },
+ "n_tool_calls": 16,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/anomalyco__opencode__B63022__PR66931/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/anomalyco__opencode__B63022__PR66931/input.md', 'offset': 1039}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat eeeeaa0db3c1'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 94ee60df53aa'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 94ee60df53aa -- packages/core/src/mcp/oauth.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show eeeeaa0db3c1:packages/core/src/mcp/target.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"new URL(oauth.redirect_uri)\" -e \"auth_server_metadata_url\" -e \"configuredDiscovery\" 94ee60df53aa^ -- packages/core/src/mcp/oauth"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"command.includes\" -e \"command.command\" 94ee60df53aa -- packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 94ee60df53aa -- packages/core/src/integration.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"command.includes\" -e \"includes(\\\\\"opencode\\\\\")\" 94ee60df53aa -- packages'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 3 94ee60df53aa -- packages/util/src/cross-spawn-spawner.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline 94ee60df53aa..eeeeaa0db3c1 -- packages/core/src/mcp/oauth.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show eeeeaa0db3c1 -- packages/core/src/mcp/index.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show eeeeaa0db3c1 -- packages/core/src/mcp/pool.ts packages/core/src/mcp/errors.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show eeeeaa0db3c1 -- packages/core/src/mcp/connection.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" diff --stat 94ee60df53aa^ 94ee60df53aa -- packages/core/src/mcp/oauth.ts'}"
+  }
+ ],
+ "error": null
+}

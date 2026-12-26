@@ -1,0 +1,123 @@
+{
+ "pair": "anomalyco__opencode__B63022__PR66932",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.02,
+   "incomplete_generalization": 0.02,
+   "other_defect_in_B": 0.06,
+   "unrelated": 0.9
+  },
+  "broken_behavior": "",
+  "reason": "B (#63022, squash commit 94ee60df53, 2026-11-09) generalized A's (#62827) locked MCP OAuth refresh: `git show 94ee60df53 -- packages/core/src/mcp/oauth.ts` shows B's only change in oauth.ts is inside connectProvider, swapping A's inline credentials.lock(...) refresh block for the new credentials.refresh(id, {stale, refresh}) API (plus comment rewording); B also added Credential.refresh and the expiring helper in credential.ts and shared the refresh with provider logins in integration.ts. C (#66932, 2d938ac178, 2026-11-28; files: mcp/oauth.ts, oauth/redirect.ts, one test file) fixes three defects, none in code B added or changed, and none existing at B's merge: (1) corrupt stored metadata crashing sign-in with TypeError \"client is not an Object (evaluating 'redirect_uris' in client)\" \u2014 the crashing unchecked reads redirectUris/coversRedirects were introduced by #66636 (0081ffabb4, 2026-11-27), confirmed by `git log -S coversRedirects` and `-S redirectUris` (only hit: 0081ffabb4, plus C removing it); (2) token expiry computed with Date.now() in toCredential while checked with Clock.currentTimeMillis \u2014 `git grep -n -e Clock -e due 94ee60df53 -- packages/core/src/mcp/oauth.ts` returns nothing, so at B's commit there was no effect-clock check at all; the `due`/`Clock.currentTimeMillis` ahead-refresh logic was added by #63028 (4d49c73e02, 2026-11-10, one day after B; grep at that commit shows `const due = ... Credential.expiring(current, now, REFRESH_AHEAD)` and `due(current, yield* Clock.currentTimeMillis)` at lines 292/305), so the mismatch was born in a post-B PR; in production both clocks agree, so the visible breakage was only TestClock nondeterminism (C's test: \"expected 3601000 under TestClock, got a wall-clock time\"); (3) pasted redirect URLs dropping the host so Clerk-style servers refused the 127.0.0.1 redirect_uri \u2014 the entire paste flow was introduced after B by #63315 (2ef38b2172, 2026-11-11): `git log -S pasted -- packages/core/src/oauth/redirect.ts` and `-S OauthRedirect -- packages/core/src/mcp/oauth.ts` each return only 2ef38b2172, and grep at #63028 shows no OauthRedirect yet. C's body describes the bugs as pre-existing in code that \"used to\" read metadata in pieces and explicitly calls C \"Follow-up to https://github.com/anomalyco/opencode/pull/66931\", never mentioning B. At C's commit connectProvider no longer even calls toCredential directly (git grep shows toCredential call sites only at lines 479 in exchange and 646 in authorize), and none of C's diff hunks (metadata schema ~253, ahead token callback ~351, exchange ~408-468, authorize now ~630, submit host ~700-723) overlap any line B changed. The c_trace link (lines_of_B=1) is therefore an accidental line/name-level match on the clientFromCredential/toCredential identifiers that A introduced and B's one-line call-site edit touched. Rejected labels: regression \u2014 for each of the three repaired behaviours the buggy code did not exist at B's merge and nothing that worked before B fails because of B (the unchecked clientFromCredential cast predates B via #48937/A but never crashed at B's time; the crash needed #66636's `in`-operator reads); incomplete_generalization \u2014 C does not extend A/B's locked-refresh repair to any new provider, call site or stage and never touches credential.ts or the refresh API; other_defect_in_B \u2014 C repairs none of B's code: B's only oauth.ts change (connectProvider refresh body) is untouched by C, the clientFromCredential definition C reworks was last modified before C by #63028 (pickaxe history: #34513 -> #48937 -> #62827/A -> #63028 -> C), and the clock mismatch involves #63028's new check, not B's code.",
+  "need_review_again": true,
+  "review_note": "The label rests on git provenance I reconstructed rather than on any statement in C (C never mentions B). A reviewer should verify three facts: (1) `git grep -n -e Clock -e due 94ee60df53 -- packages/core/src/mcp/oauth.ts` is empty (the effect-clock expiry check did not exist at B; it arrived in 4d49c73e02, #63028, 2026-11-10); (2) `git log --oneline -S` attributes the crashing metadata reads redirectUris/coversRedirects to 0081ffabb4 (#66636, 2026-11-27) and the pasted-redirect flow (pasted in oauth/redirect.ts, OauthRedirect usage in mcp/oauth.ts) to 2ef38b2172 (#63315, 2026-11-11), all after B (94ee60df53, 2026-11-09); (3) `git show 94ee60df53 -- packages/core/src/mcp/oauth.ts` touches only the connectProvider body, which C does not modify. If any of these is wrong \u2014 in particular if the unchecked clientFromCredential cast that C replaces could crash sign-in already at B's merge \u2014 reconsider other_defect_in_B or regression."
+ },
+ "final_text": "All evidence is in. At C's commit, `connectProvider` no longer calls `toCredential` directly at all (only `exchange` at line 479 and `authorize` at line 646 do) \u2014 confirming C's hunks never touch B's `connectProvider` refresh code, which was restructured by later PRs between B and C.\n\n## Summary of findings\n\n**B** (#63022, squash-merged as `94ee60df53`, 2026-11-09/10) generalized A's (#62827) locked-refresh fix: its only `oauth.ts` change is inside `connectProvider`, replacing A's inline `credentials.lock(...)` block with the new `credentials.refresh(id, { stale, refresh })` API; it also added `Credential.refresh` + `expiring` in `credential.ts` and shared the refresh with provider logins in `integration.ts`.\n\n**C** (#66932, `2d938ac178`, 2026-11-28) fixes three things, and every piece of buggy code it repairs was introduced **after** B:\n\n1. **Corrupt-metadata crash** (`TypeError: 'redirect_uris' in client`): the crashing reads `redirectUris`/`coversRedirects` were introduced by #66636 (`0081ffabb4`, 2026-11-27) \u2014 pickaxe confirms.\n2. **Clock mismatch** (`toCredential`'s `Date.now()` vs the `due`/`Clock.currentTimeMillis` check): at B's commit `git grep` for `Clock`/`due` in `oauth.ts` returns **nothing**; the effect-clock check was added by #63028 (`4d49c73e02`, 2026-11-10, one day after B). In production the two clocks agree; the breakage was test-clock nondeterminism born with #63028.\n3. **Pasted-redirect localhost rewrite**: the whole paste flow (`pasted` in `oauth/redirect.ts`, `OauthRedirect` in MCP `authorize`) was introduced by #63315 (`2ef38b2172`, 2026-11-11) \u2014 after B.\n\nC's own description positions it as a follow-up to #66931, never mentions B, and none of C's hunks overlap a line B changed. The `c_trace` link (lines_of_B=1) is an accidental name/line-level match (the `clientFromCredential`/`toCredential` identifiers A introduced and B's one-line call-site change touched).\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.02, \"incomplete_generalization\": 0.02, \"other_defect_in_B\": 0.06, \"unrelated\": 0.9}, \"broken_behavior\": \"\", \"reason\": \"B (#63022, squash commit 94ee60df53, 2026-11-09) generalized A's (#62827) locked MCP OAuth refresh: `git show 94ee60df53 -- packages/core/src/mcp/oauth.ts` shows B's only change in oauth.ts is inside connectProvider, swapping A's inline credentials.lock(...) refresh block for the new credentials.refresh(id, {stale, refresh}) API (plus comment rewording); B also added Credential.refresh and the expiring helper in credential.ts and shared the refresh with provider logins in integration.ts. C (#66932, 2d938ac178, 2026-11-28; files: mcp/oauth.ts, oauth/redirect.ts, one test file) fixes three defects, none in code B added or changed, and none existing at B's merge: (1) corrupt stored metadata crashing sign-in with TypeError \\\"client is not an Object (evaluating 'redirect_uris' in client)\\\" \u2014 the crashing unchecked reads redirectUris/coversRedirects were introduced by #66636 (0081ffabb4, 2026-11-27), confirmed by `git log -S coversRedirects` and `-S redirectUris` (only hit: 0081ffabb4, plus C removing it); (2) token expiry computed with Date.now() in toCredential while checked with Clock.currentTimeMillis \u2014 `git grep -n -e Clock -e due 94ee60df53 -- packages/core/src/mcp/oauth.ts` returns nothing, so at B's commit there was no effect-clock check at all; the `due`/`Clock.currentTimeMillis` ahead-refresh logic was added by #63028 (4d49c73e02, 2026-11-10, one day after B; grep at that commit shows `const due = ... Credential.expiring(current, now, REFRESH_AHEAD)` and `due(current, yield* Clock.currentTimeMillis)` at lines 292/305), so the mismatch was born in a post-B PR; in production both clocks agree, so the visible breakage was only TestClock nondeterminism (C's test: \\\"expected 3601000 under TestClock, got a wall-clock time\\\"); (3) pasted redirect URLs dropping the host so Clerk-style servers refused the 127.0.0.1 redirect_uri \u2014 the entire paste flow was introduced after B by #63315 (2ef38b2172, 2026-11-11): `git log -S pasted -- packages/core/src/oauth/redirect.ts` and `-S OauthRedirect -- packages/core/src/mcp/oauth.ts` each return only 2ef38b2172, and grep at #63028 shows no OauthRedirect yet. C's body describes the bugs as pre-existing in code that \\\"used to\\\" read metadata in pieces and explicitly calls C \\\"Follow-up to https://github.com/anomalyco/opencode/pull/66931\\\", never mentioning B. At C's commit connectProvider no longer even calls toCredential directly (git grep shows toCredential call sites only at lines 479 in exchange and 646 in authorize), and none of C's diff hunks (metadata schema ~253, ahead token callback ~351, exchange ~408-468, authorize now ~630, submit host ~700-723) overlap any line B changed. The c_trace link (lines_of_B=1) is therefore an accidental line/name-level match on the clientFromCredential/toCredential identifiers that A introduced and B's one-line call-site edit touched. Rejected labels: regression \u2014 for each of the three repaired behaviours the buggy code did not exist at B's merge and nothing that worked before B fails because of B (the unchecked clientFromCredential cast predates B via #48937/A but never crashed at B's time; the crash needed #66636's `in`-operator reads); incomplete_generalization \u2014 C does not extend A/B's locked-refresh repair to any new provider, call site or stage and never touches credential.ts or the refresh API; other_defect_in_B \u2014 C repairs none of B's code: B's only oauth.ts change (connectProvider refresh body) is untouched by C, the clientFromCredential definition C reworks was last modified before C by #63028 (pickaxe history: #34513 -> #48937 -> #62827/A -> #63028 -> C), and the clock mismatch involves #63028's new check, not B's code.\", \"need_review_again\": true, \"review_note\": \"The label rests on git provenance I reconstructed rather than on any statement in C (C never mentions B). A reviewer should verify three facts: (1) `git grep -n -e Clock -e due 94ee60df53 -- packages/core/src/mcp/oauth.ts` is empty (the effect-clock expiry check did not exist at B; it arrived in 4d49c73e02, #63028, 2026-11-10); (2) `git log --oneline -S` attributes the crashing metadata reads redirectUris/coversRedirects to 0081ffabb4 (#66636, 2026-11-27) and the pasted-redirect flow (pasted in oauth/redirect.ts, OauthRedirect usage in mcp/oauth.ts) to 2ef38b2172 (#63315, 2026-11-11), all after B (94ee60df53, 2026-11-09); (3) `git show 94ee60df53 -- packages/core/src/mcp/oauth.ts` touches only the connectProvider body, which C does not modify. If any of these is wrong \u2014 in particular if the unchecked clientFromCredential cast that C replaces could crash sign-in already at B's merge \u2014 reconsider other_defect_in_B or regression.\"}",
+ "seconds": 229.6,
+ "tokens": {
+  "input": 451573,
+  "output": 4158,
+  "reasoning": 24146
+ },
+ "n_tool_calls": 19,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/anomalyco__opencode__B63022__PR66932/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/anomalyco__opencode__B63022__PR66932/input.md', 'offset': 1043}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 8 2d938ac178ad'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 8 94ee60df53aa'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -S pasted -- packages/core/src/oauth/redirect.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -S coversRedirects -- packages/core/src/mcp/oauth.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -S \"Clock.currentTimeMillis\" -- packages/core/src/mcp/oauth.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 2d938ac178'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show -s --format=\"%h %ci %s\" 94ee60df53 4d49c73e02 2ef38b2172 0081ffabb4 2d938ac178 2a9a3ed97c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline 94ee60df53..4d49c73e02'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 6 2ef38b2172 -- packages/core/src/oauth/redirect.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -S redirectUris -- packages/core/src/mcp/oauth.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -S \"OauthRedirect\" -- packages/core/src/mcp/oauth.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 94ee60df53 -- packages/core/src/mcp/oauth.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -S clientFromCredential -- packages/core/src/mcp/oauth.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"Clock\" -e \"due\" 94ee60df53 -- packages/core/src/mcp/oauth.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"const due\" -e \"Clock.currentTimeMillis\" -e \"OauthRedirect\" 4d49c73e02 -- packages/core/src/mcp/oauth.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"host\" -e \"redirect_uri\" 2d938ac178 -- packages/core/src/mcp/oauth.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"toCredential\" -e \"connectProvider\" 2d938ac178 -- packages/core/src/mcp/oauth.ts'}"
+  }
+ ],
+ "error": null
+}

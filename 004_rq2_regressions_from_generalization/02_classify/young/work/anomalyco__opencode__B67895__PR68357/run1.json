@@ -1,0 +1,98 @@
+{
+ "pair": "anomalyco__opencode__B67895__PR68357",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.17,
+   "other_defect_in_B": 0.05,
+   "unrelated": 0.75
+  },
+  "broken_behavior": "",
+  "reason": "B (#67895, merge commit 3bc182ce5491, 2026-12-02 19:53 -0600) changed only packages/core/src/mcp/client.ts: it added a negotiated() helper that unwraps SdkErrorCode.EraNegotiationFailed, added classification of cause instanceof SdkHttpError && cause.code === SdkErrorCode.ClientHttpAuthentication into the NeedsAuthError branch (generalizing A's #63028 handling of UnauthorizedError/InsufficientScopeError), and changed answered: !repeats(error) to answered: !repeats(cause) (same unwrap result, just hoisted out of repeats). Verified with git show --stat 3bc182ce5491 (only client.ts and test/mcp/oauth.test.ts touched) and git show 3bc182ce5491 -- packages/core/src/mcp/client.ts. C (#68357, commit 0d42cfe6e679, merged 2026-12-04) replaces ConnectError.answered: boolean with refusal?: 'answered' | 'missing', adds a missing() classifier (PlatformError reason NotFound, or SdkHttpError 404/410), and in packages/core/src/mcp/index.ts stops retrying and deletes saved tool keys (savedKeys/kv.remove) when refusal === 'missing'; pool.ts skips the private retry for missing servers. C's own description states the problem: 'With MCP resilience, a server that connected once keeps its saved tools when it goes down... a server that's gone for good kept its tools and instructions for up to 30 days, and every call retried forever. Examples are an uninstalled local server or a URL that now answers 404... Found while testing MCP resilience (https://github.com/anomalyco/opencode/pull/67926) before the release that turns it on for everyone.' Git evidence shows this behaviour is a property of the MCP-resilience feature, not of B: (1) git log -n 6 3bc182ce5491 -- packages/core/src/mcp/index.ts shows #62756 'keep MCP tools through dropped connections and reconnect on demand' already in B's history, and git grep -n -e retained -e nextRetry 3bc182ce5491 -- packages/core/src/mcp shows entry.retained and McpResilience.nextRetry existing at B's merge; (2) packages/core/src/mcp/lifecycle.ts (McpLifecycle ADT, #67913, commit 1a8580d778, 2026-12-02 23:20 -0600) did not exist at B's merge (git log -n 5 3bc182ce5491 -- packages/core/src/mcp/lifecycle.ts returned nothing) and #67926 'make MCP resilience always-on' (d418ec4b7d, 2026-12-03 11:55 -0600) also landed after B; (3) B's change cannot have altered the errors C targets: repeats() returns the same value before and after B for PlatformError (true) and 404/410 (false), because negotiated() is the identity on non-EraNegotiationFailed errors and the unwrap that repeats() used to do inline is now done before repeats(cause). So the 'gone server keeps tools and retries forever' behaviour is identical before and after B. C's only OAuth-related edit is mechanical: git show 0d42cfe6e679 -- packages/core/test/mcp/oauth.test.ts shows expectations rewritten from failed.answered false to failed.refusal undefined, with no auth behaviour change. Regression rejected: nothing that worked before B fails after B because of B; the behaviour C changes predates B and B did not touch it. Incomplete_generalization rejected: B's repair action is classifying a connect-time 401-after-refresh as NeedsAuthError, and C does not extend that action to any other error type, provider or call site (needs_auth flows through C unchanged); C's new 'missing' classification serves the resilience feature's retry/retention policy, a different concern. Other_defect_in_B rejected: B's negotiated() is untouched by C, and B's answered: !repeats(cause) line was not defective - C's test adaptation preserves its semantics (answered:false <-> refusal:undefined for transient refresh failures). Unrelated selected: C concerns the MCP-resilience feature (#67926/#67913/#62756); its connection to B is only that it refactors the exact line B changed (the answered computation) and adds code next to B's negotiated(), i.e. a rewrite/extension of B's line whose behavioural change belongs to another feature - the c_trace link is a line-overlap coincidence.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "## Analysis\n\n**What B did** (verified with `git show --stat 3bc182ce5491` and `git show 3bc182ce5491 -- packages/core/src/mcp/client.ts`): B touched only `packages/core/src/mcp/client.ts` (plus its oauth test). It added a `negotiated()` helper that unwraps `EraNegotiationFailed`, classified a connect-time 401-after-refresh (`SdkErrorCode.ClientHttpAuthentication`) as `NeedsAuthError`, and switched `repeats(error)` \u2192 `repeats(cause)`. It did not touch the retained-tools/retry logic at all.\n\n**What C does** (PR #68357, commit `0d42cfe6e679`): it replaces `ConnectError.answered: boolean` with `refusal?: \"answered\" | \"missing\"`, adds a `missing()` classifier (PlatformError `NotFound`, HTTP 404/410), and makes the lifecycle stop retrying and delete saved tools/instructions for a server that is \"gone\". C's own body states the target: *\"With MCP resilience, a server that connected once keeps its saved tools when it goes down... Found while testing MCP resilience (PR #67926) before the release that turns it on for everyone.\"*\n\n**Timeline facts from git:**\n- The retention behaviour predates B: `git log -n 6 3bc182ce5491 -- packages/core/src/mcp/index.ts` shows #62756 \"keep MCP tools through dropped connections and reconnect on demand\" is in B's history, and `git grep` at B's commit shows `entry.retained` and `McpResilience.nextRetry` already present.\n- `packages/core/src/mcp/lifecycle.ts` did not exist at B's merge (`git log -n 5 3bc182ce5491 -- .../lifecycle.ts` is empty); the McpLifecycle ADT (#67913, `1a8580d778`, 2026-12-02 23:20 -0600) and the always-on switch (#67926, `d418ec4b7d`, 2026-12-03 11:55) both landed **after** B (merged 2026-12-02 19:53 -0600).\n- B's change cannot have affected the errors C cares about: for a missing local command (`PlatformError`) `repeats` returned true before B and `repeats(cause)` returns true after B (identical, since `negotiated` is identity for non-`EraNegotiationFailed` errors); for 404/410 it returned false before and after. So the \"gone server keeps tools / retries forever\" behaviour is byte-for-byte the same before and after B.\n- C's only OAuth-related change is mechanical: `git show 0d42cfe6e679 -- packages/core/test/mcp/oauth.test.ts` shows `failed.answered` expectations rewritten as `failed.refusal` (`false` \u2192 `undefined`), no auth-behaviour change.\n\n**Conclusion:** C repairs the MCP-resilience feature's handling of permanently-gone servers \u2014 a behaviour that existed identically before B and was untouched by B. C neither restores broken-by-B behaviour (not a regression), nor extends B's needs_auth repair (B's repair action is the `NeedsAuthError` classification, which C leaves unchanged), nor fixes a defect in B's code (`negotiated()` is untouched; B's `answered` line was correct \u2014 C's tests preserve its semantics). The link to B is a line-overlap coincidence: C rewrites the very line B changed (`answered:` computation) as part of refactoring a boolean into a trichotomy. Per the rules, that is `unrelated`.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.17, \"other_defect_in_B\": 0.05, \"unrelated\": 0.75}, \"broken_behavior\": \"\", \"reason\": \"B (#67895, merge commit 3bc182ce5491, 2026-12-02 19:53 -0600) changed only packages/core/src/mcp/client.ts: it added a negotiated() helper that unwraps SdkErrorCode.EraNegotiationFailed, added classification of cause instanceof SdkHttpError && cause.code === SdkErrorCode.ClientHttpAuthentication into the NeedsAuthError branch (generalizing A's #63028 handling of UnauthorizedError/InsufficientScopeError), and changed answered: !repeats(error) to answered: !repeats(cause) (same unwrap result, just hoisted out of repeats). Verified with git show --stat 3bc182ce5491 (only client.ts and test/mcp/oauth.test.ts touched) and git show 3bc182ce5491 -- packages/core/src/mcp/client.ts. C (#68357, commit 0d42cfe6e679, merged 2026-12-04) replaces ConnectError.answered: boolean with refusal?: 'answered' | 'missing', adds a missing() classifier (PlatformError reason NotFound, or SdkHttpError 404/410), and in packages/core/src/mcp/index.ts stops retrying and deletes saved tool keys (savedKeys/kv.remove) when refusal === 'missing'; pool.ts skips the private retry for missing servers. C's own description states the problem: 'With MCP resilience, a server that connected once keeps its saved tools when it goes down... a server that's gone for good kept its tools and instructions for up to 30 days, and every call retried forever. Examples are an uninstalled local server or a URL that now answers 404... Found while testing MCP resilience (https://github.com/anomalyco/opencode/pull/67926) before the release that turns it on for everyone.' Git evidence shows this behaviour is a property of the MCP-resilience feature, not of B: (1) git log -n 6 3bc182ce5491 -- packages/core/src/mcp/index.ts shows #62756 'keep MCP tools through dropped connections and reconnect on demand' already in B's history, and git grep -n -e retained -e nextRetry 3bc182ce5491 -- packages/core/src/mcp shows entry.retained and McpResilience.nextRetry existing at B's merge; (2) packages/core/src/mcp/lifecycle.ts (McpLifecycle ADT, #67913, commit 1a8580d778, 2026-12-02 23:20 -0600) did not exist at B's merge (git log -n 5 3bc182ce5491 -- packages/core/src/mcp/lifecycle.ts returned nothing) and #67926 'make MCP resilience always-on' (d418ec4b7d, 2026-12-03 11:55 -0600) also landed after B; (3) B's change cannot have altered the errors C targets: repeats() returns the same value before and after B for PlatformError (true) and 404/410 (false), because negotiated() is the identity on non-EraNegotiationFailed errors and the unwrap that repeats() used to do inline is now done before repeats(cause). So the 'gone server keeps tools and retries forever' behaviour is identical before and after B. C's only OAuth-related edit is mechanical: git show 0d42cfe6e679 -- packages/core/test/mcp/oauth.test.ts shows expectations rewritten from failed.answered false to failed.refusal undefined, with no auth behaviour change. Regression rejected: nothing that worked before B fails after B because of B; the behaviour C changes predates B and B did not touch it. Incomplete_generalization rejected: B's repair action is classifying a connect-time 401-after-refresh as NeedsAuthError, and C does not extend that action to any other error type, provider or call site (needs_auth flows through C unchanged); C's new 'missing' classification serves the resilience feature's retry/retention policy, a different concern. Other_defect_in_B rejected: B's negotiated() is untouched by C, and B's answered: !repeats(cause) line was not defective - C's test adaptation preserves its semantics (answered:false <-> refusal:undefined for transient refresh failures). Unrelated selected: C concerns the MCP-resilience feature (#67926/#67913/#62756); its connection to B is only that it refactors the exact line B changed (the answered computation) and adds code next to B's negotiated(), i.e. a rewrite/extension of B's line whose behavioural change belongs to another feature - the c_trace link is a line-overlap coincidence.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 143.6,
+ "tokens": {
+  "input": 262977,
+  "output": 3321,
+  "reasoning": 13245
+ },
+ "n_tool_calls": 14,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/anomalyco__opencode__B67895__PR68357/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 3bc182ce5491'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 15 0d42cfe6e679'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 8 0d42cfe6e679 -- packages/core/src/mcp/lifecycle.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline --all -n 10 --grep=\"resilience\" -i'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 3 --format=\"%h %ad %s\" --date=iso d418ec4b7d'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 3 --format=\"%h %ad %s\" --date=iso 1a8580d778'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 6 3bc182ce5491 -- packages/core/src/mcp/index.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 5 3bc182ce5491 -- packages/core/src/mcp/lifecycle.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 0d42cfe6e679 -- packages/core/test/mcp/oauth.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"retained\" -e \"nextRetry\" -e \"nextColdStartRetry\" 3bc182ce5491 -- packages/core/src/mcp'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 3bc182ce5491 -- packages/core/src/mcp/client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 4 3bc182ce5491 -- packages/core/src/mcp/pool.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat d418ec4b7d'}"
+  }
+ ],
+ "error": null
+}

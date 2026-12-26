@@ -1,0 +1,103 @@
+{
+ "pair": "QwenLM__qwen-code__B12978__PR18481",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.25,
+   "other_defect_in_B": 0.07,
+   "unrelated": 0.65
+  },
+  "broken_behavior": "",
+  "reason": "B (#12978, merge d71d3f4d47c1, 2026-09-29) generalized A's stringified-JSON coercion to the workflow structured-output path: it added packages/core/src/agents/runtime/workflow-schema.ts (prepareWorkflowSchema: strict pre-dispatch schema compilation + contradiction checks; validateStructuredResult), added SchemaValidator.compileIsolated (isolated Ajv instance applying the same four coercion passes, never skipping uncompilable schemas), refactored validate() by extracting the four coercion passes into validateWithCoercion(), and wired the isolated validator into workflow-orchestrator.ts and SyntheticOutputTool (custom validateParams). Crucially, B's extraction was behavior-preserving for validation outcomes and error text: git grep 'errorsText' on d71d3f4d47c1^1 shows validate() returned 'validator.errorsText(validate.errors, { dataVar: 'params' })' (line 393), and the same line appears verbatim inside B's validateWithCoercion. Also, before B the workflow structured-output path already validated parameters through BaseDeclarativeTool.validateToolParams -> SchemaValidator.validate (shared validator with the same coercion; see git show d71d3f4d47c1^1:packages/core/src/tools/tools.ts and syntheticOutput.ts), so a malformed string argument against an array-typed schema was rejected with 'params/docs must be array' both before and after B.\n\nC (#18481, merge 86ced5435bcb, 2026-11-27) changes only the error text: inside validateWithCoercion it appends describeBrokenJsonStrings(validate.errors, data) to the errorsText result (schemaValidator.ts lines 475-476 at 86ced5435bcb), adding the JSON parse error, position, a <<HERE>> marker and an instruction to resend as a JSON array/object when a type error expects array/object and the value is a string starting with '[' or '{' that fails JSON.parse; it also exports getSchemaValidationRetryMessage so coreToolScheduler's retry-loop detection key strips the new hint (preserving existing loop-detection semantics). C's PR description states the failure chain is: DashScope sends buffered non-JSON tool arguments as strings; 'qwen-code's existing stringified-JSON coercion cannot parse it, so validation fails with a type error. That message does not say the text is malformed, so the model ... resent the same broken text each time.' This is a limitation of A's coercion (added 2026-04-07) that predates B and was unchanged by B; C improves the model-facing error message (recovery measured 1/10 -> 5/10) for all validation sites (both the MCP validate path and the isolated path).\n\nWhy not regression: nothing that worked before B is reported broken. The rejection of a malformed JSON string with 'must be array' existed identically before B (same coercion, same errorsText, same shared-validator path in the workflow); B changed neither the pass/fail outcome nor the error text for compilable schemas. C's description never mentions B or any behavior change caused by B; it calls the coercion 'existing'. Why not other_defect_in_B: C does not fix a defect in B's code. B's validateWithCoercion extraction preserved the pre-B error line exactly; the unhelpful message is inherent to Ajv errorsText output and predates B. C adds new diagnostic functionality, not a repair of B's pre-dispatch validation, which worked as intended in C's scenario (the schema was valid; the model's argument was malformed). Why not incomplete_generalization (the closest alternative, ~0.25): C does not extend B's repair (strict schema preflight + isolated validator for the workflow structured-output path) to another provider, call site or error type. C's hint applies to all validation (including plain MCP tool calls via SchemaValidator.validate) and does not add coercion coverage for malformed JSON \u2014 the coercion still fails; only the message improves. If anything C extends A's coercion lineage's failure-mode handling, not B's generalization. The link to B is structural: C is the commit immediately after B in schemaValidator.ts history (git log --oneline -5 86ced5435bcb -- packages/core/src/utils/schemaValidator.ts shows 86ced5435b then d71d3f4d47) and edits the tail of a function B created, which is why the c_trace signal linked them; the motivating workload (structured output) is one B touched, but C's change is behaviorally independent of B's change.\n\nGit commands run: git log --oneline -3 d71d3f4d47c1; git show --stat d71d3f4d47c1; git show d71d3f4d47c1 -- packages/core/src/tools/syntheticOutput.ts; git show d71d3f4d47c1^1:packages/core/src/tools/syntheticOutput.ts; git grep -n -e validateToolParams -e SchemaValidator d71d3f4d47c1^1 -- packages/core/src/tools/tools.ts; git show d71d3f4d47c1:packages/core/src/agents/runtime/workflow-schema.ts; git show d71d3f4d47c1 -- packages/core/src/agents/runtime/workflow-orchestrator.ts; git show --stat 86ced5435bcb; git log --oneline -5 86ced5435bcb -- packages/core/src/utils/schemaValidator.ts; git show d71d3f4d47c1^1:packages/core/src/tools/tools.ts; git grep -n -e errorsText d71d3f4d47c1^1 and 86ced5435bcb -- packages/core/src/utils/schemaValidator.ts.",
+  "need_review_again": true,
+  "review_note": "Top probability is below 0.7 and two labels are plausible: unrelated vs incomplete_generalization. The judgment rests partly on my reading of the code (B's validateWithCoercion extraction kept the pre-B errorsText line byte-identical, and the pre-B workflow path validated via the shared SchemaValidator.validate), not on an explicit statement in C. A reviewer should decide the study's convention: if 'extending the stringified-JSON coercion lineage (A->B) to another error type (malformed JSON strings) in the structured-output workload B targeted' counts as incomplete_generalization, then C would fit that label; if C must extend B's specific repair (schema preflight / isolated validator), C is unrelated. Also worth confirming the study does not consider B's stricter enforcement (isolated validator never skipping uncompilable schemas, re-validation of captured results) as having made the DashScope failure mode newly visible \u2014 the code evidence says no: for a compilable schema like the one in C's scenario, pre-B and post-B validation outcomes and error text are identical."
+ },
+ "final_text": "I have all the evidence needed. Let me summarize my analysis:\n\n**What B (#12978) did:** Generalized A's stringified-JSON coercion to the workflow `agent({schema})` structured-output path:\n- New `workflow-schema.ts`: `prepareWorkflowSchema` (strict pre-dispatch schema compilation, contradiction checks) + `validateStructuredResult`.\n- New `SchemaValidator.compileIsolated` (isolated Ajv, same four coercion passes, never skips uncompilable schemas).\n- Refactored `validate` into `validateWithCoercion` \u2014 **behavior-preserving**: the error-return line `validator.errorsText(validate.errors, { dataVar: 'params' })` is byte-identical before and after (verified at line 393 pre-B and inside B's `validateWithCoercion`).\n- Pre-B, the workflow path already validated via `BaseDeclarativeTool.validateToolParams` \u2192 `SchemaValidator.validate` (shared validator, same coercion, same error text) \u2014 confirmed in `d71d3f4d47c1^1:packages/core/src/tools/tools.ts`.\n\n**What C (#18481) did:** Purely appends an explanatory hint (`describeBrokenJsonStrings`) to the validation error text when a type error expects array/object and the value is a JSON-looking string that fails to parse, plus strips that hint for loop-detection keys in `coreToolScheduler`. C's own description attributes the failure to DashScope's provider behavior and \"qwen-code's **existing** stringified-JSON coercion\" \u2014 a limitation predating B. It is an error-UX improvement (measured recovery 1/10 \u2192 5/10), applying to all validation sites, not an extension or repair of B's schema-preflight generalization. C sits directly on top of B in the file history only because B created the function where error text is assembled.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.25, \"other_defect_in_B\": 0.07, \"unrelated\": 0.65}, \"broken_behavior\": \"\", \"reason\": \"B (#12978, merge d71d3f4d47c1, 2026-09-29) generalized A's stringified-JSON coercion to the workflow structured-output path: it added packages/core/src/agents/runtime/workflow-schema.ts (prepareWorkflowSchema: strict pre-dispatch schema compilation + contradiction checks; validateStructuredResult), added SchemaValidator.compileIsolated (isolated Ajv instance applying the same four coercion passes, never skipping uncompilable schemas), refactored validate() by extracting the four coercion passes into validateWithCoercion(), and wired the isolated validator into workflow-orchestrator.ts and SyntheticOutputTool (custom validateParams). Crucially, B's extraction was behavior-preserving for validation outcomes and error text: git grep 'errorsText' on d71d3f4d47c1^1 shows validate() returned 'validator.errorsText(validate.errors, { dataVar: 'params' })' (line 393), and the same line appears verbatim inside B's validateWithCoercion. Also, before B the workflow structured-output path already validated parameters through BaseDeclarativeTool.validateToolParams -> SchemaValidator.validate (shared validator with the same coercion; see git show d71d3f4d47c1^1:packages/core/src/tools/tools.ts and syntheticOutput.ts), so a malformed string argument against an array-typed schema was rejected with 'params/docs must be array' both before and after B.\\n\\nC (#18481, merge 86ced5435bcb, 2026-11-27) changes only the error text: inside validateWithCoercion it appends describeBrokenJsonStrings(validate.errors, data) to the errorsText result (schemaValidator.ts lines 475-476 at 86ced5435bcb), adding the JSON parse error, position, a <<HERE>> marker and an instruction to resend as a JSON array/object when a type error expects array/object and the value is a string starting with '[' or '{' that fails JSON.parse; it also exports getSchemaValidationRetryMessage so coreToolScheduler's retry-loop detection key strips the new hint (preserving existing loop-detection semantics). C's PR description states the failure chain is: DashScope sends buffered non-JSON tool arguments as strings; 'qwen-code's existing stringified-JSON coercion cannot parse it, so validation fails with a type error. That message does not say the text is malformed, so the model ... resent the same broken text each time.' This is a limitation of A's coercion (added 2026-04-07) that predates B and was unchanged by B; C improves the model-facing error message (recovery measured 1/10 -> 5/10) for all validation sites (both the MCP validate path and the isolated path).\\n\\nWhy not regression: nothing that worked before B is reported broken. The rejection of a malformed JSON string with 'must be array' existed identically before B (same coercion, same errorsText, same shared-validator path in the workflow); B changed neither the pass/fail outcome nor the error text for compilable schemas. C's description never mentions B or any behavior change caused by B; it calls the coercion 'existing'. Why not other_defect_in_B: C does not fix a defect in B's code. B's validateWithCoercion extraction preserved the pre-B error line exactly; the unhelpful message is inherent to Ajv errorsText output and predates B. C adds new diagnostic functionality, not a repair of B's pre-dispatch validation, which worked as intended in C's scenario (the schema was valid; the model's argument was malformed). Why not incomplete_generalization (the closest alternative, ~0.25): C does not extend B's repair (strict schema preflight + isolated validator for the workflow structured-output path) to another provider, call site or error type. C's hint applies to all validation (including plain MCP tool calls via SchemaValidator.validate) and does not add coercion coverage for malformed JSON \u2014 the coercion still fails; only the message improves. If anything C extends A's coercion lineage's failure-mode handling, not B's generalization. The link to B is structural: C is the commit immediately after B in schemaValidator.ts history (git log --oneline -5 86ced5435bcb -- packages/core/src/utils/schemaValidator.ts shows 86ced5435b then d71d3f4d47) and edits the tail of a function B created, which is why the c_trace signal linked them; the motivating workload (structured output) is one B touched, but C's change is behaviorally independent of B's change.\\n\\nGit commands run: git log --oneline -3 d71d3f4d47c1; git show --stat d71d3f4d47c1; git show d71d3f4d47c1 -- packages/core/src/tools/syntheticOutput.ts; git show d71d3f4d47c1^1:packages/core/src/tools/syntheticOutput.ts; git grep -n -e validateToolParams -e SchemaValidator d71d3f4d47c1^1 -- packages/core/src/tools/tools.ts; git show d71d3f4d47c1:packages/core/src/agents/runtime/workflow-schema.ts; git show d71d3f4d47c1 -- packages/core/src/agents/runtime/workflow-orchestrator.ts; git show --stat 86ced5435bcb; git log --oneline -5 86ced5435bcb -- packages/core/src/utils/schemaValidator.ts; git show d71d3f4d47c1^1:packages/core/src/tools/tools.ts; git grep -n -e errorsText d71d3f4d47c1^1 and 86ced5435bcb -- packages/core/src/utils/schemaValidator.ts.\", \"need_review_again\": true, \"review_note\": \"Top probability is below 0.7 and two labels are plausible: unrelated vs incomplete_generalization. The judgment rests partly on my reading of the code (B's validateWithCoercion extraction kept the pre-B errorsText line byte-identical, and the pre-B workflow path validated via the shared SchemaValidator.validate), not on an explicit statement in C. A reviewer should decide the study's convention: if 'extending the stringified-JSON coercion lineage (A->B) to another error type (malformed JSON strings) in the structured-output workload B targeted' counts as incomplete_generalization, then C would fit that label; if C must extend B's specific repair (schema preflight / isolated validator), C is unrelated. Also worth confirming the study does not consider B's stricter enforcement (isolated validator never skipping uncompilable schemas, re-validation of captured results) as having made the DashScope failure mode newly visible \u2014 the code evidence says no: for a compilable schema like the one in C's scenario, pre-B and post-B validation outcomes and error text are identical.\"}",
+ "seconds": 194.1,
+ "tokens": {
+  "input": 480609,
+  "output": 3571,
+  "reasoning": 19021
+ },
+ "n_tool_calls": 15,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/QwenLM__qwen-code__B12978__PR18481/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/young/work/QwenLM__qwen-code__B12978__PR18481/input.md', 'offset': 1045}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 d71d3f4d47c1'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat d71d3f4d47c1'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d71d3f4d47c1 -- packages/core/src/tools/syntheticOutput.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d71d3f4d47c1^1:packages/core/src/tools/syntheticOutput.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"validateToolParams\" -e \"SchemaValidator\" d71d3f4d47c1^1 -- packages/core/src/tools/tools.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d71d3f4d47c1:packages/core/src/agents/runtime/workflow-schema.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"SyntheticOutputTool\" -e \"SchemaValidator\" -e \"validateToolParams\" d71d3f4d47c1^1 -- packages/core/src/agents/runtime/workflow-orch"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d71d3f4d47c1 -- packages/core/src/agents/runtime/workflow-orchestrator.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 86ced5435bcb'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -5 86ced5435bcb -- packages/core/src/utils/schemaValidator.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d71d3f4d47c1^1:packages/core/src/tools/tools.ts', 'timeout': 30000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"errorsText\" d71d3f4d47c1^1 -- packages/core/src/utils/schemaValidator.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"errorsText\" -e \"describeBrokenJsonStrings\" 86ced5435bcb -- packages/core/src/utils/schemaValidator.ts'}"
+  }
+ ],
+ "error": null
+}
