@@ -1,0 +1,153 @@
+{
+ "pair": "QwenLM__qwen-code__B4172__issue4374",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.21,
+   "other_defect_in_B": 0.03,
+   "unrelated": 0.73
+  },
+  "broken_behavior": "",
+  "reason": "B (#4172, merge commit b0ea9f484980, 2026-05-19) generalized A (#3814) by replacing A's 2.5s deadline race (resolveAutoMemoryWithDeadline) with a non-blocking memory prefetch: recall is fired on UserQuery/Cron into a MemoryPrefetchHandle (pendingMemoryPrefetch), consumed via a zero-wait settledAt poll just before the UserQuery main request or injected on the first ToolResult turn, with a 30s safety timeout in relevanceSelector and consolidated abort/cleanup paths. Evidence from git cat-file -p b0ea9f484980 (merge message): 'fire memory recall as non-blocking prefetch with settledAt flag', 'replace blocking await with zero-wait settledAt poll at UserQuery consume point', 'remove 1s AbortSignal.timeout from relevanceSelector', 'Added 30 s ceiling in relevanceSelector via AbortSignal.any'.\n\nC (issue #4374, opened 2026-05-21, CLOSED, no closing PR) is a feature request: 'Add a configuration option (e.g., memory.enableAutoMemoryRecall) to disable the automatic memory recall feature ... while keeping the extract and dream features enabled.' Its motivating facts are: 'calling the LLM with a 2.5-second timeout. In practice, the model-driven recall almost never completes within this timeout'; 'the 2.5 seconds spent waiting for recall to timeout adds latency to every turn'; 'Wasted API calls'.\n\nThese facts describe the code BEFORE B, not after it. The 2.5s timeout was A's mechanism: git grep at A's merge d20e9f313e shows resolveAutoMemoryWithDeadline with '2_500' at client.ts:142/158 and the recall await/consumption block at client.ts:932-944. git grep at B's merge b0ea9f484980 shows no 2_500/2500/resolveAutoMemoryWithDeadline anywhere in client.ts or packages/core/src/memory; the only timeout is AbortSignal.timeout(30_000) at relevanceSelector.ts:103-104. Also, C's pointer 'Skip the recall call in client.ts (around line 942)' matches the A-era file layout (recall consumption at lines 932-944), while at B's merge the recall fire sits at client.ts:1194-1196 and line 942 is inside skill-review scheduling. So the issue was written against pre-B (A-era) behavior; B removed exactly the mechanism C complains about and eliminated the per-turn wait (zero-wait poll). Even before A, recall had a 5s timeout firing every turn (A's body describes issue #3759), so the 'times out and wastes calls' situation long predates B.\n\nC is not a regression report: it never claims anything worked before B and broke after B; nothing C describes was introduced by B, and B mitigated the latency complaint. It is not incomplete_generalization: C does not extend B's repair (non-blocking prefetch consumption) to more situations; it requests a brand-new config option (a different action for a different concern, API cost/user control), and its motivating facts are pre-B facts, not a gap in B's fix. It is not other_defect_in_B: C is an issue with no fix at all, and no commit in the repo ever implements enableAutoMemoryRecall (git log --all --grep for 'enableAutoMemoryRecall' and 'disable auto-memory' returns nothing); the nearest later commit, 68a9de4752 (#5963, 2026-06-28, 'only spawn memory recall when auto-memory is enabled'), fixes a guard bug (isManagedMemoryAvailable() without getManagedAutoMemoryEnabled()) that was introduced after B \u2014 at B's merge the guard was already getManagedAutoMemoryEnabled() (client.ts:1176 per the diff). The only commit message containing '(#4374)' is 79d36ac0a5 (2025-07-17, 'regression to quit shortcut from command migration', packages/cli/src/ui/App.tsx), an upstream-fork commit unrelated to this issue. Hence C is a feature request about the auto-memory recall subsystem whose facts predate B and which merely mentions the async recall work in passing ('Making recall truly async without blocking the main request (already partially done, but the wasted API call remains)'); its link to B is thematic/accidental (signal b_xref_issue). Label: unrelated.",
+  "need_review_again": true,
+  "review_note": "Uncertainty is between unrelated (0.73) and incomplete_generalization (0.21). (1) The issue's phrasing 'already partially done, but the wasted API call remains' could suggest the author was aware of B and treating C as a follow-up asking for more than B did; even under that reading, however, C requests a new config feature rather than extending B's repair pattern, and its concrete facts (2.5s timeout, per-turn latency, 'around line 942') match pre-B code \u2014 this reconstruction rests on my git reading (git grep at d20e9f313e and b0ea9f484980), not on a statement in C. (2) The issue was CLOSED with no closing PR found and no implementing commit exists in the repo, so I could not verify how/why it was closed (stale? duplicate? deemed covered by the existing autoMemoryEnabled setting or the /memory toggle in #4547?). A reviewer could check the issue's closure comment on GitHub and whether any cross-reference explicitly ties it to PR #4172."
+ },
+ "final_text": "## Analysis Summary\n\n**B (#4172, merge `b0ea9f484980`, 2026-05-19)** replaced A's deadline mechanism with a non-blocking prefetch: `git cat-file -p` on the merge shows commits \"fire memory recall as non-blocking prefetch with settledAt flag\", \"replace blocking await with zero-wait settledAt poll at UserQuery consume point\", \"inject recalled memory on first ToolResult when UserQuery consume point misses\", \"remove 1s AbortSignal.timeout from relevanceSelector\", and a new \"30 s ceiling in relevanceSelector via AbortSignal.any\".\n\n**Verified with git grep:** at B's merge, `resolveAutoMemoryWithDeadline` and `2_500`/`2500` no longer exist anywhere in `client.ts` or `packages/core/src/memory`; the only timeout left is `AbortSignal.timeout(30_000)` at `relevanceSelector.ts:103-104`. At A's merge (`d20e9f313e`), `resolveAutoMemoryWithDeadline` with `2_500` exists at `client.ts:142/158`, and the recall-consumption block sits at lines 932\u2013944 \u2014 matching C's \"skip the recall call in client.ts (around line 942)\". At B's merge the recall fire is at `client.ts:1194-1196`, and line 942 is inside skill-review scheduling, not recall.\n\n**C (issue #4374)** is a feature request (\"Add a configuration option (e.g., `memory.enableAutoMemoryRecall`)\"), motivated by: \"calling the LLM with a 2.5-second timeout\u2026 almost never completes\u2026 the 2.5 seconds spent waiting for recall to timeout adds latency to every turn.\" Those facts describe A-era code \u2014 the 2.5s deadline was A's design (and pre-A there was a 5s timeout firing every turn, per A's body about #3759). B *removed* that mechanism and the per-turn wait. No commit ever implements `enableAutoMemoryRecall` (greps over `--all` find nothing; the only nearby commit, `68a9de4752`/#5963, fixes a different, post-B guard bug). The `(#4374)` commit `79d36ac0a5` is an unrelated 2025 upstream-fork commit about a quit shortcut.\n\nSo C reports no behavior that worked before B and broke after B; its motivating behavior predates B and was mitigated by B. C neither extends B's repair pattern nor repairs a defect in B's code \u2014 it is a feature request whose facts are stale w.r.t. B, linked thematically.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.21, \"other_defect_in_B\": 0.03, \"unrelated\": 0.73}, \"broken_behavior\": \"\", \"reason\": \"B (#4172, merge commit b0ea9f484980, 2026-05-19) generalized A (#3814) by replacing A's 2.5s deadline race (resolveAutoMemoryWithDeadline) with a non-blocking memory prefetch: recall is fired on UserQuery/Cron into a MemoryPrefetchHandle (pendingMemoryPrefetch), consumed via a zero-wait settledAt poll just before the UserQuery main request or injected on the first ToolResult turn, with a 30s safety timeout in relevanceSelector and consolidated abort/cleanup paths. Evidence from git cat-file -p b0ea9f484980 (merge message): 'fire memory recall as non-blocking prefetch with settledAt flag', 'replace blocking await with zero-wait settledAt poll at UserQuery consume point', 'remove 1s AbortSignal.timeout from relevanceSelector', 'Added 30 s ceiling in relevanceSelector via AbortSignal.any'.\\n\\nC (issue #4374, opened 2026-05-21, CLOSED, no closing PR) is a feature request: 'Add a configuration option (e.g., memory.enableAutoMemoryRecall) to disable the automatic memory recall feature ... while keeping the extract and dream features enabled.' Its motivating facts are: 'calling the LLM with a 2.5-second timeout. In practice, the model-driven recall almost never completes within this timeout'; 'the 2.5 seconds spent waiting for recall to timeout adds latency to every turn'; 'Wasted API calls'.\\n\\nThese facts describe the code BEFORE B, not after it. The 2.5s timeout was A's mechanism: git grep at A's merge d20e9f313e shows resolveAutoMemoryWithDeadline with '2_500' at client.ts:142/158 and the recall await/consumption block at client.ts:932-944. git grep at B's merge b0ea9f484980 shows no 2_500/2500/resolveAutoMemoryWithDeadline anywhere in client.ts or packages/core/src/memory; the only timeout is AbortSignal.timeout(30_000) at relevanceSelector.ts:103-104. Also, C's pointer 'Skip the recall call in client.ts (around line 942)' matches the A-era file layout (recall consumption at lines 932-944), while at B's merge the recall fire sits at client.ts:1194-1196 and line 942 is inside skill-review scheduling. So the issue was written against pre-B (A-era) behavior; B removed exactly the mechanism C complains about and eliminated the per-turn wait (zero-wait poll). Even before A, recall had a 5s timeout firing every turn (A's body describes issue #3759), so the 'times out and wastes calls' situation long predates B.\\n\\nC is not a regression report: it never claims anything worked before B and broke after B; nothing C describes was introduced by B, and B mitigated the latency complaint. It is not incomplete_generalization: C does not extend B's repair (non-blocking prefetch consumption) to more situations; it requests a brand-new config option (a different action for a different concern, API cost/user control), and its motivating facts are pre-B facts, not a gap in B's fix. It is not other_defect_in_B: C is an issue with no fix at all, and no commit in the repo ever implements enableAutoMemoryRecall (git log --all --grep for 'enableAutoMemoryRecall' and 'disable auto-memory' returns nothing); the nearest later commit, 68a9de4752 (#5963, 2026-06-28, 'only spawn memory recall when auto-memory is enabled'), fixes a guard bug (isManagedMemoryAvailable() without getManagedAutoMemoryEnabled()) that was introduced after B \u2014 at B's merge the guard was already getManagedAutoMemoryEnabled() (client.ts:1176 per the diff). The only commit message containing '(#4374)' is 79d36ac0a5 (2025-07-17, 'regression to quit shortcut from command migration', packages/cli/src/ui/App.tsx), an upstream-fork commit unrelated to this issue. Hence C is a feature request about the auto-memory recall subsystem whose facts predate B and which merely mentions the async recall work in passing ('Making recall truly async without blocking the main request (already partially done, but the wasted API call remains)'); its link to B is thematic/accidental (signal b_xref_issue). Label: unrelated.\", \"need_review_again\": true, \"review_note\": \"Uncertainty is between unrelated (0.73) and incomplete_generalization (0.21). (1) The issue's phrasing 'already partially done, but the wasted API call remains' could suggest the author was aware of B and treating C as a follow-up asking for more than B did; even under that reading, however, C requests a new config feature rather than extending B's repair pattern, and its concrete facts (2.5s timeout, per-turn latency, 'around line 942') match pre-B code \u2014 this reconstruction rests on my git reading (git grep at d20e9f313e and b0ea9f484980), not on a statement in C. (2) The issue was CLOSED with no closing PR found and no implementing commit exists in the repo, so I could not verify how/why it was closed (stale? duplicate? deemed covered by the existing autoMemoryEnabled setting or the /memory toggle in #4547?). A reviewer could check the issue's closure comment on GitHub and whether any cross-reference explicitly ties it to PR #4172.\"}",
+ "seconds": 285.1,
+ "tokens": {
+  "input": 776354,
+  "output": 4331,
+  "reasoning": 28427
+ },
+ "n_tool_calls": 25,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B4172__issue4374/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" cat-file -p b0ea9f484980'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log -n 8 --oneline b0ea9f484980'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --all --oneline --grep=\"4374\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --all --oneline --grep=\"3814\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 79d36ac0a5'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --all --oneline --grep=\"auto-memory\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"getManagedAutoMemoryEnabled\" -e \"pendingMemoryPrefetch\" b0ea9f484980 -- packages/core/src/core/client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"2_500\" -e \"2500\" -e \"resolveAutoMemoryWithDeadline\" -e \"30_000\" b0ea9f484980 -- packages/core/src/core/client.ts packages/core/src"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log -n 3 --oneline HEAD'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"2_500\" -e \"resolveAutoMemoryWithDeadline\" d20e9f313e -- packages/core/src/core/client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"2_500\" -e \"2500\" -e \"2.5\" b0ea9f484980 -- packages/core/src/memory packages/core/src/core/client.ts packages/core/src/core/turn.ts"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"timeout\" -e \"Timeout\" b0ea9f484980 -- packages/core/src/memory/recall.ts packages/core/src/memory/relevanceSelector.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 68a9de4752'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --all --oneline --grep=\"recall\" -n 30'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 68a9de4752 -- packages/core/src/core/client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"enableAutoMemoryRecall\" HEAD -- packages'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"recall(\" -e \"getMemoryManager()\" b0ea9f484980 -- packages/core/src/core/client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --all --oneline --since=2026-05-15 --until=2026-06-15 -- packages/core/src/memory/recall.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"recall\" -e \"extract\" -e \"dream\" d20e9f313e -- packages/core/src/core/client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -A 14 -e \"already raced against the 2.5s deadline\" d20e9f313e -- packages/core/src/core/client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 6 -A 6 -e \"const mgr = this.config.getMemoryManager();\" b0ea9f484980 -- packages/core/src/core/client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 8 -A 8 -e \"getMemoryManager\" b0ea9f484980 -- packages/core/src/core/client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --all --oneline --grep=\"disable auto-memory\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --all --oneline --grep=\"enableAutoMemoryRecall\"'}"
+  }
+ ],
+ "error": null
+}

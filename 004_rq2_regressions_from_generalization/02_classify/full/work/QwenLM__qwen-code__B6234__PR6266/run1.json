@@ -1,0 +1,93 @@
+{
+ "pair": "QwenLM__qwen-code__B6234__PR6266",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.02,
+   "incomplete_generalization": 0.04,
+   "other_defect_in_B": 0.09,
+   "unrelated": 0.85
+  },
+  "broken_behavior": "",
+  "reason": "B (#6234, merge commit 03c54470d9, merged 2026-07-05) restructured the MAX_TOKENS handling block in packages/core/src/core/geminiChat.ts so that when the model's effective initial output limit (requestedMaxOutputTokens ?? tokenLimit(model,'output')) is already at or above escalatedLimit = max(ESCALATED_MAX_TOKENS=64000, tokenLimit(model,'output')), the no-op escalation retry is skipped and continuation recovery runs directly. B did not change the reservation expression effectiveReservedOutput (params.config?.maxOutputTokens ?? (... : Math.max(ESCALATED_MAX_TOKENS, tokenLimit(model, 'output')))) \u2014 it is byte-identical in the before/after excerpts (G-/G+) \u2014 nor the escalatedLimit = Math.max(ESCALATED_MAX_TOKENS, tokenLimit(model, 'output')) expression itself (B only inserted adjacent lines), nor anything in client.ts.\n\nC (#6266, merge commit b8e35500e1e8, merged 2026-07-05) fixes issue #6144: for custom/local OpenAI-compatible models unknown to tokenLimits.ts (e.g. 'qwen3coder-64k' with contextWindowSize 65536; tokenLimit('output') resolves to 32768 via the /^qwen/ pattern), the flat 64,000-token escalation floor was reserved unconditionally for compression thresholds, leaving 65536-64000 = 1536 input tokens, so every prompt failed instantly with 'Context is too large to send safely after automatic compression... hard limit: 1536'. C adds escalatedOutputTokenLimit(model, contextWindowSize) = min(max(ESCALATED_MAX_TOKENS, tokenLimit(model,'output')), floor(window/2)) and uses it in three places: the pre-send reservation in sendMessageStream, the escalation retry limit in the MAX_TOKENS block, and reservedOutputTokens in client.ts's compression cheap-gate.\n\nWhy this is not a regression of B: (1) The reservation code that causes the failure existed before B \u2014 git grep at B's parent 9042ede5a9 (9042ede5a9:packages/core/src/core/geminiChat.ts:1806-1812) shows effectiveReservedOutput with the uncapped Math.max fallback, and git log -S effectiveReservedOutput shows it was introduced by 71fa6768bb 'fix(core): subtract reserved output tokens from context window for compression thresholds (#5957)' dated 2026-07-01, four days before B's merge. (2) Issue #6144 was reported against Qwen Code 0.19.4 (e362808b1); git log shows e362808b11 'chore(release): v0.19.4' dated 2026-07-01 and its history contains 71fa6768bb (#5957) but not B (B merged 2026-07-05) \u2014 the user hit the failure on a release predating B. (3) The failure occurs at send time (computeThresholds from reservedOutputTokens), before any API response, so B's response-side changes cannot influence it; and for #6144's model B's change did not alter escalation behavior anyway (effectiveInitial 32768 < 64000, so escalation still fires, same as before B).\n\nWhy not other_defect_in_B: the defective expressions C replaces were not added or changed by B \u2014 the escalatedLimit formula is identical before and after B (only surrounding lines were restructured), and the reservation sites (geminiChat.ts effectiveReservedOutput, client.ts reservedOutputTokens) are untouched by B's diff; the defect predates B and was never 'working' for small custom windows since #5957. Why not incomplete_generalization: C does not extend B's repair (skipping no-op escalation); its purpose and mechanism (capping the output reservation at half the context window) are orthogonal to B's, and C's Risk & Scope notes confirm the behavior changes it makes are relative to the pre-#6266 state, not to complete or extend B's fix. Why unrelated: C's link to B is coincidental \u2014 same file and same MAX_TOKENS/escalation code region (the escalatedLimit line sits inside B's restructured hunk, and C rewords B's new comment), but C fixes a distinct bug (#6144) introduced by an earlier, different PR (#5957), in code B left unchanged.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I've gathered all the evidence I need. Let me summarize my analysis:\n\n**B (#6234, merged 2026-07-05, commit 03c54470d9)**: Restructured the MAX_TOKENS handling in `geminiChat.ts` to skip the no-op escalation retry when the model's effective initial output limit is already at/above the escalation floor, going straight to continuation recovery. Critically, B did **not** change:\n- the `effectiveReservedOutput` reservation (`params.config?.maxOutputTokens ?? (... : Math.max(ESCALATED_MAX_TOKENS, tokenLimit(model, 'output')))` \u2014 byte-identical in G-/G+ and confirmed present at B's parent 9042ede5a9),\n- the `escalatedLimit = Math.max(ESCALATED_MAX_TOKENS, tokenLimit(model, 'output'))` expression (identical in G-/G+; B only inserted adjacent lines),\n- anything in `client.ts`.\n\n**C (#6266, merged 2026-07-05, commit b8e35500e1e8)**: Fixes issue #6144 by adding `escalatedOutputTokenLimit(model, contextWindowSize)` = `min(max(ESCALATED_MAX_TOKENS, tokenLimit(model,'output')), floor(window/2))`, capping the flat 64K escalation floor at half the context window in three places: the pre-send reservation in `sendMessageStream`, the escalation retry limit, and `client.ts`'s compression cheap-gate. The bug: for a custom model (e.g. `qwen3coder-64k`, unknown to `tokenLimits.ts`, output limit 32,768 via the `^qwen` pattern) with `contextWindowSize: 65536`, the unconditional 64,000 reservation left only 1,536 input tokens \u2192 instant \"Context is too large... hard limit: 1536\" error.\n\n**Timeline evidence** (git commands run):\n- `git log -S effectiveReservedOutput` shows the reservation was introduced by **71fa6768bb (#5957, 2026-07-01)** \u2014 four days *before* B's merge.\n- `git grep` at B's parent 9042ede5a9 confirms the uncapped reservation lines already existed before B.\n- Issue #6144 was reported on **v0.19.4 = e362808b11, released 2026-07-01**, whose history contains #5957 but **not** B (B merged 2026-07-05) \u2014 the user hit the failure on a version predating B.\n- For #6144's model, B's change didn't alter escalation behavior either way (effectiveInitial 32,768 < 64,000 \u2192 escalate, same as before B), and the reported failure occurs at send time before any API response, so B has no causal role.\n\nC repairs a defect introduced by #5957, in code B never added or changed; the overlap with B's lines is coincidental (same file/region of the max-tokens escalation machinery). This is an accidental link.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.02, \"incomplete_generalization\": 0.04, \"other_defect_in_B\": 0.09, \"unrelated\": 0.85}, \"broken_behavior\": \"\", \"reason\": \"B (#6234, merge commit 03c54470d9, merged 2026-07-05) restructured the MAX_TOKENS handling block in packages/core/src/core/geminiChat.ts so that when the model's effective initial output limit (requestedMaxOutputTokens ?? tokenLimit(model,'output')) is already at or above escalatedLimit = max(ESCALATED_MAX_TOKENS=64000, tokenLimit(model,'output')), the no-op escalation retry is skipped and continuation recovery runs directly. B did not change the reservation expression effectiveReservedOutput (params.config?.maxOutputTokens ?? (... : Math.max(ESCALATED_MAX_TOKENS, tokenLimit(model, 'output')))) \u2014 it is byte-identical in the before/after excerpts (G-/G+) \u2014 nor the escalatedLimit = Math.max(ESCALATED_MAX_TOKENS, tokenLimit(model, 'output')) expression itself (B only inserted adjacent lines), nor anything in client.ts.\\n\\nC (#6266, merge commit b8e35500e1e8, merged 2026-07-05) fixes issue #6144: for custom/local OpenAI-compatible models unknown to tokenLimits.ts (e.g. 'qwen3coder-64k' with contextWindowSize 65536; tokenLimit('output') resolves to 32768 via the /^qwen/ pattern), the flat 64,000-token escalation floor was reserved unconditionally for compression thresholds, leaving 65536-64000 = 1536 input tokens, so every prompt failed instantly with 'Context is too large to send safely after automatic compression... hard limit: 1536'. C adds escalatedOutputTokenLimit(model, contextWindowSize) = min(max(ESCALATED_MAX_TOKENS, tokenLimit(model,'output')), floor(window/2)) and uses it in three places: the pre-send reservation in sendMessageStream, the escalation retry limit in the MAX_TOKENS block, and reservedOutputTokens in client.ts's compression cheap-gate.\\n\\nWhy this is not a regression of B: (1) The reservation code that causes the failure existed before B \u2014 git grep at B's parent 9042ede5a9 (9042ede5a9:packages/core/src/core/geminiChat.ts:1806-1812) shows effectiveReservedOutput with the uncapped Math.max fallback, and git log -S effectiveReservedOutput shows it was introduced by 71fa6768bb 'fix(core): subtract reserved output tokens from context window for compression thresholds (#5957)' dated 2026-07-01, four days before B's merge. (2) Issue #6144 was reported against Qwen Code 0.19.4 (e362808b1); git log shows e362808b11 'chore(release): v0.19.4' dated 2026-07-01 and its history contains 71fa6768bb (#5957) but not B (B merged 2026-07-05) \u2014 the user hit the failure on a release predating B. (3) The failure occurs at send time (computeThresholds from reservedOutputTokens), before any API response, so B's response-side changes cannot influence it; and for #6144's model B's change did not alter escalation behavior anyway (effectiveInitial 32768 < 64000, so escalation still fires, same as before B).\\n\\nWhy not other_defect_in_B: the defective expressions C replaces were not added or changed by B \u2014 the escalatedLimit formula is identical before and after B (only surrounding lines were restructured), and the reservation sites (geminiChat.ts effectiveReservedOutput, client.ts reservedOutputTokens) are untouched by B's diff; the defect predates B and was never 'working' for small custom windows since #5957. Why not incomplete_generalization: C does not extend B's repair (skipping no-op escalation); its purpose and mechanism (capping the output reservation at half the context window) are orthogonal to B's, and C's Risk & Scope notes confirm the behavior changes it makes are relative to the pre-#6266 state, not to complete or extend B's fix. Why unrelated: C's link to B is coincidental \u2014 same file and same MAX_TOKENS/escalation code region (the escalatedLimit line sits inside B's restructured hunk, and C rewords B's new comment), but C fixes a distinct bug (#6144) introduced by an earlier, different PR (#5957), in code B left unchanged.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 157.9,
+ "tokens": {
+  "input": 319048,
+  "output": 3087,
+  "reasoning": 17315
+ },
+ "n_tool_calls": 13,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B6234__PR6266/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 5 03c54470d9ae'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat b8e35500e1e8'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e effectiveReservedOutput -e \"Math.max(ESCALATED_MAX_TOKENS\" 9042ede5a9 -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 5 -S effectiveReservedOutput -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 1 --format=\"%h %ad %s\" --date=short 71fa6768bb'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"ESCALATED_MAX_TOKENS =\" -e \"DEFAULT_TOKEN_LIMIT =\" -e \"export function tokenLimit\" b8e35500e1e8 -- packages/core/src/core/tokenLim"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline --format=\"%h %ad %s\" --date=short -n 3 b8e35500e1e8'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"ESCALATED_MAX_TOKENS\" -e \"DEFAULT_TOKEN_LIMIT\" b8e35500e1e8 -- packages/core/src/core/tokenLimits.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show b8e35500e1e8:packages/core/src/core/tokenLimits.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --format=\"%h parents:%p %ad %s\" --date=iso -n 1 e362808b1'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --format=\"%h parents:%p %ad %s\" --date=iso -n 1 03c54470d9ae'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 40 e362808b11'}"
+  }
+ ],
+ "error": null
+}

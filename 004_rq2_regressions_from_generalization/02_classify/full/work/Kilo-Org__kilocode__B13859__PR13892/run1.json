@@ -1,0 +1,123 @@
+{
+ "pair": "Kilo-Org__kilocode__B13859__PR13892",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.9,
+   "incomplete_generalization": 0.01,
+   "other_defect_in_B": 0.08,
+   "unrelated": 0.01
+  },
+  "broken_behavior": "The `/update-from-base` action (agentManager.updateFromBase webview message). Before B, the webview posted a plain message {type, worktreeId, projectId, sessionId} that passed structured cloning, reached the extension host, and started the worktree update. After B, the same message also spread the SolidJS store proxy as `model` (via `...selection?.submission(sessionId)`), so the VS Code webview postMessage boundary threw DataCloneError; the request never reached the extension host, the composer was cleared, and no update started whenever a model was selected (the normal case).",
+  "reason": "B (PR #13859, merge c0ca9ac63339, 2026-09-07, titled 'fix(vscode): preserve model for update from base', branch fix-update-after-model-removal) extended the update-from-base request to carry the active session's model, variant and agent. Concretely, in webview-ui/agent-manager/update-from-base.ts, `useBaseUpdate(session)` now posts `{ type: 'agentManager.updateFromBase', worktreeId, projectId, sessionId, ...selection?.submission(sessionId) }` when the session is the active composer's. `submission()` in webview-ui/src/context/session.tsx (added by B at line 569) returns `model: model ?? undefined` where `model = selected(sessionID)`. I verified with `git show c0ca9ac63339^:packages/kilo-vscode/webview-ui/agent-manager/update-from-base.ts` that before B the payload was only `{ type, worktreeId, projectId, sessionId }` - all plain strings/undefined, fully structured-cloneable. I verified with `git grep` at c0ca9ac63339 that `selected()` (session.tsx:473) resolves via `getSessionModel`/`getSelected` in webview-ui/src/context/session-model-store.ts over the Solid `createStore` store (session.tsx:354), and `resolveModelSelection` (model-selection.ts) returns one of the store's nested objects (sessionOverrides / modelSelections / recentModels entries), i.e. a reactive proxy. So B's spread put a Proxy object into the postMessage payload. C (PR #13892, merge 39e3e7e51e0b, 2026-09-08, 'fix(vscode): restore /update-from-base requests') changes exactly one line in `submission()`: `model: model ?? undefined` -> `model: model ? { providerID: model.providerID, modelID: model.modelID } : undefined`, converting the proxy to a plain object. C's description states the problem and cause directly: '/update-from-base cleared the composer but did not start an update when a selected model was present. The selected model came from SolidJS store state and was forwarded as a proxy through the VS Code webview message boundary. Structured cloning rejected the proxy with DataCloneError before the extension host received the request.' C's changeset (.changeset/fix-base-update-transport.md) says 'Fix /update-from-base silently failing when sending the selected model', and C's body calls its test fixture a 'regression fixture' that 'reproduced the transport failure before this fix'. C's test-fixture diff confirms the mechanism: the fixture's postMessage mock changed from `sent.push(message)` to `sent.push(message.type === 'agentManager.updateFromBase' ? structuredClone(message) : message)` - B's own tests had not cloned, which is why the unclonable proxy slipped through B's tests. The regression test is satisfied: the behaviour 'update-from-base request is delivered to the extension host and the update starts' worked before B (plain clonable payload, handler existed and ran prompt()), fails after B (DataCloneError at the message boundary, request dropped, update never starts) because of B's added field. Rejected labels: `other_defect_in_B` - although the model-preservation feature itself is new in B, the defect is not confined to the new feature: B's change broke the pre-existing request path by making its payload unclonable, so the previously working delivery/start of the update regressed; `incomplete_generalization` - C does not extend B's repair to another provider/call-site/error type, it fixes a transport failure introduced by B; `unrelated` - C touches exactly the line B added and restores the request path B broke.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I have verified the key facts. Let me summarize the evidence before giving the label.\n\n**What B (#13859, merge `c0ca9ac63339`) changed:** Before B, `webview-ui/agent-manager/update-from-base.ts` posted a plain message `vscode.postMessage({ type: \"agentManager.updateFromBase\", worktreeId, projectId, sessionId })` (verified via `git show c0ca9ac63339^:...update-from-base.ts`). B added `...selection?.submission(sessionId)` to that payload, where `submission()` in `session.tsx` returns `model: model ?? undefined` with `model = selected(sessionID)`. `selected()` resolves through `getSessionModel`/`getSelected`/`resolveModelSelection` over a Solid `createStore` (session.tsx line 354), so the returned `ModelSelection` is a reactive store proxy. The proxy was therefore spread directly into the webview postMessage payload.\n\n**What C (#13892, merge `39e3e7e51e0b`) changed:** one line in `submission()`: `model: model ?? undefined` \u2192 `model: model ? { providerID: model.providerID, modelID: model.modelID } : undefined`, plus a changeset (\"Fix `/update-from-base` silently failing when sending the selected model\") and a test-fixture change making the fixture `structuredClone` the `agentManager.updateFromBase` message.\n\n**Causality:** the proxy crossed the VS Code webview structured-clone boundary and threw `DataCloneError` (C's own words), so the request never reached the extension host and the update never started. Before B the payload contained only plain strings, so the request was delivered and the update ran. B's own added tests did not catch it because the fixture's `postMessage` just did `sent.push(message)` without cloning \u2014 C's diff shows exactly that line being changed to add `structuredClone`.\n\nThis is a behaviour that worked before B (update-from-base request delivered, update started) and fails after B (request dropped at the message boundary) because of B's added field. The fact that B's *new intent* (preserving the model) never worked before is irrelevant: B's change broke the pre-existing request path itself.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.9, \"incomplete_generalization\": 0.01, \"other_defect_in_B\": 0.08, \"unrelated\": 0.01}, \"broken_behavior\": \"The `/update-from-base` action (agentManager.updateFromBase webview message). Before B, the webview posted a plain message {type, worktreeId, projectId, sessionId} that passed structured cloning, reached the extension host, and started the worktree update. After B, the same message also spread the SolidJS store proxy as `model` (via `...selection?.submission(sessionId)`), so the VS Code webview postMessage boundary threw DataCloneError; the request never reached the extension host, the composer was cleared, and no update started whenever a model was selected (the normal case).\", \"reason\": \"B (PR #13859, merge c0ca9ac63339, 2026-09-07, titled 'fix(vscode): preserve model for update from base', branch fix-update-after-model-removal) extended the update-from-base request to carry the active session's model, variant and agent. Concretely, in webview-ui/agent-manager/update-from-base.ts, `useBaseUpdate(session)` now posts `{ type: 'agentManager.updateFromBase', worktreeId, projectId, sessionId, ...selection?.submission(sessionId) }` when the session is the active composer's. `submission()` in webview-ui/src/context/session.tsx (added by B at line 569) returns `model: model ?? undefined` where `model = selected(sessionID)`. I verified with `git show c0ca9ac63339^:packages/kilo-vscode/webview-ui/agent-manager/update-from-base.ts` that before B the payload was only `{ type, worktreeId, projectId, sessionId }` - all plain strings/undefined, fully structured-cloneable. I verified with `git grep` at c0ca9ac63339 that `selected()` (session.tsx:473) resolves via `getSessionModel`/`getSelected` in webview-ui/src/context/session-model-store.ts over the Solid `createStore` store (session.tsx:354), and `resolveModelSelection` (model-selection.ts) returns one of the store's nested objects (sessionOverrides / modelSelections / recentModels entries), i.e. a reactive proxy. So B's spread put a Proxy object into the postMessage payload. C (PR #13892, merge 39e3e7e51e0b, 2026-09-08, 'fix(vscode): restore /update-from-base requests') changes exactly one line in `submission()`: `model: model ?? undefined` -> `model: model ? { providerID: model.providerID, modelID: model.modelID } : undefined`, converting the proxy to a plain object. C's description states the problem and cause directly: '/update-from-base cleared the composer but did not start an update when a selected model was present. The selected model came from SolidJS store state and was forwarded as a proxy through the VS Code webview message boundary. Structured cloning rejected the proxy with DataCloneError before the extension host received the request.' C's changeset (.changeset/fix-base-update-transport.md) says 'Fix /update-from-base silently failing when sending the selected model', and C's body calls its test fixture a 'regression fixture' that 'reproduced the transport failure before this fix'. C's test-fixture diff confirms the mechanism: the fixture's postMessage mock changed from `sent.push(message)` to `sent.push(message.type === 'agentManager.updateFromBase' ? structuredClone(message) : message)` - B's own tests had not cloned, which is why the unclonable proxy slipped through B's tests. The regression test is satisfied: the behaviour 'update-from-base request is delivered to the extension host and the update starts' worked before B (plain clonable payload, handler existed and ran prompt()), fails after B (DataCloneError at the message boundary, request dropped, update never starts) because of B's added field. Rejected labels: `other_defect_in_B` - although the model-preservation feature itself is new in B, the defect is not confined to the new feature: B's change broke the pre-existing request path by making its payload unclonable, so the previously working delivery/start of the update regressed; `incomplete_generalization` - C does not extend B's repair to another provider/call-site/error type, it fixes a transport failure introduced by B; `unrelated` - C touches exactly the line B added and restores the request path B broke.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 53.3,
+ "tokens": {
+  "input": 492507,
+  "output": 3495,
+  "reasoning": 7508
+ },
+ "n_tool_calls": 19,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/Kilo-Org__kilocode__B13859__PR13892/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show --stat 39e3e7e51e0b'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show --stat c0ca9ac63339'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show c0ca9ac63339:.changeset/fix-base-update-selection.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show 39e3e7e51e0b:.changeset/fix-base-update-transport.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show c0ca9ac63339 -- packages/kilo-vscode/webview-ui/agent-manager/update-from-base.ts packages/kilo-vscode/webview-ui/src/types/messages/age"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show c0ca9ac63339^:packages/kilo-vscode/webview-ui/agent-manager/update-from-base.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" diff c0ca9ac63339^ c0ca9ac63339 -- packages/kilo-vscode/webview-ui/agent-manager/update-from-base.ts packages/kilo-vscode/webview-ui/src/type"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \"function submission\" -e \"const submission\" c0ca9ac63339 -- packages/kilo-vscode/webview-ui/src/context/session.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \"selected =\" -e \"selected:\" c0ca9ac63339 -- packages/kilo-vscode/webview-ui/src/context/session.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show c0ca9ac63339:packages/kilo-vscode/webview-ui/src/context/session.tsx > /dev/null 2>&1; git -C \"/Users/ngocsang/Documents/Research/Fix th"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \"selected\" -e \"models.session\" c0ca9ac63339 -- packages/kilo-vscode/webview-ui/src/context/session.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -A 12 -e \"function selected\" c0ca9ac63339 -- packages/kilo-vscode/webview-ui/src/context/session.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \"currentSelected\" -e \"getSessionModel\" c0ca9ac63339 -- packages/kilo-vscode/webview-ui/src/context/session.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show c0ca9ac63339:packages/kilo-vscode/webview-ui/src/context/session-model-store.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" diff 39e3e7e51e0b^ 39e3e7e51e0b'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show c0ca9ac63339:packages/kilo-vscode/webview-ui/src/context/model-selection.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \"createStore\" -e \"useStore\" c0ca9ac63339 -- packages/kilo-vscode/webview-ui/src/context/session.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" diff c0ca9ac63339^ c0ca9ac63339 -- packages/kilo-vscode/tests/fixtures/session-provider-activity.tsx packages/kilo-vscode/tests/unit/base-upd"
+  }
+ ],
+ "error": null
+}

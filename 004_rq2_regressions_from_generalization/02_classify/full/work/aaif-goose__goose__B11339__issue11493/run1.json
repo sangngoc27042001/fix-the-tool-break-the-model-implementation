@@ -1,0 +1,178 @@
+{
+ "pair": "aaif-goose__goose__B11339__issue11493",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.2,
+   "other_defect_in_B": 0.04,
+   "unrelated": 0.73
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #11339, merge b832501b6f70, 2026-08-20, 'preserve extensions when adding MCP servers', Fixes #11012) restructured initial_session_extensions in crates/goose/src/acp/server.rs so that config-file extensions and plugin MCP servers are always loaded and client-supplied mcpServers are added additively (new helper add_mcp_servers), and made `goose acp` default to the 'developer' builtin via AcpBuiltinSelection::from_requested (pre-B, run() built AcpBuiltinSelection { explicit: builtins, ..Default::default() }, so no builtins by default). Before B, the function had the shape: recipe extensions -> goose extensions -> `else if mcp_servers.is_empty()` load config extensions -> `else` convert ONLY the client mcpServers into extensions, dropping all config extensions. C is issue #11493 (opened 2026-08-21, CLOSED, no closing PR): 'ACP: config-file extensions all fail to load when session/new mcpServers has an unreachable server', reported on goose 1.47.0; control experiment: mcpServers: [] loads extensions (Developer, Memory, Summon, Tutorial), mcpServers: [unreachable http] yields 0 extensions ('There are no tools available. No extensions are defined.'). Crucially, `git tag --contains b832501b6f70` shows B first shipped in v1.48.0, and the v1.47.0 tag commit is dated 2026-08-18, before B's merge; `git blame v1.47.0 -- crates/goose/src/acp/server.rs` confirms the released 1.47.0 contains the PRE-B structure (line 804 `} else if mcp_servers.is_empty() {` loads config extensions only when no MCP servers are passed; line 813 final `else` converts only the client mcpServers, dropping config extensions; line 2358 run() uses `AcpBuiltinSelection { explicit: builtins, ..Default::default() }` with no default builtins). Under that pre-B code the issue's observations follow exactly: mcpServers: [] -> config extensions load (the issue's control); mcpServers: [unreachable] -> extension list = [] (no default builtins) + the unreachable client MCP only, which fails to connect, giving 0 loaded tools and 'No extensions are defined' (the issue's Actual). So C describes the pre-existing defect that B fixed (issue #11012), not a behaviour B broke. Moreover, post-B code has no mechanism for the reported symptom: mcp_server_to_extension_config/add_mcp_servers only build ExtensionConfig structs without connecting (no failure on an unreachable URL), EnabledExtensionsState::to_extension_data in crates/goose/src/session/extension_data.rs only serializes, and Agent::load_extensions_from_session (crates/goose/src/agents/agent.rs lines 1301-1389) loads every extension independently via futures::future::join_all, turning a failed extension into ExtensionLoadResult { success: false, error } while all others still load; AgentManager (crates/goose/src/execution/manager.rs line 228) collects those results without failing agent creation. Hence after B, config extensions load and only the unreachable server fails independently - precisely the issue's stated Expected behaviour. B's own added tests corroborate this (unit test new_session_mcp_is_additive_to_enabled_config_extensions in server.rs; integration change in crates/goose/tests/acp_common_tests/mod.rs asserting stored extensions contain both 'developer' and 'mcp-fixture'). `git log --all --grep=11493` returns nothing, so no commit or PR references the issue; it was closed without a fix PR, consistent with being fixed-by/#11339-covered (reporter ran the old 1.47.0 binary) or stale. Rejected labels: regression - direction is opposite (the situation was broken BEFORE B and fixed AFTER B; nothing that worked before B fails after B); incomplete_generalization - C is not an extension of B's repair, and the unreachable-server situation IS covered by B's change (extensions load independently of one another), so there is no uncovered situation to extend to, unless one assumes the reporter ran post-B code, which the stated version 1.47.0 and the code analysis contradict; other_defect_in_B - C fixes nothing (no diff, no PR) and there is no defect in B's code; the symptom cannot arise from B's code paths. The link signal was b_xref_issue (a cross-reference), i.e. the issue is topically about the code B changed/fixed, not evidence that B caused a problem.",
+  "need_review_again": true,
+  "review_note": "Uncertainties: (1) The claim that issue #11493 cannot reproduce on post-B code rests on my own tracing of the session/new path (initial_session_extensions -> add_mcp_servers conversion-only -> to_extension_data serialization-only -> load_extensions_from_session per-extension join_all), not on any statement in the issue; a reviewer should confirm there is no other path (e.g. a client passing _meta enabledExtensions, or nori-cli's 'in-process' server being a stdio command that hangs rather than fails) that could still zero out extensions after B. (2) The issue's closure reason could not be verified offline (no commit references #11493, no closing PR in the repo); a reviewer should check GitHub for whether it was closed as fixed by #11339, duplicate, or stale. (3) If evidence emerged that the reporter actually ran a post-B build and still saw 0 extensions, the label would need reconsideration (most plausibly incomplete_generalization), but the stated version 1.47.0 (verified pre-B via `git tag --contains` and tag date 2026-08-18 vs B merge 2026-08-20) makes that unlikely."
+ },
+ "final_text": "I have enough evidence now. Let me summarize my analysis before giving the label.\n\n**What B changed** (PR #11339, merge `b832501b6f70`, \"preserve extensions when adding MCP servers\", Fixes #11012):\n- Pre-B, `initial_session_extensions` (crates/goose/src/acp/server.rs) had the structure: recipe \u2192 goose-extensions \u2192 `else if mcp_servers.is_empty()` load config extensions + plugin MCPs \u2192 `else` **only convert client `mcpServers` into extensions, dropping all config extensions**.\n- B restructured it so config extensions + plugin MCPs are always loaded and client MCP servers are *added additively* (`add_mcp_servers`), plus `AcpBuiltinSelection::from_requested` makes `goose acp` default to the `developer` builtin (pre-B, `run()` used `AcpBuiltinSelection { explicit: builtins, ..Default::default() }`, i.e. no builtins by default).\n\n**What C (issue #11493) reports**: on goose 1.47.0, `session/new` with an unreachable HTTP MCP server \u2192 0 extensions load; `mcpServers: []` \u2192 extensions load fine.\n\n**Key findings from the repo:**\n1. `git tag --contains b832501b6f70` \u2192 B first shipped in **v1.48.0**; the v1.47.0 tag (dated 2026-08-18, before B's 2026-08-20 merge) does **not** contain B. The reporter's stated version (1.47.0) is pre-B.\n2. Blame at `v1.47.0` confirms the released 1.47.0 has exactly the pre-B structure (`else if mcp_servers.is_empty()` at server.rs:804, final `else` at :813 dropping config extensions; `run()` at :2358 with no default builtins). Under that code: `mcpServers: []` \u2192 config extensions load (matches the issue's control); `mcpServers: [unreachable]` \u2192 extensions = only the unreachable client MCP (no builtins, config dropped), which fails to connect \u2192 \"no tools available / No extensions are defined\" (matches the issue's \"Actual\"). The issue is a perfect description of pre-B behavior.\n3. After B there is no mechanism for the reported symptom: `mcp_server_to_extension_config`/`add_mcp_servers` only build config structs (no connection attempt), `EnabledExtensionsState::to_extension_data` only serializes (session/extension_data.rs), and `Agent::load_extensions_from_session` (agents/agent.rs:1301\u20131389) loads each extension independently via `join_all`, recording per-extension failures as `ExtensionLoadResult { success: false, error }` without aborting the others; `execution/manager.rs:228` collects results without failing agent creation. So post-B, config extensions load and only the unreachable server fails independently \u2014 exactly the issue's \"Expected\" behaviour. B's own added tests (`new_session_mcp_is_additive_to_enabled_config_extensions`, and the `acp_common_tests` assertion that stored extensions contain both `developer` and `mcp-fixture`) confirm this intent.\n4. No commit references issue 11493 (`git log --all --grep=11493` empty), and no closing PR exists \u2014 consistent with the issue being closed as fixed-by/superseded-by B (reporter was on the old 1.47.0 binary) or stale.\n\n**Conclusion**: C is a report of a pre-existing defect (the very behaviour B fixed), filed against a release that predates B. Nothing that worked before B is broken by B; the direction is opposite to a regression, and B's change already covers the unreachable-server situation. So C does not implicate B's change at all \u2192 `unrelated`. I set `need_review_again` because the post-B \"cannot reproduce\" claim rests on my code tracing, and the issue's closure reason could not be verified offline.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.2, \"other_defect_in_B\": 0.04, \"unrelated\": 0.73}, \"broken_behavior\": \"\", \"reason\": \"B (PR #11339, merge b832501b6f70, 2026-08-20, 'preserve extensions when adding MCP servers', Fixes #11012) restructured initial_session_extensions in crates/goose/src/acp/server.rs so that config-file extensions and plugin MCP servers are always loaded and client-supplied mcpServers are added additively (new helper add_mcp_servers), and made `goose acp` default to the 'developer' builtin via AcpBuiltinSelection::from_requested (pre-B, run() built AcpBuiltinSelection { explicit: builtins, ..Default::default() }, so no builtins by default). Before B, the function had the shape: recipe extensions -> goose extensions -> `else if mcp_servers.is_empty()` load config extensions -> `else` convert ONLY the client mcpServers into extensions, dropping all config extensions. C is issue #11493 (opened 2026-08-21, CLOSED, no closing PR): 'ACP: config-file extensions all fail to load when session/new mcpServers has an unreachable server', reported on goose 1.47.0; control experiment: mcpServers: [] loads extensions (Developer, Memory, Summon, Tutorial), mcpServers: [unreachable http] yields 0 extensions ('There are no tools available. No extensions are defined.'). Crucially, `git tag --contains b832501b6f70` shows B first shipped in v1.48.0, and the v1.47.0 tag commit is dated 2026-08-18, before B's merge; `git blame v1.47.0 -- crates/goose/src/acp/server.rs` confirms the released 1.47.0 contains the PRE-B structure (line 804 `} else if mcp_servers.is_empty() {` loads config extensions only when no MCP servers are passed; line 813 final `else` converts only the client mcpServers, dropping config extensions; line 2358 run() uses `AcpBuiltinSelection { explicit: builtins, ..Default::default() }` with no default builtins). Under that pre-B code the issue's observations follow exactly: mcpServers: [] -> config extensions load (the issue's control); mcpServers: [unreachable] -> extension list = [] (no default builtins) + the unreachable client MCP only, which fails to connect, giving 0 loaded tools and 'No extensions are defined' (the issue's Actual). So C describes the pre-existing defect that B fixed (issue #11012), not a behaviour B broke. Moreover, post-B code has no mechanism for the reported symptom: mcp_server_to_extension_config/add_mcp_servers only build ExtensionConfig structs without connecting (no failure on an unreachable URL), EnabledExtensionsState::to_extension_data in crates/goose/src/session/extension_data.rs only serializes, and Agent::load_extensions_from_session (crates/goose/src/agents/agent.rs lines 1301-1389) loads every extension independently via futures::future::join_all, turning a failed extension into ExtensionLoadResult { success: false, error } while all others still load; AgentManager (crates/goose/src/execution/manager.rs line 228) collects those results without failing agent creation. Hence after B, config extensions load and only the unreachable server fails independently - precisely the issue's stated Expected behaviour. B's own added tests corroborate this (unit test new_session_mcp_is_additive_to_enabled_config_extensions in server.rs; integration change in crates/goose/tests/acp_common_tests/mod.rs asserting stored extensions contain both 'developer' and 'mcp-fixture'). `git log --all --grep=11493` returns nothing, so no commit or PR references the issue; it was closed without a fix PR, consistent with being fixed-by/#11339-covered (reporter ran the old 1.47.0 binary) or stale. Rejected labels: regression - direction is opposite (the situation was broken BEFORE B and fixed AFTER B; nothing that worked before B fails after B); incomplete_generalization - C is not an extension of B's repair, and the unreachable-server situation IS covered by B's change (extensions load independently of one another), so there is no uncovered situation to extend to, unless one assumes the reporter ran post-B code, which the stated version 1.47.0 and the code analysis contradict; other_defect_in_B - C fixes nothing (no diff, no PR) and there is no defect in B's code; the symptom cannot arise from B's code paths. The link signal was b_xref_issue (a cross-reference), i.e. the issue is topically about the code B changed/fixed, not evidence that B caused a problem.\", \"need_review_again\": true, \"review_note\": \"Uncertainties: (1) The claim that issue #11493 cannot reproduce on post-B code rests on my own tracing of the session/new path (initial_session_extensions -> add_mcp_servers conversion-only -> to_extension_data serialization-only -> load_extensions_from_session per-extension join_all), not on any statement in the issue; a reviewer should confirm there is no other path (e.g. a client passing _meta enabledExtensions, or nori-cli's 'in-process' server being a stdio command that hangs rather than fails) that could still zero out extensions after B. (2) The issue's closure reason could not be verified offline (no commit references #11493, no closing PR in the repo); a reviewer should check GitHub for whether it was closed as fixed by #11339, duplicate, or stale. (3) If evidence emerged that the reporter actually ran a post-B build and still saw 0 extensions, the label would need reconsideration (most plausibly incomplete_generalization), but the stated version 1.47.0 (verified pre-B via `git tag --contains` and tag date 2026-08-18 vs B merge 2026-08-20) makes that unlikely.\"}",
+ "seconds": 253.2,
+ "tokens": {
+  "input": 1378538,
+  "output": 5290,
+  "reasoning": 27551
+ },
+ "n_tool_calls": 30,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/aaif-goose__goose__B11339__issue11493/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log --oneline -3 b832501b6f70'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log --all --oneline --grep=11493'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log --all --oneline --grep=-i --grep=\"mcpServers\" --since=2026-08-19'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log --all --oneline --since=2026-08-19 --until=2026-09-15 -- crates/goose/src/acp/server.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" show b832501b6f70 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" grep -n -e \"fn new_session\" -e \"initial_session_extensions\" -e \"build_enabled_extensions_data\" b832501b6f70 -- crates/goose/src/acp/server.rs'"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" grep -n -e \"async fn new_session\" -e \"fn prepare_acp_session_agent\" -e \"fn prepare_session_for_activation\" -e \"enabled_extensions_data\" -e \"to"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" grep -n -e \"new_session\" -e \"NewSession\" b832501b6f70 -- crates/goose/src/acp/handler.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" ls-tree b832501b6f70 --name-only crates/goose/src/acp/'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" grep -n -e \"new_session\" b832501b6f70 -- crates/goose/src/acp/'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" show b832501b6f70:crates/goose/src/acp/server/new_session.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" tag'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" tag --contains b832501b6f70'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log -1 --format=\"%h %ad %s\" --date=short v1.48.0'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log -1 --format=\"%h %ad %s\" --date=short v1.47.0'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" show b832501b6f70:Cargo.toml'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" grep -n -e \"struct EnabledExtensionsState\" -e \"impl EnabledExtensionsState\" -e \"fn to_extension_data\" b832501b6f70 -- crates/'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" show b832501b6f70:crates/goose/src/session/extension_data.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" show b832501b6f70:crates/goose/src/acp/server.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" grep -n -e \"fn prepare_acp_session_agent\" -e \"get_or_create_agent_with_runtime_context\" -e \"load_extensions\" -e \"extension_load_results\" b8325"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" show b832501b6f70:crates/goose/src/agents/agent.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" blame -L 1295,1360 b832501b6f70 -- crates/goose/src/agents/agent.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" blame -L 1360,1420 b832501b6f70 -- crates/goose/src/agents/agent.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" blame -L 190,260 b832501b6f70 -- crates/goose/src/execution/manager.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" show b832501b6f70 -- crates/goose/tests/acp_common_tests/mod.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" grep -n -e \"fn initial_session_extensions\" -e \"mcp_servers.is_empty\" -e \"from_requested\" -e \"defaults: vec!\" v1.47.0 -- crates/goose/src/acp/s"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" grep -n -e \"pub async fn run\" -e \"AcpBuiltinSelection\" v1.47.0 -- crates/goose/src/acp/server.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" blame -L 786,825 v1.47.0 -- crates/goose/src/acp/server.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" blame -L 2350,2375 v1.47.0 -- crates/goose/src/acp/server.rs'}"
+  }
+ ],
+ "error": null
+}

@@ -1,0 +1,88 @@
+{
+ "pair": "openai__codex__B12152__PR13248",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "other_defect_in_B",
+  "p": {
+   "regression": 0.05,
+   "incomplete_generalization": 0.25,
+   "other_defect_in_B": 0.65,
+   "unrelated": 0.05
+  },
+  "broken_behavior": "",
+  "reason": "B is PR #12152 'feat: sub-agent injection' (merge 2daa3fd44fe5, 2026-02-19). It generalized A's (#9043) session-prefix mechanism by adding a <subagent_notification> tag and, crucially, a brand-new function AgentControl::maybe_start_completion_watcher in codex-rs/core/src/agent/control.rs. I verified with 'git log --oneline -S maybe_start_completion_watcher 2daa3fd44fe5 -- codex-rs/core/src/agent/control.rs' that the function was introduced by B's commit, and 'git grep ... 2daa3fd44fe5^1' showed it (and 'subagent_notification') did not exist before B. The watcher's purpose: when a child thread spawned with SessionSource::SubAgent(SubAgentSource::ThreadSpawn) reaches a final status, inject a <subagent_notification> user-role message into the parent thread's history via CodexThread::inject_user_message_without_turn. B's watcher code was: 'let mut status_rx = match control.subscribe_status(child_thread_id).await { Ok(rx) => rx, Err(_) => return, };' \u2014 i.e., if the child thread is not found in the thread registry when the watcher subscribes (a race: the child died/was removed before the watcher subscribed, or was never there), the watcher silently returns and the parent is never notified.\n\nC is PR #13248 'fix: agent race' (merge 3166a5ba824c, 2026-03-03, 11 days after B), body only linking https://github.com/openai/codex/issues/13244. 'git show --stat 3166a5ba824c' confirms C changes exactly one file, codex-rs/core/src/agent/control.rs (51 insertions, 11 deletions). 'git show 3166a5ba824c -- codex-rs/core/src/agent/control.rs' shows C restructures the same match: on Ok it runs B's unchanged wait loop; on Err it now calls 'control.get_status(child_thread_id).await' instead of returning. get_status returns AgentStatus::NotFound for a missing thread (verified in the file at 3166a5ba824c^1 and in the diff context), and is_final in codex-rs/core/src/agent/status.rs ('!matches!(status, AgentStatus::PendingInit | AgentStatus::Running)') makes NotFound a final status, so the watcher now injects a notification containing the child's agent_id and \"status\":\"not_found\" into the parent history. C's added test completion_watcher_notifies_parent_when_child_is_missing starts the watcher with a random ThreadId::new() (child never exists) and asserts the parent's history contains the agent_id and \"status\":\"not_found\".\n\nWhy not regression: the repaired behaviour (parent notified when the child is missing at subscribe time) never worked before B, because the entire notification feature \u2014 including the watcher \u2014 is new in B. Before B, a ThreadSpawn parent never received any completion notification; after B, in the race case it still received none (B's silent 'Err(_) => return'). B did not degrade any previously working input: the watcher's error path simply does nothing, which matches the pre-B state of 'no notification'. Rule 7 does not apply either: no input that was handled before B now hangs/crashes under B's code \u2014 there was no watcher before B, and B's watcher does not hang on any input (it returns on the error path and exits the loop when the status is final or the channel closes). C therefore repairs a defect inside B's brand-new code path, and B's own mechanism fails to achieve its intended purpose (notify the parent of a ThreadSpawn child's final status) in the race where the child is gone before subscription. This matches other_defect_in_B: 'a bug in a brand-new path, or B's own repair not working as intended for the situations it targeted'.\n\nWhy not incomplete_generalization (the closest alternative, 0.25): C does not extend B's mechanism to a new call site, provider, or genuinely new scenario \u2014 it stays inside the exact function B added and repairs its error path. The race case (child absent at subscribe time) is within the scope B's watcher targeted (every ThreadSpawn child), so it reads as a defect in B's implementation rather than an uncovered new situation. However, the boundary is genuinely arguable: one could frame C as 'extending B's notification to an error case B did not cover'.\n\nWhy not unrelated: C modifies precisely B's new function and changes its runtime behaviour; it is a direct behavioural follow-up ('fix: agent race') to the feature B introduced.\n\nEvidence gap: issue #13244's text is not available (no web access), and C's body is only the issue link, so the characterisation of the race rests on my reading of the diff, the new test, and the surrounding code (all verified in the clone).",
+  "need_review_again": true,
+  "review_note": "The label rests on my own code reading rather than on C's issue text (issue #13244 could not be fetched; no web access). Two labels are plausible: other_defect_in_B (my choice \u2014 C repairs a hole in B's brand-new watcher, where the intended parent notification is silently dropped when the child thread is missing at subscribe time) and incomplete_generalization (one could frame C as extending B's notification mechanism to an error case B did not cover). A reviewer should read issue #13244 to see whether the reporters described the missing-notification race as a bug in B's new sub-agent injection feature (supporting other_defect_in_B) or as a request for a situation B's feature never handled (supporting incomplete_generalization). The regression assessment (no pre-B behaviour was broken; the whole feature is new in B, verified via git log -S on 2daa3fd44fe5) is solid and unlikely to change."
+ },
+ "final_text": "I have verified all the key facts from the repository clone. Here is my analysis:\n\n**What B did** (PR #12152 \"feat: sub-agent injection\", merge `2daa3fd44fe5`): Introduced the entire sub-agent completion-notification mechanism \u2014 `maybe_start_completion_watcher` in `codex-rs/core/src/agent/control.rs` (confirmed via `git log -S`: the function first appears in B's commit and is absent in B's parent), plus the `<subagent_notification>` session-prefix tag and `CodexThread::inject_user_message_without_turn`. Before B, a parent thread never received any sub-agent completion notification.\n\n**What C did** (PR #13248 \"fix: agent race\", merge `3166a5ba824c`, issue #13244): Changed only B's new watcher function (`git show --stat` confirms one file, 51+/11-). B's code did `Err(_) => return` when `subscribe_status` failed (child thread not in the registry \u2014 e.g., the child died/was removed before the watcher subscribed, a race), silently dropping the parent notification. C replaces this with a fallback `control.get_status(child_thread_id).await`, which returns `AgentStatus::NotFound` \u2014 a final status per `is_final` in `codex-rs/core/src/agent/status.rs` (`!matches!(status, PendingInit | Running)`) \u2014 so the parent now gets a `<subagent_notification>` with `\"status\":\"not_found\"`. C's new test `completion_watcher_notifies_parent_when_child_is_missing` asserts exactly this.\n\n**Label reasoning**: The repaired behaviour (parent notified when the child is missing at subscribe time) never existed before B \u2014 the whole watcher is brand-new code from B. Before B the parent got no notification in any case; after B, in the race case it still got none (silent return). So nothing that worked before B is broken \u2192 not `regression`. C doesn't extend the mechanism to a new call site/provider; it repairs a hole inside B's own new path where the watcher fails to deliver the notification it was built to deliver \u2192 `other_defect_in_B` (\"bug in a brand-new path / B's own repair not working as intended for the situations it targeted\"). The closest alternative is `incomplete_generalization` (C could be framed as covering an error case B didn't handle), which keeps the probability non-trivial. Issue #13244's text is not accessible (no web), so the reading rests on the diff, the test, and the code.\n\n{\"label\": \"other_defect_in_B\", \"p\": {\"regression\": 0.05, \"incomplete_generalization\": 0.25, \"other_defect_in_B\": 0.65, \"unrelated\": 0.05}, \"broken_behavior\": \"\", \"reason\": \"B is PR #12152 'feat: sub-agent injection' (merge 2daa3fd44fe5, 2026-02-19). It generalized A's (#9043) session-prefix mechanism by adding a <subagent_notification> tag and, crucially, a brand-new function AgentControl::maybe_start_completion_watcher in codex-rs/core/src/agent/control.rs. I verified with 'git log --oneline -S maybe_start_completion_watcher 2daa3fd44fe5 -- codex-rs/core/src/agent/control.rs' that the function was introduced by B's commit, and 'git grep ... 2daa3fd44fe5^1' showed it (and 'subagent_notification') did not exist before B. The watcher's purpose: when a child thread spawned with SessionSource::SubAgent(SubAgentSource::ThreadSpawn) reaches a final status, inject a <subagent_notification> user-role message into the parent thread's history via CodexThread::inject_user_message_without_turn. B's watcher code was: 'let mut status_rx = match control.subscribe_status(child_thread_id).await { Ok(rx) => rx, Err(_) => return, };' \u2014 i.e., if the child thread is not found in the thread registry when the watcher subscribes (a race: the child died/was removed before the watcher subscribed, or was never there), the watcher silently returns and the parent is never notified.\\n\\nC is PR #13248 'fix: agent race' (merge 3166a5ba824c, 2026-03-03, 11 days after B), body only linking https://github.com/openai/codex/issues/13244. 'git show --stat 3166a5ba824c' confirms C changes exactly one file, codex-rs/core/src/agent/control.rs (51 insertions, 11 deletions). 'git show 3166a5ba824c -- codex-rs/core/src/agent/control.rs' shows C restructures the same match: on Ok it runs B's unchanged wait loop; on Err it now calls 'control.get_status(child_thread_id).await' instead of returning. get_status returns AgentStatus::NotFound for a missing thread (verified in the file at 3166a5ba824c^1 and in the diff context), and is_final in codex-rs/core/src/agent/status.rs ('!matches!(status, AgentStatus::PendingInit | AgentStatus::Running)') makes NotFound a final status, so the watcher now injects a notification containing the child's agent_id and \\\"status\\\":\\\"not_found\\\" into the parent history. C's added test completion_watcher_notifies_parent_when_child_is_missing starts the watcher with a random ThreadId::new() (child never exists) and asserts the parent's history contains the agent_id and \\\"status\\\":\\\"not_found\\\".\\n\\nWhy not regression: the repaired behaviour (parent notified when the child is missing at subscribe time) never worked before B, because the entire notification feature \u2014 including the watcher \u2014 is new in B. Before B, a ThreadSpawn parent never received any completion notification; after B, in the race case it still received none (B's silent 'Err(_) => return'). B did not degrade any previously working input: the watcher's error path simply does nothing, which matches the pre-B state of 'no notification'. Rule 7 does not apply either: no input that was handled before B now hangs/crashes under B's code \u2014 there was no watcher before B, and B's watcher does not hang on any input (it returns on the error path and exits the loop when the status is final or the channel closes). C therefore repairs a defect inside B's brand-new code path, and B's own mechanism fails to achieve its intended purpose (notify the parent of a ThreadSpawn child's final status) in the race where the child is gone before subscription. This matches other_defect_in_B: 'a bug in a brand-new path, or B's own repair not working as intended for the situations it targeted'.\\n\\nWhy not incomplete_generalization (the closest alternative, 0.25): C does not extend B's mechanism to a new call site, provider, or genuinely new scenario \u2014 it stays inside the exact function B added and repairs its error path. The race case (child absent at subscribe time) is within the scope B's watcher targeted (every ThreadSpawn child), so it reads as a defect in B's implementation rather than an uncovered new situation. However, the boundary is genuinely arguable: one could frame C as 'extending B's notification to an error case B did not cover'.\\n\\nWhy not unrelated: C modifies precisely B's new function and changes its runtime behaviour; it is a direct behavioural follow-up ('fix: agent race') to the feature B introduced.\\n\\nEvidence gap: issue #13244's text is not available (no web access), and C's body is only the issue link, so the characterisation of the race rests on my reading of the diff, the new test, and the surrounding code (all verified in the clone).\", \"need_review_again\": true, \"review_note\": \"The label rests on my own code reading rather than on C's issue text (issue #13244 could not be fetched; no web access). Two labels are plausible: other_defect_in_B (my choice \u2014 C repairs a hole in B's brand-new watcher, where the intended parent notification is silently dropped when the child thread is missing at subscribe time) and incomplete_generalization (one could frame C as extending B's notification mechanism to an error case B did not cover). A reviewer should read issue #13244 to see whether the reporters described the missing-notification race as a bug in B's new sub-agent injection feature (supporting other_defect_in_B) or as a request for a situation B's feature never handled (supporting incomplete_generalization). The regression assessment (no pre-B behaviour was broken; the whole feature is new in B, verified via git log -S on 2daa3fd44fe5) is solid and unlikely to change.\"}",
+ "seconds": 107.2,
+ "tokens": {
+  "input": 270464,
+  "output": 3116,
+  "reasoning": 9903
+ },
+ "n_tool_calls": 12,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/openai__codex__B12152__PR13248/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/openai_codex.git\" log -n 5 --oneline 3166a5ba824c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/openai_codex.git\" show --stat 3166a5ba824c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/openai_codex.git\" grep -n -e \"fn is_final\" -e \"enum AgentStatus\" 3166a5ba824c -- codex-rs/core/src/agent/'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/openai_codex.git\" show 3166a5ba824c -- codex-rs/core/src/agent/control.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/openai_codex.git\" show 3166a5ba824c:codex-rs/core/src/agent/status.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/openai_codex.git\" grep -n -e \"enum AgentStatus\" -e \"NotFound\" 3166a5ba824c -- codex-rs/protocol/src/protocol.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/openai_codex.git\" grep -n -e \"maybe_start_completion_watcher\" -e \"SUBAGENT_NOTIFICATION\" 3166a5ba824c^1 -- codex-rs/core/src/agent/control.rs codex-rs/core/src/sess"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/openai_codex.git\" log -n 3 --oneline 3166a5ba824c^1 -- codex-rs/core/src/agent/control.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/openai_codex.git\" show 3166a5ba824c^1:codex-rs/core/src/agent/control.rs', 'timeout': 30000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/openai_codex.git\" grep -n -e \"maybe_start_completion_watcher\" -e \"subagent_notification\" 2daa3fd44fe5^1 -- codex-rs/core/src/agent/control.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/openai_codex.git\" log --oneline -n 3 -S \"maybe_start_completion_watcher\" 2daa3fd44fe5 -- codex-rs/core/src/agent/control.rs'}"
+  }
+ ],
+ "error": null
+}

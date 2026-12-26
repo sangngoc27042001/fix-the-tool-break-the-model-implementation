@@ -1,0 +1,138 @@
+{
+ "pair": "OpenHands__OpenHands__B5566__PR6519",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "other_defect_in_B",
+  "p": {
+   "regression": 0.1,
+   "incomplete_generalization": 0.33,
+   "other_defect_in_B": 0.55,
+   "unrelated": 0.02
+  },
+  "broken_behavior": "",
+  "reason": "B (#5566, merge 7d0405282ad5, 2024-12-12) generalized A (#4977, 8dee334236, 2024-11-14) by widening the context-window handler in openhands/controller/agent_controller.py::_step from 'except ContextWindowExceededError:' to 'except (ContextWindowExceededError, BadRequestError) as e:' with a lowercase-string/isinstance check, then truncating history. Verified with 'git show 7d0405282ad5 -- openhands/controller/agent_controller.py': B kept A's handler body verbatim, including the lines '# Don't add error event - let the agent retry with reduced context' and a bare 'return' (no event emitted). 'git show 8dee334236' confirms A introduced that exact silent-return body plus _apply_conversation_window/truncation_id. The controller is event-driven: _on_event only calls step() when should_step(event) is true for a newly added event, so a step that emits no event is never followed by another step (verified by reading the full file at 473fcae57ea3^). Therefore, since A and unchanged through B, handling a context-window error truncated history but the agent never took another step - it stalled and could not recover. C (#6519, merge 473fcae57ea3, 2025-01-29, by the same author as the earlier test-only PR #6477 / 23348af431) does two things: (1) repairs that stall by replacing the silent return with 'self.event_stream.add_event(AgentCondensationObservation(content=\"Trimming prompt to meet context window limitations\"), EventSource.AGENT)' so the loop re-steps - C's description says LiteLLM context-window errors were 'unrecoverable' and the fix ensures 'the agent can continue to take actions'; its new test test_run_controller_with_context_window_exceeded is 'originally failing' and asserts that without the fix run_controller makes no progress ('A timeout error indicates the run_controller entrypoint is not making progress'); AgentCondensationObservation itself already existed (introduced by 6e4ff56934, #5306). (2) broadens detection by adding OpenAIError to the except tuple ('to handle https://github.com/BerriAI/litellm/issues/7259'). Between B and C the block was untouched except for #5991 (23df4a09d2), which only changed error reporting in _step_with_exception_handling; I confirmed the pre-C file at 473fcae57ea3^ contains exactly B's block. This is not a regression: the repaired behaviour ('agent continues/retries after a context-window error is handled') never worked before B - the identical silent-return code from A was already a month old, and before A the exception simply propagated to _step_with_exception_handling/_react_to_exception, ending the session in ERROR state (the failure B's PR targeted, issue #5350); C's description and test make no claim that any behaviour worked before B, and C does not restore any pre-B behaviour (it makes recovery work instead of erroring out). The defect C fixes sits in the exact block B added/changed (input.md even lists '# Don't add error event - let the agent retry with reduced context' among 'LINES A ADDED THAT B REMOVED OR CHANGED'), and it 'never worked before B' - matching the other_defect_in_B example 'B's own repair not working as intended for the situations it targeted': B's repair targeted context-window BadRequestErrors/CWEs with the stated goal of letting the agent retry with reduced context, but the retry never fired. incomplete_generalization is a close second because C explicitly 'broadens exceptions that trigger context window shrinking' to OpenAIError, an error type neither A nor B covered (another error type), but that is only the third bullet of C; the title ('fix: Recover from ContextWindowExceededError'), first bullet, and the new end-to-end test all concern repairing the recovery mechanism in the code B changed, so other_defect_in_B is the better single label. 'unrelated' is rejected: C directly rewrites B's handler block and the same functionality (link signal c_trace is real). 'regression' is rejected per the analysis above; even the theoretical 'hang' narrative (a BadRequestError containing 'prompt is too long' errored the session before B but hangs after B) fails because the pre-B state for those inputs was itself an error/end-of-session - the bug B was fixing - and C does not restore that behaviour.",
+  "need_review_again": true,
+  "review_note": "Two uncertainties. (1) Attribution: my claim that the no-retry stall predates B rests on my own git reading (A's 8dee334236 silent-return body, preserved verbatim by B's 7d0405282ad5); a reviewer should confirm they accept that the defect originates in A but lives in code B changed. If the study attributes inherited defects strictly to the original author, this pair might instead be considered mis-linked or relabelled incomplete_generalization. (2) Issue #6475 (which C says it fixes) is not available offline; a reviewer should check whether it reports a stuck/hanging agent after truncation (supports the defect reading) or a new provider/error type reaching the handler (would strengthen incomplete_generalization). The explicit 'Broadens exceptions ... (litellm#7259)' bullet makes incomplete_generalization a plausible alternative label (probability ~0.33)."
+ },
+ "final_text": "I have all the evidence needed. Here is my analysis:\n\n**Summary of findings:**\n\n- **B (#5566, merge `7d0405282ad5`)** generalized A (#4977, `8dee334236`): it changed `except ContextWindowExceededError:` into `except (ContextWindowExceededError, BadRequestError) as e:` with a string/isinstance check, but **kept A's body verbatim**, including `# Don't add error event - let the agent retry with reduced context` + bare `return`.\n- The controller is event-driven (`_on_event` \u2192 `should_step` \u2192 `step()`); a step that emits no event produces no further step. So since A (and unchanged through B), handling a context-window error truncated history but **never triggered a retry** \u2014 the agent stalled. Verified in the file at `473fcae57ea3^` (the pre-C state is exactly B's block; the only intervening controller change, #5991, only touched error *reporting* in `_step_with_exception_handling`).\n- **C (#6519, `473fcae57ea3`, same author as test PR #6477)**: (1) replaces the silent return with an `AgentCondensationObservation` event (\"Trimming prompt to meet context window limitations\") so the loop re-steps and the agent actually continues; (2) adds an originally-failing end-to-end test (`test_run_controller_with_context_window_exceeded`, \"A timeout error indicates the run_controller entrypoint is not making progress\"); (3) broadens the caught types with `OpenAIError` (litellm#7259).\n- Crucially, \"the agent continues after context-window handling\" **never worked before B** \u2014 A's identical silent-return code was already in place a month earlier, and before A the error simply propagated to an ERROR-state session end (the very bug B targeted). So C's core repair is not a regression of B; it is a defect in the block B changed that never worked before B. The `OpenAIError` addition is a genuine extension, making `incomplete_generalization` a close second label.\n\n{\"label\": \"other_defect_in_B\", \"p\": {\"regression\": 0.1, \"incomplete_generalization\": 0.33, \"other_defect_in_B\": 0.55, \"unrelated\": 0.02}, \"broken_behavior\": \"\", \"reason\": \"B (#5566, merge 7d0405282ad5, 2024-12-12) generalized A (#4977, 8dee334236, 2024-11-14) by widening the context-window handler in openhands/controller/agent_controller.py::_step from 'except ContextWindowExceededError:' to 'except (ContextWindowExceededError, BadRequestError) as e:' with a lowercase-string/isinstance check, then truncating history. Verified with 'git show 7d0405282ad5 -- openhands/controller/agent_controller.py': B kept A's handler body verbatim, including the lines '# Don't add error event - let the agent retry with reduced context' and a bare 'return' (no event emitted). 'git show 8dee334236' confirms A introduced that exact silent-return body plus _apply_conversation_window/truncation_id. The controller is event-driven: _on_event only calls step() when should_step(event) is true for a newly added event, so a step that emits no event is never followed by another step (verified by reading the full file at 473fcae57ea3^). Therefore, since A and unchanged through B, handling a context-window error truncated history but the agent never took another step - it stalled and could not recover. C (#6519, merge 473fcae57ea3, 2025-01-29, by the same author as the earlier test-only PR #6477 / 23348af431) does two things: (1) repairs that stall by replacing the silent return with 'self.event_stream.add_event(AgentCondensationObservation(content=\\\"Trimming prompt to meet context window limitations\\\"), EventSource.AGENT)' so the loop re-steps - C's description says LiteLLM context-window errors were 'unrecoverable' and the fix ensures 'the agent can continue to take actions'; its new test test_run_controller_with_context_window_exceeded is 'originally failing' and asserts that without the fix run_controller makes no progress ('A timeout error indicates the run_controller entrypoint is not making progress'); AgentCondensationObservation itself already existed (introduced by 6e4ff56934, #5306). (2) broadens detection by adding OpenAIError to the except tuple ('to handle https://github.com/BerriAI/litellm/issues/7259'). Between B and C the block was untouched except for #5991 (23df4a09d2), which only changed error reporting in _step_with_exception_handling; I confirmed the pre-C file at 473fcae57ea3^ contains exactly B's block. This is not a regression: the repaired behaviour ('agent continues/retries after a context-window error is handled') never worked before B - the identical silent-return code from A was already a month old, and before A the exception simply propagated to _step_with_exception_handling/_react_to_exception, ending the session in ERROR state (the failure B's PR targeted, issue #5350); C's description and test make no claim that any behaviour worked before B, and C does not restore any pre-B behaviour (it makes recovery work instead of erroring out). The defect C fixes sits in the exact block B added/changed (input.md even lists '# Don't add error event - let the agent retry with reduced context' among 'LINES A ADDED THAT B REMOVED OR CHANGED'), and it 'never worked before B' - matching the other_defect_in_B example 'B's own repair not working as intended for the situations it targeted': B's repair targeted context-window BadRequestErrors/CWEs with the stated goal of letting the agent retry with reduced context, but the retry never fired. incomplete_generalization is a close second because C explicitly 'broadens exceptions that trigger context window shrinking' to OpenAIError, an error type neither A nor B covered (another error type), but that is only the third bullet of C; the title ('fix: Recover from ContextWindowExceededError'), first bullet, and the new end-to-end test all concern repairing the recovery mechanism in the code B changed, so other_defect_in_B is the better single label. 'unrelated' is rejected: C directly rewrites B's handler block and the same functionality (link signal c_trace is real). 'regression' is rejected per the analysis above; even the theoretical 'hang' narrative (a BadRequestError containing 'prompt is too long' errored the session before B but hangs after B) fails because the pre-B state for those inputs was itself an error/end-of-session - the bug B was fixing - and C does not restore that behaviour.\", \"need_review_again\": true, \"review_note\": \"Two uncertainties. (1) Attribution: my claim that the no-retry stall predates B rests on my own git reading (A's 8dee334236 silent-return body, preserved verbatim by B's 7d0405282ad5); a reviewer should confirm they accept that the defect originates in A but lives in code B changed. If the study attributes inherited defects strictly to the original author, this pair might instead be considered mis-linked or relabelled incomplete_generalization. (2) Issue #6475 (which C says it fixes) is not available offline; a reviewer should check whether it reports a stuck/hanging agent after truncation (supports the defect reading) or a new provider/error type reaching the handler (would strengthen incomplete_generalization). The explicit 'Broadens exceptions ... (litellm#7259)' bullet makes incomplete_generalization a plausible alternative label (probability ~0.33).\"}",
+ "seconds": 194.8,
+ "tokens": {
+  "input": 463639,
+  "output": 3700,
+  "reasoning": 25344
+ },
+ "n_tool_calls": 22,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B5566__PR6519/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat 473fcae57ea3'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -3 473fcae57ea3'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 473fcae57ea3 -- tests/unit/test_agent_controller.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e AgentCondensationObservation 473fcae57ea3^ -- openhands/events/observation.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e AgentCondensationObservation 473fcae57ea3 -- openhands'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -5 473fcae57ea3 -- openhands/events/observation.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 473fcae57ea3^:openhands/controller/agent_controller.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -S AgentCondensationObservation 473fcae57ea3 -- openhands/events/observation/agent.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 7d0405282ad5 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 7d0405282ad5 -- openhands/controller/agent_controller.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -5 473fcae57ea3^ -- tests/unit/test_agent_controller.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"test_context_window_exceeded_error_handling\" -e \"def run_controller\" 473fcae57ea3^ -- tests/unit/test_agent_controller.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 23348af431 -- tests/unit/test_agent_controller.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -8 7d0405282ad5^ -- openhands/controller/agent_controller.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline --all --grep=\"Context Window Exceeded fix\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 8dee334236 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 8dee334236 -- openhands/controller/agent_controller.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline --all --grep=\"6475\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline --all --grep=\"7259\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline 7d0405282ad5..473fcae57ea3 -- openhands/controller/agent_controller.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 23df4a09d2 -- openhands/controller/agent_controller.py'}"
+  }
+ ],
+ "error": null
+}

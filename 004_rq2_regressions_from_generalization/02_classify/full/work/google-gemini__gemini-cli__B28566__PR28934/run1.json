@@ -1,0 +1,153 @@
+{
+ "pair": "google-gemini__gemini-cli__B28566__PR28934",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "incomplete_generalization",
+  "p": {
+   "regression": 0.05,
+   "incomplete_generalization": 0.6,
+   "other_defect_in_B": 0.2,
+   "unrelated": 0.15
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #28566, merge f47d6c6f7a13, 2026-07-31) generalized A's graceful InvalidStream handling: in geminiChat.ts it added new InvalidStreamError types (THINKING_ONLY_RESPONSE, MAX_TOKENS_EXCEEDED, SAFETY_BLOCKED, RECITATION_BLOCKED, OTHER_BLOCKED), made NO_RESPONSE_TEXT retryable (isRetryableContentError = isContentError), and INTRODUCED an 'On-Retry Nudging' mechanism that appends a nudge message to config.systemInstruction on retries (verified: git show f47d6c6f7a13 -- packages/core/src/core/geminiChat.ts). In useGeminiStream.ts it added handleInvalidStreamEvent plus a turnCancelledRef block in handleCompletedTools that appends synthetic cancellation responses to history. In legacy-agent-session.ts it only refactored Finished-event handling (finishedReason). B never touched edit.ts.\n\nC (PR #28934, merge 812f7a2bcf20, 2026-08-24) is a mixed 'optimization/FIX' PR with no linked issues, described as 'Related to the effort of reducing 0-text responses and optimization of CLI state management'. Its parts: (1) Refactors B's retry nudge from systemInstruction to contents via a new applyRetryNudge function (geminiChat.ts), re-applied after BeforeModel hooks modify config/contents/model, and handling the case where the last turn is a user functionResponse turn by inserting a synthetic model turn. C's stated motivation: 'This keeps the system instruction stable across retries, preserving prefix caching and avoiding redundant context token costs.' This code B itself introduced \u2014 before B there was no nudge at all, so no behaviour that worked before B could have been broken by it. I verified at C's parent (git show af687798a:packages/core/src/core/geminiChat.ts, lines ~892-923) that config is a fresh object per apiCall ({...currentGenerateContentConfig, systemInstruction: this.systemInstruction, ...}), so B's 'config.systemInstruction += nudgeMessage' did not pollute later requests \u2014 there was no contamination defect for C to repair. C's test changes (git diff af687798a 812f7a2bcf20 -- packages/core/src/core/geminiChat.test.ts) re-spec the behaviour as an improvement: test renamed to 'should append nudge message on retry when InvalidStreamError occurs without altering systemInstruction', plus new applyRetryNudge unit tests and a hook-modifiedContents test. (2) Adds empty-response-after-tool nudges to LegacyAgentProtocol (legacy-agent-session.ts: isAfterToolResponse && !hasVisibleText -> nudge and continue), which C describes as 'to align legacy sessions with core session recovery capabilities' \u2014 a new call site B did not cover; new test 'nudges the model if it returns an empty response after a tool execution' expects 3 sendMessageStream calls. (3) Adds an auto-nudge in useGeminiStream.ts (MAX_AUTO_NUDGE_ATTEMPTS=2) when a continuation query after tool execution completes with no visible text and no tool calls \u2014 again a new situation; new test 'should auto-nudge the model when tool execution succeeds but model stream is empty', and nonInteractiveCliAgentSession.test.ts changes 2->3 expected sendMessageStream calls. (4) Replaces the all-tools-cancelled behaviour 'We need to manually add the function responses to the history so the model knows the tools were cancelled' with a history rollback (historyLengthAfterUserPromptRef + setHistory(slice)). Crucially, git log -S shows that block originated in 241c40457 (#844), long before B; it existed at B's parent (git grep at d55e366f6 shows it at lines 1988-2000); B's own turn-cancelled block is NOT modified by C (git diff af687798a 812f7a2bcf20 -- useGeminiStream.ts shows only the all-cancelled branch changed); and C frames the change as optimization ('Instead of appending synthetic cancellation response turns (which polluted history and generated subsequent API requests)... prevent context window bloat, reduce API request volume'). So C redesigns pre-existing behaviour by choice, not because B broke it. (5) Filters empty parts in stripToolCallIdPrefixes to avoid Gemini API 'contains empty parts' validation errors \u2014 bundled hardening with no tie to B. (6) edit.ts error-message rewording and empty old_string fast-fail \u2014 unrelated to B (B never touched edit.ts).\n\nWhy not regression: for every behaviour C touches, either it never existed before B (the nudge mechanism, the auto-nudges, the legacy nudge), or it predates B and was preserved by B (the #844 synthetic-cancellation-response design, which C changes as an optimization and which C's own description never claims was broken). No linked issue reports a post-B failure. Intermediate commits between B and C touching geminiChat.ts (63c5b7477 #28607, 56f9688b3 #28700, 783f6cb49 #28801, eaa30429a #28892) are separate fixes by other authors, none attributing a problem to B (git log f47d6c6f7a13..812f7a2bcf20 -- geminiChat.ts).\n\nWhy not other_defect_in_B: C's changes to B's code read as an intentional re-spec for efficiency/robustness (optimization wording in C's body; tests assert the new placement as desired behaviour), not as B's nudge failing its own targeted situations.\n\nWhy not unrelated: C directly modifies and re-specifies B's new nudge mechanism in geminiChat.ts and extends the same empty-response/InvalidStream recovery theme B is about, so the link is substantive, not coincidental.",
+  "need_review_again": true,
+  "review_note": "Top label is only moderately confident (incomplete_generalization vs other_defect_in_B). A reviewer should check: (1) C's intent \u2014 its title says '(FIX)' while its body says 'optimizes'; without web access I could not read PR discussion, and there are no linked issues, to confirm the retry-nudge refactor (systemInstruction -> applyRetryNudge contents) was an optimization rather than a repair of a defect in B's nudge (e.g., if B's systemInstruction mutation was believed to degrade retries). (2) Whether the useGeminiStream all-tools-cancelled rollback (replacing the #844-era synthetic-cancellation-response append) was motivated by a failure introduced by one of the intermediate commits between B and C (#28607, #28700, #28801, #28892 all touched geminiChat.ts) rather than being a pure optimization \u2014 though nothing in the collected data ties that hunk to B, and B's own cancellation block was left untouched by C. (3) Whether any issue outside the collected data reported empty-response or cancellation failures after B's merge."
+ },
+ "final_text": "I now have all the evidence needed. Let me summarize my analysis:\n\n**What B (#28566) changed** (verified via `git show f47d6c6f7a13`):\n- `geminiChat.ts`: added new `InvalidStreamError` types (THINKING_ONLY_RESPONSE, MAX_TOKENS_EXCEEDED, SAFETY_BLOCKED, etc.), made NO_RESPONSE_TEXT retryable, and **introduced** the \"On-Retry Nudging\" mechanism that appends nudge messages to `config.systemInstruction` on retries (a fresh `config` object per `apiCall`, so no cross-request pollution).\n- `useGeminiStream.ts`: added `handleInvalidStreamEvent` and a `turnCancelledRef` block in `handleCompletedTools` that appends synthetic cancellation responses to history.\n- `legacy-agent-session.ts`: only refactored `Finished` handling. B never touched `edit.ts`.\n\n**What C (#28934) changes** (verified via `git diff af687798a 812f7a2bcf20` and test diffs):\n1. Refactors B's nudge from `systemInstruction` to contents via new `applyRetryNudge` (prefix caching/token-cost optimization; handles hook-modified contents and functionResponse last turns \u2014 situations B didn't cover). Tests re-spec the behavior (\"without altering systemInstruction\"); the nudge mechanism never existed before B, so nothing that worked before B can have broken.\n2. Adds empty-response-after-tool nudges to `legacy-agent-session.ts` (\"align legacy sessions with core session recovery\") and auto-nudge in `useGeminiStream.ts` \u2014 extensions to new call sites; new tests confirm (2\u21923 `sendMessageStream` calls).\n3. Replaces the all-tools-cancelled \"manually add the function responses\" behavior with a history rollback \u2014 but `git log -S` shows that block came from #844 (pre-B), B preserved it, and C leaves B's own turn-cancelled block untouched; C frames this as optimization (\"prevent context window bloat, reduce API request volume\").\n4. `edit.ts` hardening \u2014 unrelated to B.\n\nNo behavior that worked before B is shown broken by B and repaired by C; C has no linked issues. The label is `incomplete_generalization`, with residual ambiguity vs `other_defect_in_B`, so `need_review_again` is true.\n\n{\"label\": \"incomplete_generalization\", \"p\": {\"regression\": 0.05, \"incomplete_generalization\": 0.6, \"other_defect_in_B\": 0.2, \"unrelated\": 0.15}, \"broken_behavior\": \"\", \"reason\": \"B (PR #28566, merge f47d6c6f7a13, 2026-07-31) generalized A's graceful InvalidStream handling: in geminiChat.ts it added new InvalidStreamError types (THINKING_ONLY_RESPONSE, MAX_TOKENS_EXCEEDED, SAFETY_BLOCKED, RECITATION_BLOCKED, OTHER_BLOCKED), made NO_RESPONSE_TEXT retryable (isRetryableContentError = isContentError), and INTRODUCED an 'On-Retry Nudging' mechanism that appends a nudge message to config.systemInstruction on retries (verified: git show f47d6c6f7a13 -- packages/core/src/core/geminiChat.ts). In useGeminiStream.ts it added handleInvalidStreamEvent plus a turnCancelledRef block in handleCompletedTools that appends synthetic cancellation responses to history. In legacy-agent-session.ts it only refactored Finished-event handling (finishedReason). B never touched edit.ts.\\n\\nC (PR #28934, merge 812f7a2bcf20, 2026-08-24) is a mixed 'optimization/FIX' PR with no linked issues, described as 'Related to the effort of reducing 0-text responses and optimization of CLI state management'. Its parts: (1) Refactors B's retry nudge from systemInstruction to contents via a new applyRetryNudge function (geminiChat.ts), re-applied after BeforeModel hooks modify config/contents/model, and handling the case where the last turn is a user functionResponse turn by inserting a synthetic model turn. C's stated motivation: 'This keeps the system instruction stable across retries, preserving prefix caching and avoiding redundant context token costs.' This code B itself introduced \u2014 before B there was no nudge at all, so no behaviour that worked before B could have been broken by it. I verified at C's parent (git show af687798a:packages/core/src/core/geminiChat.ts, lines ~892-923) that config is a fresh object per apiCall ({...currentGenerateContentConfig, systemInstruction: this.systemInstruction, ...}), so B's 'config.systemInstruction += nudgeMessage' did not pollute later requests \u2014 there was no contamination defect for C to repair. C's test changes (git diff af687798a 812f7a2bcf20 -- packages/core/src/core/geminiChat.test.ts) re-spec the behaviour as an improvement: test renamed to 'should append nudge message on retry when InvalidStreamError occurs without altering systemInstruction', plus new applyRetryNudge unit tests and a hook-modifiedContents test. (2) Adds empty-response-after-tool nudges to LegacyAgentProtocol (legacy-agent-session.ts: isAfterToolResponse && !hasVisibleText -> nudge and continue), which C describes as 'to align legacy sessions with core session recovery capabilities' \u2014 a new call site B did not cover; new test 'nudges the model if it returns an empty response after a tool execution' expects 3 sendMessageStream calls. (3) Adds an auto-nudge in useGeminiStream.ts (MAX_AUTO_NUDGE_ATTEMPTS=2) when a continuation query after tool execution completes with no visible text and no tool calls \u2014 again a new situation; new test 'should auto-nudge the model when tool execution succeeds but model stream is empty', and nonInteractiveCliAgentSession.test.ts changes 2->3 expected sendMessageStream calls. (4) Replaces the all-tools-cancelled behaviour 'We need to manually add the function responses to the history so the model knows the tools were cancelled' with a history rollback (historyLengthAfterUserPromptRef + setHistory(slice)). Crucially, git log -S shows that block originated in 241c40457 (#844), long before B; it existed at B's parent (git grep at d55e366f6 shows it at lines 1988-2000); B's own turn-cancelled block is NOT modified by C (git diff af687798a 812f7a2bcf20 -- useGeminiStream.ts shows only the all-cancelled branch changed); and C frames the change as optimization ('Instead of appending synthetic cancellation response turns (which polluted history and generated subsequent API requests)... prevent context window bloat, reduce API request volume'). So C redesigns pre-existing behaviour by choice, not because B broke it. (5) Filters empty parts in stripToolCallIdPrefixes to avoid Gemini API 'contains empty parts' validation errors \u2014 bundled hardening with no tie to B. (6) edit.ts error-message rewording and empty old_string fast-fail \u2014 unrelated to B (B never touched edit.ts).\\n\\nWhy not regression: for every behaviour C touches, either it never existed before B (the nudge mechanism, the auto-nudges, the legacy nudge), or it predates B and was preserved by B (the #844 synthetic-cancellation-response design, which C changes as an optimization and which C's own description never claims was broken). No linked issue reports a post-B failure. Intermediate commits between B and C touching geminiChat.ts (63c5b7477 #28607, 56f9688b3 #28700, 783f6cb49 #28801, eaa30429a #28892) are separate fixes by other authors, none attributing a problem to B (git log f47d6c6f7a13..812f7a2bcf20 -- geminiChat.ts).\\n\\nWhy not other_defect_in_B: C's changes to B's code read as an intentional re-spec for efficiency/robustness (optimization wording in C's body; tests assert the new placement as desired behaviour), not as B's nudge failing its own targeted situations.\\n\\nWhy not unrelated: C directly modifies and re-specifies B's new nudge mechanism in geminiChat.ts and extends the same empty-response/InvalidStream recovery theme B is about, so the link is substantive, not coincidental.\", \"need_review_again\": true, \"review_note\": \"Top label is only moderately confident (incomplete_generalization vs other_defect_in_B). A reviewer should check: (1) C's intent \u2014 its title says '(FIX)' while its body says 'optimizes'; without web access I could not read PR discussion, and there are no linked issues, to confirm the retry-nudge refactor (systemInstruction -> applyRetryNudge contents) was an optimization rather than a repair of a defect in B's nudge (e.g., if B's systemInstruction mutation was believed to degrade retries). (2) Whether the useGeminiStream all-tools-cancelled rollback (replacing the #844-era synthetic-cancellation-response append) was motivated by a failure introduced by one of the intermediate commits between B and C (#28607, #28700, #28801, #28892 all touched geminiChat.ts) rather than being a pure optimization \u2014 though nothing in the collected data ties that hunk to B, and B's own cancellation block was left untouched by C. (3) Whether any issue outside the collected data reported empty-response or cancellation failures after B's merge.\"}",
+ "seconds": 286.0,
+ "tokens": {
+  "input": 1369112,
+  "output": 5089,
+  "reasoning": 31753
+ },
+ "n_tool_calls": 25,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B28566__PR28934/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B28566__PR28934/input.md', 'offset': 1407}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -8 f47d6c6f7a13'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat f47d6c6f7a13'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show f47d6c6f7a13 -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show f47d6c6f7a13 -- packages/cli/src/ui/hooks/useGeminiStream.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show f47d6c6f7a13 -- packages/core/src/agent/legacy-agent-session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline f47d6c6f7a13..812f7a2bcf20 -- packages/cli/src/ui/hooks/useGeminiStream.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"turnCancelledRef.current\" -e \"Request cancelled\" d55e366f6 -- packages/cli/src/ui/hooks/useGeminiStream.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 348fc35f1 -- packages/cli/src/ui/hooks/useGeminiStream.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -3 812f7a2bcf20'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"manually add the function responses\" -e \"historyLengthAfterUserPrompt\" 812f7a2bcf20^1 -- packages/cli/src/ui/hooks/useGemi"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show af687798a:packages/cli/src/ui/hooks/useGeminiStream.ts', 'timeout': 30000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"manually add the function responses\" -e \"allDeclinableToolsCancelled\" d55e366f6 -- packages/cli/src/ui/hooks/useGeminiStre"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -5 -S \"We need to manually add the function responses to the history\" -- packages/cli/src/ui/hooks/useGeminiStream.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show af687798a:packages/core/src/core/geminiChat.ts', 'timeout': 30000}"
+  },
+  {
+   "tool": "grep",
+   "status": "completed",
+   "input": "{'pattern': 'On-Retry Nudging|systemInstruction|const config', 'path': '/Users/ngocsang/.local/share/opencode/shell/358a312f4b6a5889e6898fd58aaf506336f63314/sh_2ad53b64c001MgWT69jajDg13e.out'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/.local/share/opencode/shell/358a312f4b6a5889e6898fd58aaf506336f63314/sh_2ad53b64c001MgWT69jajDg13e.out', 'offset': 820, 'limit': 160}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" diff af687798a 812f7a2bcf20 -- packages/cli/src/ui/hooks/useGeminiStream.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" diff af687798a 812f7a2bcf20 -- packages/core/src/core/geminiChat.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline f47d6c6f7a13..812f7a2bcf20 -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline f47d6c6f7a13..812f7a2bcf20 -- packages/core/src/agent/legacy-agent-session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" diff af687798a 812f7a2bcf20 -- packages/core/src/agent/legacy-agent-session.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" diff af687798a 812f7a2bcf20 -- packages/cli/src/ui/hooks/useGeminiStream.test.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" diff af687798a 812f7a2bcf20 -- packages/cli/src/nonInteractiveCliAgentSession.test.ts'}"
+  }
+ ],
+ "error": null
+}

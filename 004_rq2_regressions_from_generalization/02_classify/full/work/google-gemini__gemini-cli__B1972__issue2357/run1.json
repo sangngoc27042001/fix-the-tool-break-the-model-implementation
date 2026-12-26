@@ -1,0 +1,168 @@
+{
+ "pair": "google-gemini__gemini-cli__B1972__issue2357",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.78,
+   "incomplete_generalization": 0.03,
+   "other_defect_in_B": 0.1,
+   "unrelated": 0.09
+  },
+  "broken_behavior": "Typing multibyte characters (e.g., Chinese via IME, or any burst of characters arriving in one stdin read) into the interactive prompt. Before B (Ink useInput), the whole chunk arrived as a single input string and was inserted in one text-buffer operation, so complete characters appeared. After B (readline-based useKeypress), characters are delivered as individual keypress events; multiple inserts in the same React tick shared a stale text-buffer state closure, so characters were dropped (issue example: typing 4 Chinese characters showed only 2) until #2504 queued buffer operations four days later.",
+  "reason": "B (PR #1972, merge commit 4fbffdf617b2, merged 2025-06-27) rewrote the prompt input path: packages/cli/src/ui/components/InputPrompt.tsx switched from Ink's useInput to a new packages/cli/src/ui/hooks/useKeypress.ts hook built on Node readline (readline.createInterface + readline.emitKeypressEvents + stdin.on('keypress')), and packages/cli/src/ui/components/shared/text-buffer.ts's handleInput signature changed to a per-key object. C is issue #2357, opened 2025-06-28, one day after B merged, titled 'Chinese/multibyte character input broken after PR #1972 (readline implementation)'. The issue explicitly reports a regression: 'The working flow (before PR #1972): Chinese Character -> Ink useInput -> Complete UTF-8 string -> Correct display'; after B 'only partial characters appear in the input field (e.g., typing 4 characters results in only 2 characters displayed)'. It names commit 4fbffdf6 as the 'Problematic commit' and gives 'git revert 4fbffdf6' as the workaround. This satisfies the regression test: the behaviour (multibyte text input at the prompt) is stated to have worked before B and fail after B, and the cause is B's replacement of the input pipeline.\n\nRepo evidence corroborates that real breakage followed B: git log over the window 2025-06-27..2025-07-12 for packages/cli/src/ui showed follow-up input fixes, most notably 3a995305c 'Fix characters being dropped in text-buffer (#2504)' (2025-07-01, author Billy Biggs \u2014 the same author as B; verified descendant of B via git log 4fbffdf617b2..3a995305c and by showing useKeypress.ts still present at that commit). git show 3a995305c -- packages/cli/src/ui/components/shared/text-buffer.ts shows the fix rewrites applyOperations to accumulate operations in an opQueue state processed sequentially in a useEffect (91 insertions/127 deletions) \u2014 the canonical fix for dropped characters caused by several synchronous insert() calls all computing from the same stale React-state closure. That race could only manifest when multiple inserts happen within one tick: pre-B, Ink's useInput delivered a whole stdin chunk as one handler call (one insert per chunk; B's own retained test comment 'Simulate pasting by calling handleInput with a string longer than 1 char' confirms multi-character strings arrived as one call), while post-B readline emits one keypress event per character, so a burst (IME commit of several characters, paste, fast typing) produced several inserts in one tick and characters were dropped. At #2504, useKeypress.ts was byte-identical to B's version (git show 3a995305c:.../useKeypress.ts), i.e., the maintainers fixed the drop without reverting or reworking B's readline pipeline.\n\nCaveats that drive need_review_again: (1) the issue's specific root-cause claim \u2014 that readline.emitKeypressEvents treats each byte as a separate keypress and splits UTF-8 \u2014 appears technically inaccurate: no UTF-8 buffering was ever added to the keypress pipeline (git log --all --grep for multibyte/Chinese/UTF-8/unicode/IME/2357 found no such fix; the only CJK-related commit, #22353 from 2026, targets a later key architecture), and the actual follow-up fix (#2504) addressed stale-state drops in text-buffer, not byte splitting. The observable symptom and the attribution to B still hold under either mechanism, but my mechanism account rests partly on my own code reading. (2) The issue body reads templated/AI-generated, it was CLOSED without a discoverable closing PR, and no commit references it, so I could not confirm how it was resolved or rule out that it is low-quality/spam. (3) I could not independently verify Ink 5.2.1 useInput's chunk-delivery behaviour or Node's readline multibyte decoding from the offline bare clone (no node_modules); the pre-B 'worked' side rests on the issue's statement plus the structural argument above.\n\nRejections: incomplete_generalization \u2014 C is an issue reporting broken behaviour, not an extension of B's repair to more providers/call sites; nothing in C generalizes A/B's escape-parsing fix. other_defect_in_B \u2014 that would require the broken behaviour to have never worked before B; C explicitly states multibyte input worked before B, and the code reading supports it (pre-B one-insert-per-chunk flow was immune to the stale-closure race that #2504 fixed); only if a reviewer established that multibyte input was already broken pre-B would this label apply. unrelated \u2014 the link is not coincidental: C names B's PR and commit verbatim and describes B's new hook; the symptom matches the #2504 follow-up.",
+  "need_review_again": true,
+  "review_note": "Verify on GitHub how issue #2357 was actually closed (fixed by #2504? duplicate? closed as stale/spam?) and whether the issue is genuine, since its body reads templated/AI-generated and its stated root cause (readline emitting one keypress per byte) conflicts with the repo history (no UTF-8 buffering was ever added; the real fix, #2504, queued text-buffer operations). Also verify independently that Ink 5.2.1's useInput delivered multi-character stdin chunks as a single handler call pre-B (the 'worked before B' side cannot be tested from the offline clone). If multibyte input was already broken before B, the label should become other_defect_in_B instead of regression."
+ },
+ "final_text": "I investigated the pair. Summary of what I found:\n\n**B (#1972, merge `4fbffdf617b2`, 2025-06-27)** replaced Ink's `useInput` in `InputPrompt.tsx` with a new `useKeypress` hook built on Node's `readline` (`readline.createInterface` + `readline.emitKeypressEvents` + `stdin.on('keypress')`), and changed `text-buffer.ts`'s `handleInput` to a per-key object signature.\n\n**C (issue #2357, opened 2025-06-28, one day after B)** explicitly reports that Chinese/multibyte input worked before B (Ink `useInput` \u2192 complete UTF-8 strings) and is broken after B (partial/missing characters), names commit `4fbffdf6` as the problematic commit, and suggests reverting B.\n\n**Repo corroboration I gathered:**\n- `git show --stat 4fbffdf617b2` and `git show 4fbffdf617b2:packages/cli/src/ui/hooks/useKeypress.ts` confirm B's new readline-based pipeline (no UTF-8 buffering).\n- `git log 4fbffdf617b2..HEAD -- .../useKeypress.ts` and a windowed log (2025-06-27\u21922025-07-12) surfaced the immediate follow-ups: `#2476` (bracketed-paste workaround for node<20) and, most tellingly, `3a995305c` \"Fix characters being dropped in text-buffer (#2504)\" (2025-07-01, by Billy Biggs \u2014 the same author as B).\n- `git show 3a995305c -- .../text-buffer.ts` shows #2504 rewrites `applyOperations` to queue ops in an `opQueue` state processed in a `useEffect` \u2014 exactly the fix for multiple synchronous `insert` calls sharing one stale React-state closure, the race that B's per-character keypress delivery exposes. At #2504, `useKeypress.ts` is still byte-identical to B's version (verified via `git show 3a995305c:.../useKeypress.ts`), so the fix was in the buffer, not the readline layer.\n- Searches (`--grep=multibyte/Chinese/2357/UTF-8/unicode/IME/non-ASCII`) found no commit referencing issue #2357 and no UTF-8 buffering ever added to the keypress pipeline. B's own test diff retains the comment \"Simulate pasting by calling handleInput with a string longer than 1 char\", evidencing that pre-B multi-character chunks arrived as a single `handleInput` call (one insert, no drop).\n\nThis is a regression report consistent with the code history, though the issue's stated root cause (readline emitting one event per byte) looks technically inaccurate \u2014 the actual fix targeted stale-state drops \u2014 and the issue body reads templated/AI-generated, so I flag it for review.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.78, \"incomplete_generalization\": 0.03, \"other_defect_in_B\": 0.1, \"unrelated\": 0.09}, \"broken_behavior\": \"Typing multibyte characters (e.g., Chinese via IME, or any burst of characters arriving in one stdin read) into the interactive prompt. Before B (Ink useInput), the whole chunk arrived as a single input string and was inserted in one text-buffer operation, so complete characters appeared. After B (readline-based useKeypress), characters are delivered as individual keypress events; multiple inserts in the same React tick shared a stale text-buffer state closure, so characters were dropped (issue example: typing 4 Chinese characters showed only 2) until #2504 queued buffer operations four days later.\", \"reason\": \"B (PR #1972, merge commit 4fbffdf617b2, merged 2025-06-27) rewrote the prompt input path: packages/cli/src/ui/components/InputPrompt.tsx switched from Ink's useInput to a new packages/cli/src/ui/hooks/useKeypress.ts hook built on Node readline (readline.createInterface + readline.emitKeypressEvents + stdin.on('keypress')), and packages/cli/src/ui/components/shared/text-buffer.ts's handleInput signature changed to a per-key object. C is issue #2357, opened 2025-06-28, one day after B merged, titled 'Chinese/multibyte character input broken after PR #1972 (readline implementation)'. The issue explicitly reports a regression: 'The working flow (before PR #1972): Chinese Character -> Ink useInput -> Complete UTF-8 string -> Correct display'; after B 'only partial characters appear in the input field (e.g., typing 4 characters results in only 2 characters displayed)'. It names commit 4fbffdf6 as the 'Problematic commit' and gives 'git revert 4fbffdf6' as the workaround. This satisfies the regression test: the behaviour (multibyte text input at the prompt) is stated to have worked before B and fail after B, and the cause is B's replacement of the input pipeline.\\n\\nRepo evidence corroborates that real breakage followed B: git log over the window 2025-06-27..2025-07-12 for packages/cli/src/ui showed follow-up input fixes, most notably 3a995305c 'Fix characters being dropped in text-buffer (#2504)' (2025-07-01, author Billy Biggs \u2014 the same author as B; verified descendant of B via git log 4fbffdf617b2..3a995305c and by showing useKeypress.ts still present at that commit). git show 3a995305c -- packages/cli/src/ui/components/shared/text-buffer.ts shows the fix rewrites applyOperations to accumulate operations in an opQueue state processed sequentially in a useEffect (91 insertions/127 deletions) \u2014 the canonical fix for dropped characters caused by several synchronous insert() calls all computing from the same stale React-state closure. That race could only manifest when multiple inserts happen within one tick: pre-B, Ink's useInput delivered a whole stdin chunk as one handler call (one insert per chunk; B's own retained test comment 'Simulate pasting by calling handleInput with a string longer than 1 char' confirms multi-character strings arrived as one call), while post-B readline emits one keypress event per character, so a burst (IME commit of several characters, paste, fast typing) produced several inserts in one tick and characters were dropped. At #2504, useKeypress.ts was byte-identical to B's version (git show 3a995305c:.../useKeypress.ts), i.e., the maintainers fixed the drop without reverting or reworking B's readline pipeline.\\n\\nCaveats that drive need_review_again: (1) the issue's specific root-cause claim \u2014 that readline.emitKeypressEvents treats each byte as a separate keypress and splits UTF-8 \u2014 appears technically inaccurate: no UTF-8 buffering was ever added to the keypress pipeline (git log --all --grep for multibyte/Chinese/UTF-8/unicode/IME/2357 found no such fix; the only CJK-related commit, #22353 from 2026, targets a later key architecture), and the actual follow-up fix (#2504) addressed stale-state drops in text-buffer, not byte splitting. The observable symptom and the attribution to B still hold under either mechanism, but my mechanism account rests partly on my own code reading. (2) The issue body reads templated/AI-generated, it was CLOSED without a discoverable closing PR, and no commit references it, so I could not confirm how it was resolved or rule out that it is low-quality/spam. (3) I could not independently verify Ink 5.2.1 useInput's chunk-delivery behaviour or Node's readline multibyte decoding from the offline bare clone (no node_modules); the pre-B 'worked' side rests on the issue's statement plus the structural argument above.\\n\\nRejections: incomplete_generalization \u2014 C is an issue reporting broken behaviour, not an extension of B's repair to more providers/call sites; nothing in C generalizes A/B's escape-parsing fix. other_defect_in_B \u2014 that would require the broken behaviour to have never worked before B; C explicitly states multibyte input worked before B, and the code reading supports it (pre-B one-insert-per-chunk flow was immune to the stale-closure race that #2504 fixed); only if a reviewer established that multibyte input was already broken pre-B would this label apply. unrelated \u2014 the link is not coincidental: C names B's PR and commit verbatim and describes B's new hook; the symptom matches the #2504 follow-up.\", \"need_review_again\": true, \"review_note\": \"Verify on GitHub how issue #2357 was actually closed (fixed by #2504? duplicate? closed as stale/spam?) and whether the issue is genuine, since its body reads templated/AI-generated and its stated root cause (readline emitting one keypress per byte) conflicts with the repo history (no UTF-8 buffering was ever added; the real fix, #2504, queued text-buffer operations). Also verify independently that Ink 5.2.1's useInput delivered multi-character stdin chunks as a single handler call pre-B (the 'worked before B' side cannot be tested from the offline clone). If multibyte input was already broken before B, the label should become other_defect_in_B instead of regression.\"}",
+ "seconds": 295.2,
+ "tokens": {
+  "input": 1080763,
+  "output": 4681,
+  "reasoning": 30436
+ },
+ "n_tool_calls": 28,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B1972__issue2357/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log -n 5 --oneline 4fbffdf617b2'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 4fbffdf617b2'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 4fbffdf617b2:packages/cli/src/ui/hooks/useKeypress.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 30 --all --grep=multibyte'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 20 4fbffdf617b2..HEAD -- packages/cli/src/ui/hooks/useKeypress.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 30 --all --grep=2357'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 30 --all --grep=UTF-8'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 40 4fbffdf617b2..HEAD -- packages/cli/src/ui/components/InputPrompt.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 30 --all --grep=Chinese'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 30 --all --grep=\"input method\" -i'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 30 --all --grep=unicode -i'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 24933a90d'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --since=2025-06-27 --until=2025-07-20 --all -- packages/cli/src/ui/hooks/ packages/cli/src/ui/components/InputPrompt.tsx"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 3a995305c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 3a995305c -- packages/cli/src/ui/components/shared/text-buffer.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" ls-tree 3a995305c --name-only'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 15 --all --grep=dropped -i'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 4fbffdf617b2:packages/cli/package.json'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --since=2025-06-27 --until=2025-07-12 --first-parent main -- packages/cli/src/ui'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show ab66e3a24'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 20 --all --grep=IME -i'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 20 --all --grep=non-ASCII -i'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -A 3 -e \\'\"node_modules/ink\"\\' 4fbffdf617b2 -- package-lock.json'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 4fbffdf617b2 -- packages/cli/src/ui/components/shared/text-buffer.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -A 20 -e \\'\"node_modules/ink\"\\' 4fbffdf617b2 -- package-lock.json'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 8 4fbffdf617b2..3a995305c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 3a995305c:packages/cli/src/ui/hooks/useKeypress.ts'}"
+  }
+ ],
+ "error": null
+}

@@ -1,0 +1,113 @@
+{
+ "pair": "QwenLM__qwen-code__B5038__PR9436",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.9,
+   "incomplete_generalization": 0.03,
+   "other_defect_in_B": 0.05,
+   "unrelated": 0.02
+  },
+  "broken_behavior": "Input/situation: an OpenAI-compatible provider whose tool-call ids are only unique within a single response (e.g. `{name}_{index}` ids like `run_shell_command_0` whose index restarts at 0 every round), emitting a different command/arguments each round. Before B (with A #5107's normalization in place), each round's call executed normally: the cross-turn reused raw id was suffixed (`__qwen_dup_N`) and treated as a fresh local call. After B (#5038), the second round's fresh call was misclassified as a replay of the already-handled provider id: it was suppressed with the synthetic `Duplicate provider tool call id ... was already handled` error and never executed; with the later #5657 breaker the run was halted outright by round 3. C (#9436) restores execution of these fresh different-args calls while keeping same-id+same-args replay protection.",
+  "reason": "What B changed: PR B (#5038, merge/squash commit d0a3cd65baee, 2026-06-18, parent 716d221c0b0a) added provider-tool-call-id deduplication at dispatch time across all four entry points (non-interactive CLI, TUI stream, subagent runtime/AgentCore, ACP Session). It seeded `handledProviderToolCallIds` from `geminiClient.getHistoryFunctionResponseIds()` and suppressed any incoming call whose `providerCallId` was already handled, answering it with a synthetic `createDuplicateProviderToolCallResponse` instead of executing it. Matching was id-only. Verified in the clone: `git grep -n -e findRepeatedDuplicateProviderToolCall -e createDuplicateProviderToolCallResponse -e handledProviderToolCallIds 716d221c0b0a -- packages` returned nothing (exit 1), while the same grep at d0a3cd65baee shows the mechanism in nonInteractiveCli.ts:759-808, Session.ts:3208-3282, useGeminiStream.ts:434-1754, agent-core.ts:664-1229. B's own body states the new behavior: 'When the model/provider returns the same tool-call ID more than once, the first call executes normally and later duplicates are answered with a synthetic tool result'.\n\nWhat the code did before B: at B's parent (after A #5107, merged 2026-06-14 as c08bfaf325), `normalizeModelToolCallIds` in packages/core/src/core/toolCallIdUtils.ts dropped only same-turn duplicate ids and suffixes cross-turn reused ids ('Suffixing cross-turn duplicate functionCall id=... normalizedId=...'), treating them as fresh local calls that execute. There was no provider-id concept at all at dispatch (`git grep -n -e providerCallId -e getProviderToolCallId 716d221c0b0a -- packages/cli/src/nonInteractiveCli.ts packages/core/src/agents/runtime/agent-core.ts packages/core/src/core/turn.ts` returned nothing). A's description confirms this design: 'treating cross-turn reused raw ids as new local calls with unique suffixed ids'. So for a provider emitting `{name}_{index}` ids that restart each round with different arguments, every call executed before B.\n\nWhat C changes and why: C (#9436, 4b77a6e47201, 2026-08-19, parent 872dd614f79b) makes replay detection argument-aware: a call is a replay only if the provider id matches AND a canonical (name, args) fingerprint matches (`isReplayOfHandledToolCall` in toolCallIdUtils.ts); an id collision with different arguments is a fresh call and executes under the suffixed id 'that normalization already assigns'. C replaces B's `handledProviderToolCallIds` sets/maps with fingerprint maps at all four entry points and changes `findRepeatedDuplicateProviderToolCall`'s predicate parameter. C's body explicitly identifies the broken behavior as a false positive of the id-only guard (B's mechanism): 'With id-only matching, a fresh call that happened to reuse an old id was misclassified as a replay: the second collision received the synthetic duplicate error and the third killed the whole turn via the circuit breaker, so once a model entered this mode every turn died by round three', and C's before/after evidence: 'Before (qwen 0.21.13 ...): round 2's fresh command was answered with Duplicate provider tool call id ..., round 3 halted the run ... the round-2/3 commands never executed.' C lists '#5014, #5038, #5657' as related history.\n\nAttribution check: the suppression of valid fresh calls (round 2's command answered with a duplicate error instead of executing) is caused solely by B, which introduced id-only matching; it existed at B and is what C removes. The round-3 run-halt aggravator came from #5657 (7bd7eaa30d, 'fix(cli): stop repeated duplicate provider responses', 2026-06-25, which added `findRepeatedDuplicateProviderToolCall` \u2014 verified absent at d0a3cd65baee), and #9435 (577f719130) made the daemon halt visible; these do not change the core regression, since even before #5657 B stopped a previously-executing valid call from executing.\n\nWhy other labels are rejected: not `incomplete_generalization` \u2014 C does not extend B's repair to more providers/call sites (all four entry points already had B's guard); it narrows/fixes the matching criterion. Not `other_defect_in_B` \u2014 that label requires the broken behavior to have never worked before B, but the different-args id-reuse input executed fine before B by A's explicit design (verified in toolCallIdUtils.ts at 716d221c0b0a). Not `unrelated` \u2014 C modifies exactly B's guard code (the `handledProviderToolCallIds` sites B introduced) and changes behavior.\n\nGit commands run: log -1 --format for both merge commits (both squash, single parent); grep for the guard symbols at 716d221c0b0a (absent) and d0a3cd65baee (present); show 716d221c0b0a:packages/core/src/core/toolCallIdUtils.ts (suffixing logic); log --all --grep for #5107, #5657, #9435; show --stat 7bd7eaa30d (#5657 added the breaker); grep for providerCallId at 716d221c0b0a (absent).",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I have all the evidence I need. Let me summarize my analysis:\n\n**Timeline verified from the clone:**\n\n1. **Pre-B** (B's parent `716d221c0b0a`, after A #5107 merged 2026-06-14): `normalizeModelToolCallIds` in `packages/core/src/core/toolCallIdUtils.ts` drops same-turn duplicate ids but **suffixes cross-turn reused ids** (`__qwen_dup_N`) so they execute as fresh local calls. There was **no** provider-id concept at dispatch: `git grep providerCallId/getProviderToolCallId` at `716d221c0b0a` in `nonInteractiveCli.ts`, `agent-core.ts`, `turn.ts` \u2192 no matches; `handledProviderToolCallIds`/`createDuplicateProviderToolCallResponse` absent from all of `packages/`. So a provider emitting ids like `run_shell_command_0` whose index restarts each round had **every call executed**.\n\n2. **B (#5038, `d0a3cd65baee`, 2026-06-18)**: introduced id-only provider dedup at all four entry points (`nonInteractiveCli.ts:759-808`, `Session.ts:3208-3282`, `useGeminiStream.ts:434-1754`, `agent-core.ts:664-1229`): `handledProviderToolCallIds` seeded from history response ids; any call whose `providerCallId` is already handled \u2192 suppressed with a synthetic `createDuplicateProviderToolCallResponse` error, never executed. Verified these symbols are absent at B's parent and present at B.\n\n3. **#5657 (`7bd7eaa30d`, 2026-06-25)** added the repeated-duplicate circuit breaker (`findRepeatedDuplicateProviderToolCall`, absent at B), so a model reusing an id every round died by round 3.\n\n4. **C (#9436, `4b77a6e47201`, 2026-08-19)** makes replay detection argument-aware (id + name/args fingerprint), restoring execution of fresh different-args calls \"under the unique suffixed id that normalization already assigns\" \u2014 i.e., restoring pre-B behavior for that input while keeping same-id+same-args (#5014) protection.\n\nThis is the canonical regression form: B's new id-only trigger now catches valid inputs (fresh calls that legitimately reuse a per-response-restarting id) that executed before B.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.9, \"incomplete_generalization\": 0.03, \"other_defect_in_B\": 0.05, \"unrelated\": 0.02}, \"broken_behavior\": \"Input/situation: an OpenAI-compatible provider whose tool-call ids are only unique within a single response (e.g. `{name}_{index}` ids like `run_shell_command_0` whose index restarts at 0 every round), emitting a different command/arguments each round. Before B (with A #5107's normalization in place), each round's call executed normally: the cross-turn reused raw id was suffixed (`__qwen_dup_N`) and treated as a fresh local call. After B (#5038), the second round's fresh call was misclassified as a replay of the already-handled provider id: it was suppressed with the synthetic `Duplicate provider tool call id ... was already handled` error and never executed; with the later #5657 breaker the run was halted outright by round 3. C (#9436) restores execution of these fresh different-args calls while keeping same-id+same-args replay protection.\", \"reason\": \"What B changed: PR B (#5038, merge/squash commit d0a3cd65baee, 2026-06-18, parent 716d221c0b0a) added provider-tool-call-id deduplication at dispatch time across all four entry points (non-interactive CLI, TUI stream, subagent runtime/AgentCore, ACP Session). It seeded `handledProviderToolCallIds` from `geminiClient.getHistoryFunctionResponseIds()` and suppressed any incoming call whose `providerCallId` was already handled, answering it with a synthetic `createDuplicateProviderToolCallResponse` instead of executing it. Matching was id-only. Verified in the clone: `git grep -n -e findRepeatedDuplicateProviderToolCall -e createDuplicateProviderToolCallResponse -e handledProviderToolCallIds 716d221c0b0a -- packages` returned nothing (exit 1), while the same grep at d0a3cd65baee shows the mechanism in nonInteractiveCli.ts:759-808, Session.ts:3208-3282, useGeminiStream.ts:434-1754, agent-core.ts:664-1229. B's own body states the new behavior: 'When the model/provider returns the same tool-call ID more than once, the first call executes normally and later duplicates are answered with a synthetic tool result'.\\n\\nWhat the code did before B: at B's parent (after A #5107, merged 2026-06-14 as c08bfaf325), `normalizeModelToolCallIds` in packages/core/src/core/toolCallIdUtils.ts dropped only same-turn duplicate ids and suffixes cross-turn reused ids ('Suffixing cross-turn duplicate functionCall id=... normalizedId=...'), treating them as fresh local calls that execute. There was no provider-id concept at all at dispatch (`git grep -n -e providerCallId -e getProviderToolCallId 716d221c0b0a -- packages/cli/src/nonInteractiveCli.ts packages/core/src/agents/runtime/agent-core.ts packages/core/src/core/turn.ts` returned nothing). A's description confirms this design: 'treating cross-turn reused raw ids as new local calls with unique suffixed ids'. So for a provider emitting `{name}_{index}` ids that restart each round with different arguments, every call executed before B.\\n\\nWhat C changes and why: C (#9436, 4b77a6e47201, 2026-08-19, parent 872dd614f79b) makes replay detection argument-aware: a call is a replay only if the provider id matches AND a canonical (name, args) fingerprint matches (`isReplayOfHandledToolCall` in toolCallIdUtils.ts); an id collision with different arguments is a fresh call and executes under the suffixed id 'that normalization already assigns'. C replaces B's `handledProviderToolCallIds` sets/maps with fingerprint maps at all four entry points and changes `findRepeatedDuplicateProviderToolCall`'s predicate parameter. C's body explicitly identifies the broken behavior as a false positive of the id-only guard (B's mechanism): 'With id-only matching, a fresh call that happened to reuse an old id was misclassified as a replay: the second collision received the synthetic duplicate error and the third killed the whole turn via the circuit breaker, so once a model entered this mode every turn died by round three', and C's before/after evidence: 'Before (qwen 0.21.13 ...): round 2's fresh command was answered with Duplicate provider tool call id ..., round 3 halted the run ... the round-2/3 commands never executed.' C lists '#5014, #5038, #5657' as related history.\\n\\nAttribution check: the suppression of valid fresh calls (round 2's command answered with a duplicate error instead of executing) is caused solely by B, which introduced id-only matching; it existed at B and is what C removes. The round-3 run-halt aggravator came from #5657 (7bd7eaa30d, 'fix(cli): stop repeated duplicate provider responses', 2026-06-25, which added `findRepeatedDuplicateProviderToolCall` \u2014 verified absent at d0a3cd65baee), and #9435 (577f719130) made the daemon halt visible; these do not change the core regression, since even before #5657 B stopped a previously-executing valid call from executing.\\n\\nWhy other labels are rejected: not `incomplete_generalization` \u2014 C does not extend B's repair to more providers/call sites (all four entry points already had B's guard); it narrows/fixes the matching criterion. Not `other_defect_in_B` \u2014 that label requires the broken behavior to have never worked before B, but the different-args id-reuse input executed fine before B by A's explicit design (verified in toolCallIdUtils.ts at 716d221c0b0a). Not `unrelated` \u2014 C modifies exactly B's guard code (the `handledProviderToolCallIds` sites B introduced) and changes behavior.\\n\\nGit commands run: log -1 --format for both merge commits (both squash, single parent); grep for the guard symbols at 716d221c0b0a (absent) and d0a3cd65baee (present); show 716d221c0b0a:packages/core/src/core/toolCallIdUtils.ts (suffixing logic); log --all --grep for #5107, #5657, #9435; show --stat 7bd7eaa30d (#5657 added the breaker); grep for providerCallId at 716d221c0b0a (absent).\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 190.7,
+ "tokens": {
+  "input": 500936,
+  "output": 4038,
+  "reasoning": 18345
+ },
+ "n_tool_calls": 17,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B5038__PR9436/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B5038__PR9436/input.md', 'offset': 1112}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log -1 --format=\"%H %P %s\" d0a3cd65baee'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log -1 --format=\"%H %P %s\" 4b77a6e47201'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"findRepeatedDuplicateProviderToolCall\" -e \"createDuplicateProviderToolCallResponse\" -e \"handledProviderToolCallIds\" 716d221c0b0a -"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --all --oneline --grep \"Repair duplicate tool call IDs\" -n 5'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log -1 --format=\"%H %ad %s\" --date=short c08bfaf325'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"findRepeatedDuplicateProviderToolCall\" -e \"createDuplicateProviderToolCallResponse\" -e \"handledProviderToolCallIds\" d0a3cd65baee -"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"__qwen_dup\" -e \"reused\" 716d221c0b0a -- packages/core/src/core/toolCallIdUtils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --all --oneline -S \"findRepeatedDuplicateProviderToolCall\" -n 8'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"findRepeatedDuplicateProviderToolCall\" -e \"global_tool_call_duplicate\" 872dd614f79b -- packages/core/src/core/turn.ts packages/cor"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"findRepeatedDuplicateProviderToolCall\" -e \"global_tool_call_duplicate\" d0a3cd65baee -- packages'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 716d221c0b0a:packages/core/src/core/toolCallIdUtils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --all --oneline --grep \"5657\" -n 5'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"handledProviderToolCallIds\" -e \"createDuplicateProviderToolCallResponse\" d0a3cd65baee -- packages/cli/src/acp-integration/session/"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 7bd7eaa30d'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"providerCallId\" -e \"getProviderToolCallId\" 716d221c0b0a -- packages/cli/src/nonInteractiveCli.ts packages/core/src/agents/runtime/"
+  }
+ ],
+ "error": null
+}

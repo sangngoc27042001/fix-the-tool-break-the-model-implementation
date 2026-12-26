@@ -1,0 +1,63 @@
+{
+ "pair": "google-gemini__gemini-cli__B21487__PR21984",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.95,
+   "incomplete_generalization": 0.03,
+   "other_defect_in_B": 0.01,
+   "unrelated": 0.01
+  },
+  "broken_behavior": "On Windows, launching gemini with an IDE connection config containing a workspace path for which fs.realpathSync throws EISDIR (e.g. 'C:'). Before B, resolveToRealPath caught all errors from fs.realpathSync and returned the sanitized path, so the CLI launched normally. After B, the new robustRealpath helper only handles ENOENT and re-throws EISDIR, so gemini crashes at startup with 'An unexpected critical error occurred: Error: EISDIR: illegal operation on a directory, lstat 'C:'' (issue #21975, gemini 0.33.0).",
+  "reason": "B (PR #21487, squash commit 7837194ab54f, merged 2026-03-09) fixed symlink resolution for non-existent paths: it replaced the body of resolveToRealPath in packages/core/src/utils/paths.ts. Before B (verified with 'git show 7837194ab54f -- packages/core/src/utils/paths.ts' and the G- code in input.md), resolveToRealPath was: try { return fs.realpathSync(resolvedPath); } catch (_e) { return resolvedPath; } \u2014 a catch-all that swallowed ANY filesystem error and returned the sanitized path; it could never throw. B replaced this with 'return robustRealpath(path.resolve(resolvedPath));' where robustRealpath catches only errors with code 'ENOENT' (recursively resolving symlinked parents) and executes 'throw e' for every other error code.\n\nThe crashing call path existed before B: 'git grep -n -e resolveToRealPath -e validateWorkspacePath 7837194ab54f^ -- packages/core/src/ide/ide-connection-utils.ts' shows that at B's parent commit, ide-connection-utils.ts already imported resolveToRealPath and used it in validateWorkspacePath ('.map((p) => resolveToRealPath(p))' at line 56), invoked from getConnectionConfigFromFile at CLI startup. With the old catch-all, an EISDIR error from realpathSync on such a path was silently swallowed and the CLI launched normally.\n\nC (PR #21984, commit 41f1ea4672ff, merged 2026-03-11) changes robustRealpath's condition from 'e.code === 'ENOENT'' to '(e.code === 'ENOENT' || e.code === 'EISDIR')' in both the main catch and the nested lstat-error check (verified with 'git show 41f1ea4672ff -- packages/core/src/utils/paths.ts'), so EISDIR now follows the same parent-resolution fallback as ENOENT instead of being re-thrown. C's description states: 'On Windows, fs.realpathSync can sometimes throw EISDIR instead of ENOENT for certain paths... This PR ensures robustRealpath handles EISDIR similarly to ENOENT.' The linked issue #21975 ('error when launching gemini cli from any terminal', gemini 0.33.0 \u2014 a version containing B) reports a hard startup crash: 'An unexpected critical error occurred:Error: EISDIR: illegal operation on a directory, lstat 'C:'' with stack trace 'at Module.realpathSync ... at robustRealpath (.../utils/paths.js:320) at resolveToRealPath ... at validateWorkspacePath ... at getConnectionConfigFromFile'. robustRealpath exists only after B; before B the same input hit the catch-all and returned a path without crashing. So a behaviour that worked before B (launching gemini on those Windows machines) fails after B specifically because of B's narrowed error handling, and C restores the pre-B non-crashing behaviour. This is a regression (also matching rule 7: an input handled without crashing before B \u2014 via fallback \u2014 now crashes under B's code).\n\nRejections: incomplete_generalization is rejected because C does not merely extend B's repair to a new situation that never worked; it restores behaviour that worked before B (the old catch-all swallowed EISDIR), which is the defining test for regression. other_defect_in_B is rejected for the same reason \u2014 the broken behaviour (launching with such a path) worked before B, so it is not a defect only in B's new code for never-working inputs; note also B's targeted situation (ENOENT with symlinked parents) was handled correctly by B. unrelated is rejected because C directly modifies the function B introduced and fixes the crash B's re-throw causes.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I have all the evidence I need. Let me summarize the analysis:\n\n**B (#21487, `7837194ab`)**: Rewrote `resolveToRealPath` in `packages/core/src/utils/paths.ts`. Before B, it wrapped `fs.realpathSync` in a **catch-all** that returned the sanitized path on *any* error \u2014 it could never throw. B replaced this with the new `robustRealpath` helper, which handles only `ENOENT` (recursively resolving symlinked parents for non-existent paths) and **re-throws every other error** (`throw e`).\n\n**The crash path existed before B**: `git grep` at `7837194ab54f^` shows `ide-connection-utils.ts` already had `validateWorkspacePath` calling `resolveToRealPath` on each workspace path at startup (line 56). With the old catch-all, an `EISDIR` from `realpathSync` was silently swallowed.\n\n**C (#21984, `41f1ea467`)**: Extends the catch condition in B's `robustRealpath` from `ENOENT` to `ENOENT || EISDIR` (both in the main catch and the lstat-error check). Issue #21975 reports that after B shipped (v0.33.0), `gemini` crashed **at launch** on Windows with `Error: EISDIR: illegal operation on a directory, lstat 'C:'`, with a stack trace running through `robustRealpath` \u2192 `resolveToRealPath` \u2192 `validateWorkspacePath` \u2192 `getConnectionConfigFromFile` \u2014 a function that only exists after B. Before B, the identical input was handled (error swallowed, path returned) and the CLI launched normally. C restores that behavior.\n\nThis matches the regression definition exactly (\"worked before B, broken after B, because of B\"; rule 7's \"handled without crashing before B, even by falling back\"). It is not `incomplete_generalization` because something that previously worked (launching on those Windows machines) was broken by B's dropped catch-all, not merely a situation B failed to cover. It is not `other_defect_in_B` because the failing behaviour (launching with such a path) *did* work before B.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.95, \"incomplete_generalization\": 0.03, \"other_defect_in_B\": 0.01, \"unrelated\": 0.01}, \"broken_behavior\": \"On Windows, launching gemini with an IDE connection config containing a workspace path for which fs.realpathSync throws EISDIR (e.g. 'C:'). Before B, resolveToRealPath caught all errors from fs.realpathSync and returned the sanitized path, so the CLI launched normally. After B, the new robustRealpath helper only handles ENOENT and re-throws EISDIR, so gemini crashes at startup with 'An unexpected critical error occurred: Error: EISDIR: illegal operation on a directory, lstat 'C:'' (issue #21975, gemini 0.33.0).\", \"reason\": \"B (PR #21487, squash commit 7837194ab54f, merged 2026-03-09) fixed symlink resolution for non-existent paths: it replaced the body of resolveToRealPath in packages/core/src/utils/paths.ts. Before B (verified with 'git show 7837194ab54f -- packages/core/src/utils/paths.ts' and the G- code in input.md), resolveToRealPath was: try { return fs.realpathSync(resolvedPath); } catch (_e) { return resolvedPath; } \u2014 a catch-all that swallowed ANY filesystem error and returned the sanitized path; it could never throw. B replaced this with 'return robustRealpath(path.resolve(resolvedPath));' where robustRealpath catches only errors with code 'ENOENT' (recursively resolving symlinked parents) and executes 'throw e' for every other error code.\\n\\nThe crashing call path existed before B: 'git grep -n -e resolveToRealPath -e validateWorkspacePath 7837194ab54f^ -- packages/core/src/ide/ide-connection-utils.ts' shows that at B's parent commit, ide-connection-utils.ts already imported resolveToRealPath and used it in validateWorkspacePath ('.map((p) => resolveToRealPath(p))' at line 56), invoked from getConnectionConfigFromFile at CLI startup. With the old catch-all, an EISDIR error from realpathSync on such a path was silently swallowed and the CLI launched normally.\\n\\nC (PR #21984, commit 41f1ea4672ff, merged 2026-03-11) changes robustRealpath's condition from 'e.code === 'ENOENT'' to '(e.code === 'ENOENT' || e.code === 'EISDIR')' in both the main catch and the nested lstat-error check (verified with 'git show 41f1ea4672ff -- packages/core/src/utils/paths.ts'), so EISDIR now follows the same parent-resolution fallback as ENOENT instead of being re-thrown. C's description states: 'On Windows, fs.realpathSync can sometimes throw EISDIR instead of ENOENT for certain paths... This PR ensures robustRealpath handles EISDIR similarly to ENOENT.' The linked issue #21975 ('error when launching gemini cli from any terminal', gemini 0.33.0 \u2014 a version containing B) reports a hard startup crash: 'An unexpected critical error occurred:Error: EISDIR: illegal operation on a directory, lstat 'C:'' with stack trace 'at Module.realpathSync ... at robustRealpath (.../utils/paths.js:320) at resolveToRealPath ... at validateWorkspacePath ... at getConnectionConfigFromFile'. robustRealpath exists only after B; before B the same input hit the catch-all and returned a path without crashing. So a behaviour that worked before B (launching gemini on those Windows machines) fails after B specifically because of B's narrowed error handling, and C restores the pre-B non-crashing behaviour. This is a regression (also matching rule 7: an input handled without crashing before B \u2014 via fallback \u2014 now crashes under B's code).\\n\\nRejections: incomplete_generalization is rejected because C does not merely extend B's repair to a new situation that never worked; it restores behaviour that worked before B (the old catch-all swallowed EISDIR), which is the defining test for regression. other_defect_in_B is rejected for the same reason \u2014 the broken behaviour (launching with such a path) worked before B, so it is not a defect only in B's new code for never-working inputs; note also B's targeted situation (ENOENT with symlinked parents) was handled correctly by B. unrelated is rejected because C directly modifies the function B introduced and fixes the crash B's re-throw causes.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 57.7,
+ "tokens": {
+  "input": 125678,
+  "output": 2185,
+  "reasoning": 5016
+ },
+ "n_tool_calls": 7,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B21487__PR21984/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat --oneline 7837194ab54f'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat --oneline 41f1ea4672ff'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 7837194ab54f -- packages/core/src/utils/paths.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e resolveToRealPath -e validateWorkspacePath 7837194ab54f^ -- packages/core/src/ide/ide-connection-utils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 41f1ea4672ff -- packages/core/src/utils/paths.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 6 41f1ea4672ff -- packages/core/src/utils/paths.ts'}"
+  }
+ ],
+ "error": null
+}

@@ -1,0 +1,88 @@
+{
+ "pair": "anomalyco__opencode__B16069__issue20527",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.7,
+   "incomplete_generalization": 0.24,
+   "other_defect_in_B": 0.03,
+   "unrelated": 0.03
+  },
+  "broken_behavior": "On Windows with no SHELL env var set, an agent uses the 'bash' tool to run POSIX-style commands (e.g. `tail` to filter compile output). Before B the tool ran in a POSIX shell (git-bash via A's fallback), so such commands executed successfully. After B, Shell.acceptable()/select() prefers pwsh/powershell found on PATH \u2014 powershell.exe is present on every Windows install \u2014 so the same commands run in Windows PowerShell and fail, while the tool name and description still say 'Executes a given bash command...', leaving the agent confused and repeatedly emitting failing POSIX commands.",
+  "reason": "B = PR #16069 (merge b2343700807e, 2026-03-30) generalized A's (#5455) Windows shell handling into 'first-class pwsh/powershell support'. Code evidence: in packages/opencode/src/shell/shell.ts, pre-B `acceptable` returned SHELL or fallback() (win32 fallback = OPENCODE_GIT_BASH_PATH -> git -> bash.exe -> COMSPEC/cmd.exe, i.e. git-bash in practice); post-B `select(file)` on win32 calls pick() which returns Bun.which('pwsh') || Bun.which('powershell') before fallback(). Because powershell.exe ships with Windows and is on PATH, the effective default shell for Windows users silently switched from git-bash to PowerShell. B's only prompt change (git show b2343700807e -- packages/opencode/src/tool/bash.txt) added 'Be aware: OS: ${os}, Shell: ${shell}' and a ${chaining} placeholder; the first line 'Executes a given bash command...' and all bash-centric guidance were untouched (confirmed against b2343700807e^:packages/opencode/src/tool/bash.txt). C = issue #20527 (opened 2026-04-01, 2 days after B, CLOSED, no closing PR found) reports exactly the consequence: 'After PR #16069, on Windows, my agent is still proactively using tail to filter the compile result, even with newly created sessions'; the agent 'is at least somewhat aware of it's using PowerShell, not Bash, but still frequently forgets'; hypotheses include the tool still being called bash with the prompt saying 'Executes a given bash command...' (verified true of post-B bash.txt); the undocumented env-var workaround 'works'; and the request 'Please optimize the prompts for PowerShell, or just revert to use git bash by default.' This names a behaviour that worked before B (agent-issued tail/POSIX commands executing on Windows via git-bash) and fails after B (they run in PowerShell and error, with a bash-centric prompt keeping the agent emitting them), because of B's default-shell switch \u2014 a regression under the rubric and its rule 7 (old input handled before B now errors). Corroborating history: git log over bash.txt shows later PR #20602 (141f33d24b, 2026-04-27, 'configurable shell selection + desktop settings UI') \u2014 its shell.ts diff keeps PowerShell first on Windows (win()[0] over [pwsh, powershell, gitbash, COMSPEC]) but makes selection configurable, answering the 'undocumented env var / default' complaint \u2014 and PR #20039 (3f459819ba, 2026-05-03, 'refactor bash tool with shell-aware prompts for bash, pwsh+powershell, and cmd'), which finally made prompts shell-aware. git log --all --grep=20527 returned nothing, so no commit names the issue. Rejected labels: incomplete_generalization would require that nothing working before B broke, but the reporter's tail-filtering workflow did break (and the issue even offers reverting B's default as a fix; per rule 5 mixed extend+repair -> regression); other_defect_in_B fails because the broken behaviour (POSIX commands working on Windows) worked before B, and the complaint is not about a bug in B's new PowerShell launch/parse code; unrelated fails because C explicitly names PR #16069 and describes post-B behaviour.",
+  "need_review_again": true,
+  "review_note": "Two uncertainties: (1) the claim that the reporter's pre-B shell was git-bash (so `tail` worked) is my inference from A's fallback code in shell.ts plus the reporter's request to 'revert to use git bash by default'; the issue never states it explicitly \u2014 a reviewer should check the issue's screenshots and the PR #16069 comment about the undocumented env var (issuecomment-4152745910). (2) The issue's primary ask is optimizing the PowerShell prompt (an extension of B's support), so a reasonable coder could label it incomplete_generalization if they do not count B's intentional default-shell switch (with an unchanged 'bash' description) as breaking previously-working behaviour; the regression label rests on that switch silently routing old POSIX inputs into PowerShell where they error. Also note the issue was closed with no linked PR; the likely closers are #20602 and/or #20039, which a reviewer could verify on GitHub."
+ },
+ "final_text": "## Analysis\n\n**What B changed (merge `b2343700807e`, \"feat(windows): add first-class pwsh/powershell support\"):**\n- In `packages/opencode/src/shell/shell.ts`, B replaced A's simple `acceptable`/`fallback` logic with `select()`: on Windows, if `SHELL` is unset, it now prefers `pwsh`/`powershell` found on PATH (`pick()`) before falling back to git-bash/COMSPEC. Since `powershell.exe` ships with every Windows 10/11 install and is on PATH, this **silently switched the default shell for Windows users from git-bash to Windows PowerShell**.\n- In `packages/opencode/src/tool/bash.txt` (verified via `git show b2345700... -- bash.txt` and the pre-B version), B only added a \"Be aware: OS: ${os}, Shell: ${shell}\" line and a `${chaining}` placeholder. The first line still reads \"Executes a given bash command\u2026\" and the rest of the prompt remains bash-centric \u2014 exactly the issue's hypothesis 1.\n\n**What C (issue #20527) reports:** \"After PR #16069, on Windows, my agent is still proactively using `tail` to filter the compile result, even with newly created sessions\u2026 the agent is at least somewhat aware of it's using PowerShell, not Bash, but still frequently forgets\u2026 Please optimize the prompts for PowerShell, **or just revert to use git bash by default**.\" The reporter explicitly attributes the problem to B and asks to undo B's default.\n\n**Regression test:** Before B, a Windows user without `SHELL` set got git-bash (A's fallback: `OPENCODE_GIT_BASH_PATH` \u2192 git \u2192 `bash.exe` \u2192 COMSPEC), so agent-issued POSIX commands like `tail` executed fine. After B, the same commands run in PowerShell and fail, while the tool is still named/described as \"bash\", so the agent keeps emitting them. This is a named behaviour that worked before B and fails after B because of B's change (also fits rubric rule 7 \u2014 an old input that was handled now errors).\n\n**Corroboration:** Follow-up PRs confirm maintainers treated this as a real consequence of B: #20602 (Apr 27, \"configurable shell selection + desktop settings UI\" \u2014 kept PowerShell first on Windows via `win()[0]` but made selection configurable, answering the \"undocumented env var\" complaint) and #20039 (May 3, \"refactor bash tool with shell-aware prompts for bash, pwsh+powershell, and cmd\"). No commit references #20527 (`git log --grep=20527` empty).\n\n**Why not `incomplete_generalization`:** that label requires \"nothing that worked before B is broken.\" Here the reporter's Windows `tail`-filtering workflow did work (git-bash) and did break (PowerShell). The issue's fix request mixes prompt extension with reverting the default; per rule 5, that combination \u2192 `regression`. Still, the primary ask is prompt optimization, so this is a borderline call resting partly on my code reading of the pre-B default \u2014 hence `need_review_again`.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.7, \"incomplete_generalization\": 0.24, \"other_defect_in_B\": 0.03, \"unrelated\": 0.03}, \"broken_behavior\": \"On Windows with no SHELL env var set, an agent uses the 'bash' tool to run POSIX-style commands (e.g. `tail` to filter compile output). Before B the tool ran in a POSIX shell (git-bash via A's fallback), so such commands executed successfully. After B, Shell.acceptable()/select() prefers pwsh/powershell found on PATH \u2014 powershell.exe is present on every Windows install \u2014 so the same commands run in Windows PowerShell and fail, while the tool name and description still say 'Executes a given bash command...', leaving the agent confused and repeatedly emitting failing POSIX commands.\", \"reason\": \"B = PR #16069 (merge b2343700807e, 2026-03-30) generalized A's (#5455) Windows shell handling into 'first-class pwsh/powershell support'. Code evidence: in packages/opencode/src/shell/shell.ts, pre-B `acceptable` returned SHELL or fallback() (win32 fallback = OPENCODE_GIT_BASH_PATH -> git -> bash.exe -> COMSPEC/cmd.exe, i.e. git-bash in practice); post-B `select(file)` on win32 calls pick() which returns Bun.which('pwsh') || Bun.which('powershell') before fallback(). Because powershell.exe ships with Windows and is on PATH, the effective default shell for Windows users silently switched from git-bash to PowerShell. B's only prompt change (git show b2343700807e -- packages/opencode/src/tool/bash.txt) added 'Be aware: OS: ${os}, Shell: ${shell}' and a ${chaining} placeholder; the first line 'Executes a given bash command...' and all bash-centric guidance were untouched (confirmed against b2343700807e^:packages/opencode/src/tool/bash.txt). C = issue #20527 (opened 2026-04-01, 2 days after B, CLOSED, no closing PR found) reports exactly the consequence: 'After PR #16069, on Windows, my agent is still proactively using tail to filter the compile result, even with newly created sessions'; the agent 'is at least somewhat aware of it's using PowerShell, not Bash, but still frequently forgets'; hypotheses include the tool still being called bash with the prompt saying 'Executes a given bash command...' (verified true of post-B bash.txt); the undocumented env-var workaround 'works'; and the request 'Please optimize the prompts for PowerShell, or just revert to use git bash by default.' This names a behaviour that worked before B (agent-issued tail/POSIX commands executing on Windows via git-bash) and fails after B (they run in PowerShell and error, with a bash-centric prompt keeping the agent emitting them), because of B's default-shell switch \u2014 a regression under the rubric and its rule 7 (old input handled before B now errors). Corroborating history: git log over bash.txt shows later PR #20602 (141f33d24b, 2026-04-27, 'configurable shell selection + desktop settings UI') \u2014 its shell.ts diff keeps PowerShell first on Windows (win()[0] over [pwsh, powershell, gitbash, COMSPEC]) but makes selection configurable, answering the 'undocumented env var / default' complaint \u2014 and PR #20039 (3f459819ba, 2026-05-03, 'refactor bash tool with shell-aware prompts for bash, pwsh+powershell, and cmd'), which finally made prompts shell-aware. git log --all --grep=20527 returned nothing, so no commit names the issue. Rejected labels: incomplete_generalization would require that nothing working before B broke, but the reporter's tail-filtering workflow did break (and the issue even offers reverting B's default as a fix; per rule 5 mixed extend+repair -> regression); other_defect_in_B fails because the broken behaviour (POSIX commands working on Windows) worked before B, and the complaint is not about a bug in B's new PowerShell launch/parse code; unrelated fails because C explicitly names PR #16069 and describes post-B behaviour.\", \"need_review_again\": true, \"review_note\": \"Two uncertainties: (1) the claim that the reporter's pre-B shell was git-bash (so `tail` worked) is my inference from A's fallback code in shell.ts plus the reporter's request to 'revert to use git bash by default'; the issue never states it explicitly \u2014 a reviewer should check the issue's screenshots and the PR #16069 comment about the undocumented env var (issuecomment-4152745910). (2) The issue's primary ask is optimizing the PowerShell prompt (an extension of B's support), so a reasonable coder could label it incomplete_generalization if they do not count B's intentional default-shell switch (with an unchanged 'bash' description) as breaking previously-working behaviour; the regression label rests on that switch silently routing old POSIX inputs into PowerShell where they error. Also note the issue was closed with no linked PR; the likely closers are #20602 and/or #20039, which a reviewer could verify on GitHub.\"}",
+ "seconds": 161.1,
+ "tokens": {
+  "input": 286277,
+  "output": 2943,
+  "reasoning": 16739
+ },
+ "n_tool_calls": 12,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/anomalyco__opencode__B16069__issue20527/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat b2343700807e'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline --grep=20527'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show b2343700807e -- packages/opencode/src/tool/bash.txt'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show b2343700807e^:packages/opencode/src/tool/bash.txt'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline -n 15 --since=2026-03-30 -- packages/opencode/src/shell/shell.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline -n 15 -- packages/opencode/src/tool/bash.txt'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --no-patch --format=fuller 3f459819ba'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --no-patch --format=fuller 141f33d24b'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 3f459819ba'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 141f33d24b'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 141f33d24b -- packages/opencode/src/shell/shell.ts'}"
+  }
+ ],
+ "error": null
+}

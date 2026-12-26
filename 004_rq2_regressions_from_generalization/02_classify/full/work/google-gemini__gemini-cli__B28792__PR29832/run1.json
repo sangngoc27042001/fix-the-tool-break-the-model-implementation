@@ -1,0 +1,68 @@
+{
+ "pair": "google-gemini__gemini-cli__B28792__PR29832",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.97,
+   "incomplete_generalization": 0.01,
+   "other_defect_in_B": 0.01,
+   "unrelated": 0.01
+  },
+  "broken_behavior": "git commands (notably git commit, also git init and git config) run through the shell tool / Git helpers in a repo where the user's identity is configured at user level (~/.gitconfig): before B, git read ~/.gitconfig and the commit succeeded with the user's global user.name/user.email; after B, ShellExecutionService.execute() and getSafeGitEnv() set GIT_CONFIG_GLOBAL to /dev/null (NUL on Windows), which makes git ignore the user-level config, so git commit fails with 'Author identity unknown' and init.defaultBranch, pull.rebase and user.signingKey are silently ignored.",
+  "reason": "B (PR #28792, merge commit c0d192452b4e, merged 2026-08-13) generalized A's (#20893) non-interactive git-environment sanitization to all shell executions: it removed the 'if (!isInteractive)' guards in ShellExecutionService.execute() and added 'baseEnv[\"GIT_CONFIG_GLOBAL\"] = devNullPath' together with GIT_CONFIG_SYSTEM/GIT_CONFIG_NOSYSTEM and a set of GIT_CONFIG_KEY_*/GIT_CONFIG_VALUE_* overrides; it also introduced packages/core/src/utils/gitUtils.ts with getSafeGitEnv(), which likewise sets GIT_CONFIG_GLOBAL: devNullPath and is used by extension git clone/update (packages/cli/src/config/extensions/github.ts) and resolveWorktreeSettings (packages/cli/src/config/config.ts). GIT_CONFIG_GLOBAL overrides the path to the user-level git config (~/.gitconfig and $XDG_CONFIG_HOME/git/config), so after B, every git command run through the shell tool ignored the user's ~/.gitconfig.\n\nVerified in the clone: (1) 'git grep -n GIT_CONFIG_GLOBAL c0d192452b4e^ -- packages/core/src/services/shellExecutionService.ts packages/core/src/utils/gitUtils.ts packages/core/src/services/gitService.ts' returned exactly one hit: gitService.ts:112 'GIT_CONFIG_GLOBAL: gitConfigPath' \u2014 the checkpoint shadow-repo's dedicated .gitconfig, an intentional isolation unrelated to the user's config. So before B nothing in the shell execution or Git-helper paths suppressed the user-level config, and 'git commit' with a globally configured identity worked. (2) 'git show c0d192452b4e -- packages/core/src/services/shellExecutionService.ts' confirmed B added 'baseEnv[\"GIT_CONFIG_GLOBAL\"] = devNullPath;' and the unconditional (both interactive and non-interactive) env normalization. (3) 'git show --stat c0d192452b4e' confirmed B created packages/core/src/utils/gitUtils.ts (39 added lines); 'git grep' at c0d192452b4e showed getSafeGitEnv with 'GIT_CONFIG_GLOBAL: devNullPath' at line 26.\n\nC (PR #29832, merge commit 5534eeac3305, merged 2026-10-20, 67 days after B) fixes issue #29152, whose title is literally 'User-level git config is ignored after pull request #28792' \u2014 the issue explicitly names B as the cause. The issue reports: with user.name/user.email configured in ~/.gitconfig, 'gemini-cli call git commit -m \"...\" with the bash tool' yields 'Author identity unknown ... fatal: unable to auto-detect email address'. C's body states the cause: 'ShellExecutionService.execute() and getSafeGitEnv() unconditionally set GIT_CONFIG_GLOBAL to /dev/null (NUL on Windows) ... causing git commit to fail with Author identity unknown whenever the user's identity was configured globally rather than in .git/config.' C's diff (confirmed by 'git show --stat 5534eeac3305': shellExecutionService.ts 6 lines, gitUtils.ts 5 lines, plus tests) removes 'baseEnv[\"GIT_CONFIG_GLOBAL\"] = devNullPath' (keeping any GIT_CONFIG_GLOBAL already present in sourceEnv) and removes 'GIT_CONFIG_GLOBAL: devNullPath' from getSafeGitEnv, while keeping GIT_CONFIG_SYSTEM/GIT_CONFIG_NOSYSTEM and the GIT_CONFIG_KEY_* overrides. This restores the pre-B behavior: user-level git config is honored again.\n\nThis matches the regression definition exactly: the behavior (git reading user-level ~/.gitconfig so that commits with a globally configured identity succeed) worked before B, fails after B specifically because of B's GIT_CONFIG_GLOBAL=/dev/null override, and C repairs it. Rejected alternatives: incomplete_generalization \u2014 C does not extend B's repair to more situations, it removes part of B's change that broke previously working behavior; other_defect_in_B \u2014 the broken behavior (committing with user-level git identity) worked before B, so it is not a defect in a never-working new path; unrelated \u2014 C directly concerns B's added lines and its issue names B. Note also that B's removal of the isInteractive guard widened the regression to interactive sessions as well, which C's fix addresses in the same unconditional code path.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I have all the evidence I need. Let me summarize the analysis:\n\n**B (#28792, merge `c0d192452b4e`, 2026-08-13):** Generalized A's non-interactive git env sanitization to all shell executions (removed the `if (!isInteractive)` guards) and added `baseEnv['GIT_CONFIG_GLOBAL'] = devNullPath` in `ShellExecutionService.execute()`, plus a new `getSafeGitEnv()` in `gitUtils.ts` that also sets `GIT_CONFIG_GLOBAL: devNullPath`.\n\n**Verified pre-B state:** `git grep GIT_CONFIG_GLOBAL c0d192452b4e^` shows the variable existed only in `gitService.ts:112` (pointing at the checkpoint shadow repo's own `.gitconfig` \u2014 intentional isolation). The shell execution path never suppressed the user-level config, so `git commit` with identity set in `~/.gitconfig` worked.\n\n**C (#29832, merge `5534eeac3305`, 67 days later):** Fixes issue #29152, titled *\"User-level git config is ignored after pull request #28792\"* \u2014 the issue itself attributes the breakage to B. It reports `git commit` via the bash tool failing with `Author identity unknown` when `user.name`/`user.email` are in `~/.gitconfig`, and C removes both `GIT_CONFIG_GLOBAL` overrides while keeping system-level isolation and the `GIT_CONFIG_KEY_*` overrides.\n\nThis is a textbook regression: a behavior that worked before B (user-level git config honored) is broken specifically by B's change, and C repairs it.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.97, \"incomplete_generalization\": 0.01, \"other_defect_in_B\": 0.01, \"unrelated\": 0.01}, \"broken_behavior\": \"git commands (notably git commit, also git init and git config) run through the shell tool / Git helpers in a repo where the user's identity is configured at user level (~/.gitconfig): before B, git read ~/.gitconfig and the commit succeeded with the user's global user.name/user.email; after B, ShellExecutionService.execute() and getSafeGitEnv() set GIT_CONFIG_GLOBAL to /dev/null (NUL on Windows), which makes git ignore the user-level config, so git commit fails with 'Author identity unknown' and init.defaultBranch, pull.rebase and user.signingKey are silently ignored.\", \"reason\": \"B (PR #28792, merge commit c0d192452b4e, merged 2026-08-13) generalized A's (#20893) non-interactive git-environment sanitization to all shell executions: it removed the 'if (!isInteractive)' guards in ShellExecutionService.execute() and added 'baseEnv[\\\"GIT_CONFIG_GLOBAL\\\"] = devNullPath' together with GIT_CONFIG_SYSTEM/GIT_CONFIG_NOSYSTEM and a set of GIT_CONFIG_KEY_*/GIT_CONFIG_VALUE_* overrides; it also introduced packages/core/src/utils/gitUtils.ts with getSafeGitEnv(), which likewise sets GIT_CONFIG_GLOBAL: devNullPath and is used by extension git clone/update (packages/cli/src/config/extensions/github.ts) and resolveWorktreeSettings (packages/cli/src/config/config.ts). GIT_CONFIG_GLOBAL overrides the path to the user-level git config (~/.gitconfig and $XDG_CONFIG_HOME/git/config), so after B, every git command run through the shell tool ignored the user's ~/.gitconfig.\\n\\nVerified in the clone: (1) 'git grep -n GIT_CONFIG_GLOBAL c0d192452b4e^ -- packages/core/src/services/shellExecutionService.ts packages/core/src/utils/gitUtils.ts packages/core/src/services/gitService.ts' returned exactly one hit: gitService.ts:112 'GIT_CONFIG_GLOBAL: gitConfigPath' \u2014 the checkpoint shadow-repo's dedicated .gitconfig, an intentional isolation unrelated to the user's config. So before B nothing in the shell execution or Git-helper paths suppressed the user-level config, and 'git commit' with a globally configured identity worked. (2) 'git show c0d192452b4e -- packages/core/src/services/shellExecutionService.ts' confirmed B added 'baseEnv[\\\"GIT_CONFIG_GLOBAL\\\"] = devNullPath;' and the unconditional (both interactive and non-interactive) env normalization. (3) 'git show --stat c0d192452b4e' confirmed B created packages/core/src/utils/gitUtils.ts (39 added lines); 'git grep' at c0d192452b4e showed getSafeGitEnv with 'GIT_CONFIG_GLOBAL: devNullPath' at line 26.\\n\\nC (PR #29832, merge commit 5534eeac3305, merged 2026-10-20, 67 days after B) fixes issue #29152, whose title is literally 'User-level git config is ignored after pull request #28792' \u2014 the issue explicitly names B as the cause. The issue reports: with user.name/user.email configured in ~/.gitconfig, 'gemini-cli call git commit -m \\\"...\\\" with the bash tool' yields 'Author identity unknown ... fatal: unable to auto-detect email address'. C's body states the cause: 'ShellExecutionService.execute() and getSafeGitEnv() unconditionally set GIT_CONFIG_GLOBAL to /dev/null (NUL on Windows) ... causing git commit to fail with Author identity unknown whenever the user's identity was configured globally rather than in .git/config.' C's diff (confirmed by 'git show --stat 5534eeac3305': shellExecutionService.ts 6 lines, gitUtils.ts 5 lines, plus tests) removes 'baseEnv[\\\"GIT_CONFIG_GLOBAL\\\"] = devNullPath' (keeping any GIT_CONFIG_GLOBAL already present in sourceEnv) and removes 'GIT_CONFIG_GLOBAL: devNullPath' from getSafeGitEnv, while keeping GIT_CONFIG_SYSTEM/GIT_CONFIG_NOSYSTEM and the GIT_CONFIG_KEY_* overrides. This restores the pre-B behavior: user-level git config is honored again.\\n\\nThis matches the regression definition exactly: the behavior (git reading user-level ~/.gitconfig so that commits with a globally configured identity succeed) worked before B, fails after B specifically because of B's GIT_CONFIG_GLOBAL=/dev/null override, and C repairs it. Rejected alternatives: incomplete_generalization \u2014 C does not extend B's repair to more situations, it removes part of B's change that broke previously working behavior; other_defect_in_B \u2014 the broken behavior (committing with user-level git identity) worked before B, so it is not a defect in a never-working new path; unrelated \u2014 C directly concerns B's added lines and its issue names B. Note also that B's removal of the isInteractive guard widened the regression to interactive sessions as well, which C's fix addresses in the same unconditional code path.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 38.7,
+ "tokens": {
+  "input": 180109,
+  "output": 2458,
+  "reasoning": 2654
+ },
+ "n_tool_calls": 8,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B28792__PR29832/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B28792__PR29832/input.md', 'offset': 1539}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e GIT_CONFIG_GLOBAL -e getSafeGitEnv c0d192452b4e -- packages/core/src/utils/gitUtils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat c0d192452b4e'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n GIT_CONFIG_GLOBAL c0d192452b4e^ -- packages/core/src/services/shellExecutionService.ts packages/core/src/utils/gitUtils.ts pac"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -3 5534eeac3305'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show c0d192452b4e -- packages/core/src/services/shellExecutionService.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 5534eeac3305'}"
+  }
+ ],
+ "error": null
+}

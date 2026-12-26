@@ -1,0 +1,83 @@
+{
+ "pair": "OpenHands__OpenHands__B9589__PR10466",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.95,
+   "incomplete_generalization": 0.03,
+   "other_defect_in_B": 0.01,
+   "unrelated": 0.01
+  },
+  "broken_behavior": "The eval pipeline: scripts under evaluation/ (e.g. evaluation/benchmarks/swe_bench/run_infer.py:628, evaluation/benchmarks/gaia/run_infer.py:214, evaluation/integration_tests/run_infer.py:110, and ~30 more) call create_runtime(config) with only the config argument. Before B, create_runtime(config, sid=None, ...) in openhands/core/setup.py had no llm_registry parameter and these calls worked. After B, create_runtime(config, llm_registry: LLMRegistry, ...) made llm_registry a required second positional argument (and the Runtime base constructor in openhands/runtime/base.py also gained a required llm_registry), so every one-argument call fails with TypeError (missing required positional argument 'llm_registry'), breaking all eval pipelines. C restores the working behaviour by making the parameter optional with an LLMRegistry(config) fallback.",
+  "reason": "B is PR #9589 '[Refactor]: Add LLMRegistry for llm services' (merge commit 25d9cf28905c, 2025-08-18). I verified with 'git diff 25d9cf28905c^1 25d9cf28905c -- openhands/core/setup.py' that B changed create_runtime from 'def create_runtime(config, sid=None, ...)' to 'def create_runtime(config, llm_registry: LLMRegistry, sid=None, ...)', i.e. llm_registry became a REQUIRED positional parameter, and it is forwarded to the runtime constructor ('llm_registry=llm_registry'). 'git grep -n llm_registry 25d9cf28905c -- openhands/runtime/base.py' shows the Runtime base constructor also gained a required 'llm_registry: LLMRegistry' parameter (line 129). Crucially, 'git diff --stat 25d9cf28905c^1 25d9cf28905c -- evaluation' is EMPTY: B did not update any eval-pipeline caller. 'git grep -n \"create_runtime(config)\" 25d9cf28905c^1 -- evaluation/...' shows that already BEFORE B, dozens of eval scripts (swe_bench/run_infer.py:628, swe_bench/eval_infer.py:185, gaia/run_infer.py:214, integration_tests/run_infer.py:110, etc.) called create_runtime(config) with a single argument, which was valid then. After B those same calls raise TypeError, so the eval pipeline \u2014 which worked before B \u2014 fails after B, and the failure is caused directly by B's new required parameter.\n\nC is PR #10466 '(Hotfix): Fix eval pipeline' (merge 61d90c31eb73, merged 0 days after B). Its body states: 'The recent introduction of LLM Registry broke existing eval pipelines. This is because the registry param wasn't passed in to the runtime, so this PR makes it optional'. 'git diff 61d90c31eb73^1 61d90c31eb73 -- openhands/core/setup.py' confirms C changes 'llm_registry: LLMRegistry' to 'llm_registry: LLMRegistry | None = None' and passes 'llm_registry=llm_registry or LLMRegistry(config)' to the runtime, exactly restoring one-argument create_runtime(config) calls. C also drops the unused optional llm_registry parameter from run_controller in openhands/core/main.py and updates tests/unit/test_agent_controller.py and tests/unit/test_memory.py accordingly (removing 'llm_registry=' kwargs), but the behavioural repair is the setup.py change.\n\nThis matches the regression definition exactly: a behaviour (eval pipeline invoking create_runtime with config only) worked before B's merge, fails after B's merge, and the cause is B's change (new required parameter, eval call sites not updated). It fits the typical form 'B's handling breaks an environment or provider that used to work' and the rule-7 pattern (previously handled inputs now error).\n\nRejections: 'incomplete_generalization' requires that nothing that worked before B is broken \u2014 here an existing caller set (the eval pipeline) demonstrably worked before B and was broken by B; C's own description says B 'broke existing eval pipelines', so this is a repair, not merely an extension to uncovered situations. 'other_defect_in_B' requires the broken behaviour to have never worked before B \u2014 the one-argument create_runtime(config) calls worked before B, so this does not apply. 'unrelated' is excluded because C directly addresses and fixes the breakage B introduced, with C's description naming B's LLM Registry introduction as the cause.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I have all the evidence needed. The picture is unambiguous:\n\n- **Before B** (`25d9cf28905c^1`): `create_runtime(config, sid=None, ...)` in `openhands/core/setup.py` had no `llm_registry` parameter. All eval-pipeline scripts (`evaluation/benchmarks/*/run_infer.py`, `eval_infer.py`, `evaluation/integration_tests/run_infer.py`) called `create_runtime(config)` \u2014 verified present at B's parent \u2014 and worked.\n- **B** (`25d9cf28905c`, LLMRegistry refactor): added `llm_registry: LLMRegistry` as a **required** second positional parameter to `create_runtime` (and to the `Runtime` base constructor, `openhands/runtime/base.py:129`), but did **not** touch anything under `evaluation/` (empty diff-stat), leaving ~30 call sites of `create_runtime(config)` broken with a TypeError.\n- **C** (`61d90c31eb73`, same day, \"(Hotfix): Fix eval pipeline\"): makes the parameter optional (`llm_registry: LLMRegistry | None = None`, fallback `LLMRegistry(config)`), and its body states explicitly: *\"The recent introduction of LLM Registry broke existing eval pipelines. This is because the registry param wasn't passed in to the runtime, so this PR makes it optional.\"*\n\nThis is a repair of behaviour that worked before B and failed after B because of B's change \u2192 `regression`.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.95, \"incomplete_generalization\": 0.03, \"other_defect_in_B\": 0.01, \"unrelated\": 0.01}, \"broken_behavior\": \"The eval pipeline: scripts under evaluation/ (e.g. evaluation/benchmarks/swe_bench/run_infer.py:628, evaluation/benchmarks/gaia/run_infer.py:214, evaluation/integration_tests/run_infer.py:110, and ~30 more) call create_runtime(config) with only the config argument. Before B, create_runtime(config, sid=None, ...) in openhands/core/setup.py had no llm_registry parameter and these calls worked. After B, create_runtime(config, llm_registry: LLMRegistry, ...) made llm_registry a required second positional argument (and the Runtime base constructor in openhands/runtime/base.py also gained a required llm_registry), so every one-argument call fails with TypeError (missing required positional argument 'llm_registry'), breaking all eval pipelines. C restores the working behaviour by making the parameter optional with an LLMRegistry(config) fallback.\", \"reason\": \"B is PR #9589 '[Refactor]: Add LLMRegistry for llm services' (merge commit 25d9cf28905c, 2025-08-18). I verified with 'git diff 25d9cf28905c^1 25d9cf28905c -- openhands/core/setup.py' that B changed create_runtime from 'def create_runtime(config, sid=None, ...)' to 'def create_runtime(config, llm_registry: LLMRegistry, sid=None, ...)', i.e. llm_registry became a REQUIRED positional parameter, and it is forwarded to the runtime constructor ('llm_registry=llm_registry'). 'git grep -n llm_registry 25d9cf28905c -- openhands/runtime/base.py' shows the Runtime base constructor also gained a required 'llm_registry: LLMRegistry' parameter (line 129). Crucially, 'git diff --stat 25d9cf28905c^1 25d9cf28905c -- evaluation' is EMPTY: B did not update any eval-pipeline caller. 'git grep -n \\\"create_runtime(config)\\\" 25d9cf28905c^1 -- evaluation/...' shows that already BEFORE B, dozens of eval scripts (swe_bench/run_infer.py:628, swe_bench/eval_infer.py:185, gaia/run_infer.py:214, integration_tests/run_infer.py:110, etc.) called create_runtime(config) with a single argument, which was valid then. After B those same calls raise TypeError, so the eval pipeline \u2014 which worked before B \u2014 fails after B, and the failure is caused directly by B's new required parameter.\\n\\nC is PR #10466 '(Hotfix): Fix eval pipeline' (merge 61d90c31eb73, merged 0 days after B). Its body states: 'The recent introduction of LLM Registry broke existing eval pipelines. This is because the registry param wasn't passed in to the runtime, so this PR makes it optional'. 'git diff 61d90c31eb73^1 61d90c31eb73 -- openhands/core/setup.py' confirms C changes 'llm_registry: LLMRegistry' to 'llm_registry: LLMRegistry | None = None' and passes 'llm_registry=llm_registry or LLMRegistry(config)' to the runtime, exactly restoring one-argument create_runtime(config) calls. C also drops the unused optional llm_registry parameter from run_controller in openhands/core/main.py and updates tests/unit/test_agent_controller.py and tests/unit/test_memory.py accordingly (removing 'llm_registry=' kwargs), but the behavioural repair is the setup.py change.\\n\\nThis matches the regression definition exactly: a behaviour (eval pipeline invoking create_runtime with config only) worked before B's merge, fails after B's merge, and the cause is B's change (new required parameter, eval call sites not updated). It fits the typical form 'B's handling breaks an environment or provider that used to work' and the rule-7 pattern (previously handled inputs now error).\\n\\nRejections: 'incomplete_generalization' requires that nothing that worked before B is broken \u2014 here an existing caller set (the eval pipeline) demonstrably worked before B and was broken by B; C's own description says B 'broke existing eval pipelines', so this is a repair, not merely an extension to uncovered situations. 'other_defect_in_B' requires the broken behaviour to have never worked before B \u2014 the one-argument create_runtime(config) calls worked before B, so this does not apply. 'unrelated' is excluded because C directly addresses and fixes the breakage B introduced, with C's description naming B's LLM Registry introduction as the cause.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 61.4,
+ "tokens": {
+  "input": 252737,
+  "output": 2606,
+  "reasoning": 7311
+ },
+ "n_tool_calls": 11,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B9589__PR10466/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B9589__PR10466/input.md', 'offset': 1104, 'limit': 600}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" diff 61d90c31eb73^1 61d90c31eb73 -- openhands/core/main.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" diff 61d90c31eb73^1 61d90c31eb73 -- openhands/core/setup.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" diff 25d9cf28905c^1 25d9cf28905c -- openhands/core/setup.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" diff 25d9cf28905c^1 25d9cf28905c -- openhands/core/main.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" diff 61d90c31eb73^1 61d90c31eb73 -- tests'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e create_runtime 25d9cf28905c -- tests evaluation'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" diff --stat 25d9cf28905c^1 25d9cf28905c -- evaluation'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"create_runtime(config)\" 25d9cf28905c^1 -- evaluation/benchmarks/swe_bench evaluation/benchmarks/gaia evaluation/integration_tes"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"llm_registry\" 25d9cf28905c -- openhands/runtime/base.py'}"
+  }
+ ],
+ "error": null
+}

@@ -1,0 +1,153 @@
+{
+ "pair": "Kilo-Org__kilocode__B11169__PR13376",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.02,
+   "incomplete_generalization": 0.02,
+   "other_defect_in_B": 0.06,
+   "unrelated": 0.9
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #11169, merge 1362bcf76b7b, 2026-06-12) only changed question routing: question.ts (reply/dismiss to the question's origin directory, pending-question recovery, stale handling), connection-service.ts (questionDirectories map + questionRevision, record/get/clear/getRevision/pruneQuestionDirectories, handleQuestionEvent called from sse.onEvent, isNotFound accepting _tag 'NotFound', drainPendingPrompts tolerating NotFound on question reject), and 7 lines of questionCtx wiring in KiloProvider.ts (verified via git diff 1362bcf76b7b^ 1362bcf76b7b). C (PR #13376, merge 6ecfca50297a, 2026-08-25, 'fix(vscode): hide manual interruption warning') addresses a different concern: when a user explicitly stops a turn, a transient yellow 'Turn interrupted.' card appears because the backend closes the turn with reason 'interrupted' for both user stops and genuine interruptions. C adds ExplicitAbortState (new file services/cli-backend/explicit-abort.ts) which buffers session.turn.close events with reason 'interrupted' for filtered webview listeners while an explicit abort is pending, suppresses them on a successful abort and replays them on failure; it refactors SSE dispatch into broadcast()/broadcastFiltered(), moves onEventFiltered listeners out of eventListeners into a filteredListeners set, wraps aborts in KiloProvider.stopSession/handleAbort and continue-in-worktree abortSession, and removes the explicit postMessage({type:'sessionTurnClosed', reason:'interrupted'}) from handleAbort. The c_trace link (lines_of_B=1) is exactly one line: C's diff removes 'this.handleQuestionEvent(event, directory)' from the inline sse.onEvent callback and re-adds it verbatim inside the new broadcast() method. I verified with git grep at 6ecfca50297a that B's entire question-routing machinery survives C unchanged: questionDirectories field (line 114), record/get/clear/getRevision/prune methods (lines 392-415), handleQuestionEvent still invoked for every non-duplicate SSE event (line 919, inside broadcast), and the questionDirectories.clear() calls in dispose/resetConnection (lines 722, 817). So C's only interaction with B's code is a structural refactor with no behaviour change to B's lines (rule 3: rewrite/rename without behaviour change -> unrelated). The behaviour C repairs also predates B: the 'Turn interrupted.' card UI (TurnOutcome.tsx, i18n key session.outcome.interrupted) was added by 3af4c7ebab on 2026-05-28, before B's 2026-06-12 merge (git log --diff-filter=A on TurnOutcome.tsx), and mapSSEEventToWebviewMessage already mapped session.turn.close -> sessionTurnClosed at B's commit (kilo-provider-utils.ts:611); C's own description states the close event 'uses the same interrupted reason for both intentional user stops and unexpected runtime interruptions' and that C 'keeps the existing backend and SDK close-reason contracts unchanged', i.e. a pre-existing contract. B changed nothing in the abort/turn-close path. Moreover, the postMessage line C removes from handleAbort was added by a different later PR, #11832 (394346247d, 2026-07-02, 'feat(vscode): add soft max-cost nudge'), per git log -S 'sessionTurnClosed' on KiloProvider.ts, which shows only #11832 adding it and C's commit e779480abc removing it. Rejections: regression - nothing that worked before B is broken by B; the manual-stop warning existed identically before and after B and C's description attributes it to the pre-existing close-reason contract, not to B. incomplete_generalization - C does not extend B's question-routing repair to any new provider/call site/error type; it is about aborts and interruption UX. other_defect_in_B - C fixes no defect in code B added or changed; B's handleQuestionEvent call and all question-routing code are preserved verbatim by C, and the postMessage line C removes was introduced by #11832, not B. The link is coincidental: C's event-dispatch refactor merely relocates one line B added.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I now have the complete picture. Let me summarize my analysis before giving the label.\n\n**What B (PR #11169, merged 2026-06-12, `1362bcf76b7b`) changed:** question routing only \u2014 `question.ts` (route replies/dismissals to the question's origin directory, recovery scans, stale handling), `connection-service.ts` (`questionDirectories` map + revision, `handleQuestionEvent` wired into `sse.onEvent`, `isNotFound` accepting `_tag: \"NotFound\"`, drain tolerance), and 7 lines of `questionCtx` wiring in `KiloProvider.ts`. Verified with `git diff 1362bcf76b7b^ 1362bcf76b7b`.\n\n**What C (PR #13376, merged 2026-08-25, `6ecfca50297a`) does:** hides the transient yellow \"Turn interrupted.\" card when the user explicitly stops a turn. It adds `ExplicitAbortState` (buffers `session.turn.close` events with reason `interrupted` for filtered webview listeners while an explicit abort is pending; suppresses on success, replays on failure), refactors SSE dispatch into `broadcast()`/`broadcastFiltered()`, and removes the explicit `sessionTurnClosed` postMessage from `handleAbort`.\n\n**Key evidence:**\n1. The *only* line of B that C touches (the `c_trace` link, `lines_of_B=1`) is `this.handleQuestionEvent(event, directory)` inside the `sse.onEvent` callback. C deletes it from there and re-adds it verbatim inside the new `broadcast()` method. I verified at `6ecfca50297a` that B's entire question-routing machinery is intact: `questionDirectories` (line 114), record/get/clear/prune methods (392\u2013415), `handleQuestionEvent` still called per event (line 919), clears in `dispose`/`resetConnection` (722, 817). This is a pure move/refactor with no behaviour change to B's code.\n2. The behaviour C repairs \u2014 a manual stop showing a \"Turn interrupted.\" card \u2014 existed **before** B: the card rendering (`TurnOutcome.tsx`, i18n `session.outcome.interrupted`) was added by `3af4c7ebab` on 2026-05-28, two weeks *before* B's merge, and the SSE `session.turn.close` \u2192 `sessionTurnClosed` mapping already existed at B's commit (`kilo-provider-utils.ts:611`). C's own description says the close event \"uses the same `interrupted` reason for both intentional user stops and unexpected runtime interruptions\" and that C \"keeps the existing backend and SDK close-reason contracts unchanged\" \u2014 a pre-existing contract, not something B introduced.\n3. The `postMessage({ type: \"sessionTurnClosed\", ..., reason: \"interrupted\" })` line in `handleAbort` that C removes was added by a *different* later PR, #11832 (`394346247d`, 2026-07-02, \"feat(vscode): add soft max-cost nudge\"), not by B (`git log -S 'sessionTurnClosed'` shows only #11832 adding it and C removing it).\n4. B touched nothing in the abort/turn-close path; C's description never mentions questions.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.02, \"incomplete_generalization\": 0.02, \"other_defect_in_B\": 0.06, \"unrelated\": 0.90}, \"broken_behavior\": \"\", \"reason\": \"B (PR #11169, merge 1362bcf76b7b, 2026-06-12) only changed question routing: question.ts (reply/dismiss to the question's origin directory, pending-question recovery, stale handling), connection-service.ts (questionDirectories map + questionRevision, record/get/clear/getRevision/pruneQuestionDirectories, handleQuestionEvent called from sse.onEvent, isNotFound accepting _tag 'NotFound', drainPendingPrompts tolerating NotFound on question reject), and 7 lines of questionCtx wiring in KiloProvider.ts (verified via git diff 1362bcf76b7b^ 1362bcf76b7b). C (PR #13376, merge 6ecfca50297a, 2026-08-25, 'fix(vscode): hide manual interruption warning') addresses a different concern: when a user explicitly stops a turn, a transient yellow 'Turn interrupted.' card appears because the backend closes the turn with reason 'interrupted' for both user stops and genuine interruptions. C adds ExplicitAbortState (new file services/cli-backend/explicit-abort.ts) which buffers session.turn.close events with reason 'interrupted' for filtered webview listeners while an explicit abort is pending, suppresses them on a successful abort and replays them on failure; it refactors SSE dispatch into broadcast()/broadcastFiltered(), moves onEventFiltered listeners out of eventListeners into a filteredListeners set, wraps aborts in KiloProvider.stopSession/handleAbort and continue-in-worktree abortSession, and removes the explicit postMessage({type:'sessionTurnClosed', reason:'interrupted'}) from handleAbort. The c_trace link (lines_of_B=1) is exactly one line: C's diff removes 'this.handleQuestionEvent(event, directory)' from the inline sse.onEvent callback and re-adds it verbatim inside the new broadcast() method. I verified with git grep at 6ecfca50297a that B's entire question-routing machinery survives C unchanged: questionDirectories field (line 114), record/get/clear/getRevision/prune methods (lines 392-415), handleQuestionEvent still invoked for every non-duplicate SSE event (line 919, inside broadcast), and the questionDirectories.clear() calls in dispose/resetConnection (lines 722, 817). So C's only interaction with B's code is a structural refactor with no behaviour change to B's lines (rule 3: rewrite/rename without behaviour change -> unrelated). The behaviour C repairs also predates B: the 'Turn interrupted.' card UI (TurnOutcome.tsx, i18n key session.outcome.interrupted) was added by 3af4c7ebab on 2026-05-28, before B's 2026-06-12 merge (git log --diff-filter=A on TurnOutcome.tsx), and mapSSEEventToWebviewMessage already mapped session.turn.close -> sessionTurnClosed at B's commit (kilo-provider-utils.ts:611); C's own description states the close event 'uses the same interrupted reason for both intentional user stops and unexpected runtime interruptions' and that C 'keeps the existing backend and SDK close-reason contracts unchanged', i.e. a pre-existing contract. B changed nothing in the abort/turn-close path. Moreover, the postMessage line C removes from handleAbort was added by a different later PR, #11832 (394346247d, 2026-07-02, 'feat(vscode): add soft max-cost nudge'), per git log -S 'sessionTurnClosed' on KiloProvider.ts, which shows only #11832 adding it and C's commit e779480abc removing it. Rejections: regression - nothing that worked before B is broken by B; the manual-stop warning existed identically before and after B and C's description attributes it to the pre-existing close-reason contract, not to B. incomplete_generalization - C does not extend B's question-routing repair to any new provider/call site/error type; it is about aborts and interruption UX. other_defect_in_B - C fixes no defect in code B added or changed; B's handleQuestionEvent call and all question-routing code are preserved verbatim by C, and the postMessage line C removes was introduced by #11832, not B. The link is coincidental: C's event-dispatch refactor merely relocates one line B added.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 125.6,
+ "tokens": {
+  "input": 928276,
+  "output": 4423,
+  "reasoning": 18587
+ },
+ "n_tool_calls": 25,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/Kilo-Org__kilocode__B11169__PR13376/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/Kilo-Org__kilocode__B11169__PR13376/input.md', 'offset': 1316}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'offset': 1587, 'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/Kilo-Org__kilocode__B11169__PR13376/input.md'}"
+  },
+  {
+   "tool": "grep",
+   "status": "completed",
+   "input": "{'pattern': 'Part|LINK|signal|linked', 'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/Kilo-Org__kilocode__B11169__PR13376/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" log --oneline -5 6ecfca50297a'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" log --oneline -5 1362bcf76b7b'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" diff --stat 1362bcf76b7b^ 1362bcf76b7b'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" diff --stat 6ecfca50297a^ 6ecfca50297a'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" diff 1362bcf76b7b^ 1362bcf76b7b -- packages/kilo-vscode/src/KiloProvider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" diff 1362bcf76b7b^ 1362bcf76b7b -- packages/kilo-vscode/src/services/cli-backend/connection-service.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" diff 6ecfca50297a^ 6ecfca50297a -- packages/kilo-vscode/src/KiloProvider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" log --oneline -S \\'reason: \"interrupted\"\\' 1362bcf76b7b -- packages/kilo-vscode/src/KiloProvider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \\'sessionTurnClosed\\' 1362bcf76b7b -- packages/kilo-vscode/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \\'Turn interrupted\\' 6ecfca50297a^ -- packages'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" log --oneline -S \\'sessionTurnClosed\\' 6ecfca50297a -- packages/kilo-vscode/src/KiloProvider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show 394346247d -- packages/kilo-vscode/src/KiloProvider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \\'questionDirectories\\' -e \\'handleQuestionEvent\\' 6ecfca50297a -- packages/kilo-vscode/src/services/cli-backend/connection-servic"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \\'session.turn.close\\' -e \\'sessionTurnClosed\\' 1362bcf76b7b -- packages/kilo-vscode/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show 1362bcf76b7b:packages/kilo-vscode/src/kilo-provider-utils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \\'sessionTurnClosed\\' -e \\'session.outcome.interrupted\\' 1362bcf76b7b -- packages/kilo-vscode/webview-ui/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show 6ecfca50297a^:packages/kilo-vscode/src/services/cli-backend/connection-service.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \\'eventListeners\\' -e \\'onEventFiltered\\' 6ecfca50297a^ -- packages/kilo-vscode/src/services/cli-backend/connection-service.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show 1362bcf76b7b:packages/kilo-vscode/webview-ui/src/context/session.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" log --oneline --diff-filter=A -3 1362bcf76b7b -- packages/kilo-vscode/webview-ui/src/components/shared/TurnOutcome.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show -s --format=\\'%h %ad %s\\' --date=short 3af4c7ebab 1362bcf76b7b 394346247d 6ecfca50297a'}"
+  }
+ ],
+ "error": null
+}

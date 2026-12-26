@@ -1,0 +1,98 @@
+{
+ "pair": "QwenLM__qwen-code__B9992__PR12018",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "other_defect_in_B",
+  "p": {
+   "regression": 0.2,
+   "incomplete_generalization": 0.12,
+   "other_defect_in_B": 0.65,
+   "unrelated": 0.03
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #9992, merge commit 9b3ccee54791, parent b22471c4e7b3) added the managed auto-memory lifecycle to ACP sessions. Its diff to packages/cli/src/acp-integration/session/Session.ts (verified via `git show 9b3ccee54791 -- packages/cli/src/acp-integration/session/Session.ts`) adds a brand-new block after a successful fresh ACP turn (isFreshUserTurn && stopReason==='end_turn' && !loopProtectionStopped && managedAutoMemoryEnabled) calling memoryManager.scheduleExtract(...) and scheduleDream(...). B's PR body explicitly states 'Before: normal ACP turns bypass managed Recall and do not automatically schedule Extract or Dream', so extraction after an ACP turn never existed \u2014 and therefore never worked \u2014 before B. The extraction agent runAutoMemoryExtractionByAgent (packages/core/src/memory/extractionAgentPlanner.ts, ~line 250, shown via `git show b8def02aadfc^1:...`) throws 'runAutoMemoryExtractionByAgent: no cache-safe params available; extraction must run after a completed main turn' when getCacheSafeParams(sessionId) is empty. I verified with `git grep -n saveCacheSafeParams b22471c4e7b3 -- packages` that before B the only production caller of saveCacheSafeParams was client.ts:4278, inside GeminiClient.sendMessageStream (the interactive path); ACP bypasses that method \u2014 ACP Session.ts calls the lower-level chat.sendMessageStream (Session.ts:6922-6923) and its own comment at Session.ts:9934-9935 says 'the ACP path bypasses that code'. Hence B's new scheduleExtract call site could only ever fail with 'no cache-safe params available'. Issue #12012 (closed by C) documents exactly this: after a plain successful ACP prompt, '[WARN] Failed to schedule ACP managed auto-memory extraction. Error: runAutoMemoryExtractionByAgent: no cache-safe params available' followed by 'CRITICAL: Unhandled Promise Rejection!'. The CRITICAL comes from MemoryManager.track's pre-existing `void promise.finally(...)` (manager.ts:584 at b22471c4e7b3; `git log --oneline -n 3 b8def02aadfc -- packages/core/src/memory/manager.ts` shows the previous touch was #9895, and B's --stat lists only Session.ts, client.ts, tests and docs \u2014 B did not modify manager.ts). C (PR #12018, b8def02aadfc) adds LlmClient.captureCacheSafeParams() (extracted verbatim from the existing inline capture block in client.ts, so the interactive path's behaviour is unchanged), calls it at the ACP end_turn boundary and immediately before scheduling extraction, and changes track() to promise.then(onFulfilled, onRejected) so the already-handled extraction failure no longer produces a second rejected promise. Label: other_defect_in_B \u2014 C repairs a defect in code B added: B's new ACP extraction path was broken from birth (guaranteed 'no cache-safe params available' failure because B did not wire the cache-safe capture into the ACP path), i.e. 'a bug in a brand-new path' and 'B's own repair not working as intended for the situations it targeted' (B claimed 'Successful logical turns schedule the existing Extract and Dream work once'). Rejected regression: the behaviour C repairs (background extraction after an ACP turn) never worked before B because it did not exist; nothing that worked before B is broken \u2014 the ACP main turn still completes normally (issue: 'The ACP request itself completes normally'; client receives the reply and end_turn) and the interactive extraction path is untouched by both B and C. Rejected incomplete_generalization: C does not extend B's repair to a new provider/call site/error type; it supplies the missing prerequisite for the very ACP path B claimed to have completed, repairing B's always-failing new code. Rejected unrelated: C directly repairs B's feature and closes issue #12012, which explicitly says 'This appears related to the ACP managed auto-memory lifecycle added in #9992'.",
+  "need_review_again": true,
+  "review_note": "Top probability is below 0.7 and rule 7 gives a defensible competing reading of `regression`: an ordinary ACP prompt was handled without any warning or rejection before B, and after B the same input triggers a WARN plus a CRITICAL unhandled promise rejection from B's new background code. I labelled other_defect_in_B because the failing behaviour (ACP auto-memory extraction) is entirely new code added by B that never worked before B, and the main turn input is still handled successfully end-to-end; but a reviewer should decide whether the study treats 'a new feature introduced by B fails on its first use' strictly as other_defect_in_B (my choice) or as a regression under rule 7's 'previously clean input now errors' wording. Key facts to spot-check: B added the scheduleExtract call in Session.ts (git show 9b3ccee54791), saveCacheSafeParams had exactly one production caller pre-B (client.ts:4278, git grep at b22471c4e7b3), ACP bypasses GeminiClient.sendMessageStream (Session.ts:6922 and 9934 comments), and MemoryManager.track's promise.finally double-rejection predates B (manager.ts:584 at b22471c4e7b3; last prior change #9895)."
+ },
+ "final_text": "All evidence is gathered. Here is my analysis:\n\n**What B did:** PR #9992 (commit `9b3ccee54791`, parent `b22471c4e7b3`) added the whole managed auto-memory lifecycle to ACP sessions, including a brand-new block in `packages/cli/src/acp-integration/session/Session.ts` that calls `memoryManager.scheduleExtract(...)` and `scheduleDream(...)` after a successful fresh ACP turn. B's own body states: \"Before: normal ACP turns bypass managed Recall and do not automatically schedule Extract or Dream\" \u2014 so post-ACP-turn extraction never existed before B.\n\n**Why it failed:** `runAutoMemoryExtractionByAgent` (extractionAgentPlanner.ts:250-258) throws `'no cache-safe params available'` when `getCacheSafeParams(sessionId)` is empty. Before B, the only production caller of `saveCacheSafeParams` was `client.ts:4278`, inside `GeminiClient.sendMessageStream` (verified with `git grep` at B's parent). ACP bypasses that method \u2014 it calls the lower-level `chat.sendMessageStream` (Session.ts:6922-6923), and the code itself notes \"the ACP path bypasses that code\" (Session.ts:9934-9935). So B's new extraction call site was guaranteed to fail. The CRITICAL unhandled rejection came from the pre-existing `MemoryManager.track` (`void promise.finally(...)`, manager.ts:584 \u2014 B never touched manager.ts; `git log` confirms the prior touch was #9895).\n\n**What C did:** PR #12018 adds `LlmClient.captureCacheSafeParams()` (extracted verbatim from the existing interactive capture block, so interactive behaviour is unchanged), calls it at the ACP turn boundary and right before scheduling extraction, and fixes `track` to use `.then(onOk, onErr)` so a handled failure no longer spawns a second rejected promise.\n\nThis is a defect in code B added: B's new ACP extraction path never worked (it never existed before B), and B's own repair did not work as intended for its targeted situation. Nothing that worked before B is broken \u2014 the ACP main turn still completes normally (\"The ACP request itself completes normally\", issue #12012). The only competing reading is `regression` under rule 7 (a previously clean ACP prompt now yields a CRITICAL unhandled rejection), which is why I flag this for review.\n\n{\"label\": \"other_defect_in_B\", \"p\": {\"regression\": 0.2, \"incomplete_generalization\": 0.12, \"other_defect_in_B\": 0.65, \"unrelated\": 0.03}, \"broken_behavior\": \"\", \"reason\": \"B (PR #9992, merge commit 9b3ccee54791, parent b22471c4e7b3) added the managed auto-memory lifecycle to ACP sessions. Its diff to packages/cli/src/acp-integration/session/Session.ts (verified via `git show 9b3ccee54791 -- packages/cli/src/acp-integration/session/Session.ts`) adds a brand-new block after a successful fresh ACP turn (isFreshUserTurn && stopReason==='end_turn' && !loopProtectionStopped && managedAutoMemoryEnabled) calling memoryManager.scheduleExtract(...) and scheduleDream(...). B's PR body explicitly states 'Before: normal ACP turns bypass managed Recall and do not automatically schedule Extract or Dream', so extraction after an ACP turn never existed \u2014 and therefore never worked \u2014 before B. The extraction agent runAutoMemoryExtractionByAgent (packages/core/src/memory/extractionAgentPlanner.ts, ~line 250, shown via `git show b8def02aadfc^1:...`) throws 'runAutoMemoryExtractionByAgent: no cache-safe params available; extraction must run after a completed main turn' when getCacheSafeParams(sessionId) is empty. I verified with `git grep -n saveCacheSafeParams b22471c4e7b3 -- packages` that before B the only production caller of saveCacheSafeParams was client.ts:4278, inside GeminiClient.sendMessageStream (the interactive path); ACP bypasses that method \u2014 ACP Session.ts calls the lower-level chat.sendMessageStream (Session.ts:6922-6923) and its own comment at Session.ts:9934-9935 says 'the ACP path bypasses that code'. Hence B's new scheduleExtract call site could only ever fail with 'no cache-safe params available'. Issue #12012 (closed by C) documents exactly this: after a plain successful ACP prompt, '[WARN] Failed to schedule ACP managed auto-memory extraction. Error: runAutoMemoryExtractionByAgent: no cache-safe params available' followed by 'CRITICAL: Unhandled Promise Rejection!'. The CRITICAL comes from MemoryManager.track's pre-existing `void promise.finally(...)` (manager.ts:584 at b22471c4e7b3; `git log --oneline -n 3 b8def02aadfc -- packages/core/src/memory/manager.ts` shows the previous touch was #9895, and B's --stat lists only Session.ts, client.ts, tests and docs \u2014 B did not modify manager.ts). C (PR #12018, b8def02aadfc) adds LlmClient.captureCacheSafeParams() (extracted verbatim from the existing inline capture block in client.ts, so the interactive path's behaviour is unchanged), calls it at the ACP end_turn boundary and immediately before scheduling extraction, and changes track() to promise.then(onFulfilled, onRejected) so the already-handled extraction failure no longer produces a second rejected promise. Label: other_defect_in_B \u2014 C repairs a defect in code B added: B's new ACP extraction path was broken from birth (guaranteed 'no cache-safe params available' failure because B did not wire the cache-safe capture into the ACP path), i.e. 'a bug in a brand-new path' and 'B's own repair not working as intended for the situations it targeted' (B claimed 'Successful logical turns schedule the existing Extract and Dream work once'). Rejected regression: the behaviour C repairs (background extraction after an ACP turn) never worked before B because it did not exist; nothing that worked before B is broken \u2014 the ACP main turn still completes normally (issue: 'The ACP request itself completes normally'; client receives the reply and end_turn) and the interactive extraction path is untouched by both B and C. Rejected incomplete_generalization: C does not extend B's repair to a new provider/call site/error type; it supplies the missing prerequisite for the very ACP path B claimed to have completed, repairing B's always-failing new code. Rejected unrelated: C directly repairs B's feature and closes issue #12012, which explicitly says 'This appears related to the ACP managed auto-memory lifecycle added in #9992'.\", \"need_review_again\": true, \"review_note\": \"Top probability is below 0.7 and rule 7 gives a defensible competing reading of `regression`: an ordinary ACP prompt was handled without any warning or rejection before B, and after B the same input triggers a WARN plus a CRITICAL unhandled promise rejection from B's new background code. I labelled other_defect_in_B because the failing behaviour (ACP auto-memory extraction) is entirely new code added by B that never worked before B, and the main turn input is still handled successfully end-to-end; but a reviewer should decide whether the study treats 'a new feature introduced by B fails on its first use' strictly as other_defect_in_B (my choice) or as a regression under rule 7's 'previously clean input now errors' wording. Key facts to spot-check: B added the scheduleExtract call in Session.ts (git show 9b3ccee54791), saveCacheSafeParams had exactly one production caller pre-B (client.ts:4278, git grep at b22471c4e7b3), ACP bypasses GeminiClient.sendMessageStream (Session.ts:6922 and 9934 comments), and MemoryManager.track's promise.finally double-rejection predates B (manager.ts:584 at b22471c4e7b3; last prior change #9895).\"}",
+ "seconds": 190.3,
+ "tokens": {
+  "input": 432649,
+  "output": 3511,
+  "reasoning": 19723
+ },
+ "n_tool_calls": 14,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B9992__PR12018/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B9992__PR12018/input.md', 'offset': 1192}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 1 9b3ccee54791'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 1 b8def02aadfc'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --format=\\'%H %P\\' -n 1 9b3ccee54791'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 9b3ccee54791'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 9b3ccee54791 -- packages/cli/src/acp-integration/session/Session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \\'no cache-safe params\\' -e runAutoMemoryExtractionByAgent b8def02aadfc^1 -- packages/core/src/memory'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n saveCacheSafeParams b22471c4e7b33c43493e2b7ffe5b10a20b7dee8f -- packages'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \\'private track\\' -e inFlight -e scheduleExtract b22471c4e7b33c43493e2b7ffe5b10a20b7dee8f -- packages/core/src/memory/manager.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show b8def02aadfc^1:packages/core/src/memory/extractionAgentPlanner.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e sendMessageStream -e \\'bypasses that code\\' b22471c4e7b33c43493e2b7ffe5b10a20b7dee8f -- packages/cli/src/acp-integration/session/Se"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \\'saveCacheSafeParams(\\' -e \\'async \\\\*sendMessageStream\\' -e \\'private async runManagedAutoMemoryBackgroundTasks\\' b22471c4e7b33c4"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 3 b8def02aadfc -- packages/core/src/memory/manager.ts'}"
+  }
+ ],
+ "error": null
+}

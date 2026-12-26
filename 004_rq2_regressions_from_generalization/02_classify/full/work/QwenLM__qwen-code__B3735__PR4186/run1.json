@@ -1,0 +1,103 @@
+{
+ "pair": "QwenLM__qwen-code__B3735__PR4186",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "incomplete_generalization",
+  "p": {
+   "regression": 0.04,
+   "incomplete_generalization": 0.47,
+   "other_defect_in_B": 0.05,
+   "unrelated": 0.44
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #3735, merge 8a1ed565a6ea, merged 2026-05-06) generalized chat compression: it moved auto-compaction down into the chat layer (GeminiChat.tryCompress, a method B created) so subagents, which previously accumulated history without ever compacting, now auto-compress at the configured token threshold, fixing 'max context length exceeded' (#3664). B introduced the CompressOptions interface (per-chat originalTokenCount), the per-chat lastPromptTokenCount counter, the hasFailedCompressionAttempt latch, and the token-threshold gate in ChatCompressionService.compress. Verified via `git show --stat 8a1ed565a6ea` and `git show 8a1ed565a6ea -- packages/core/src/core/geminiChat.ts`.\n\nC (PR #4186, merge 2c200a3d0a6e, merged 2026-05-16, 10 days after B) adds a heap-pressure auto-compaction safety net, built directly on B's code: (1) in GeminiChat.tryCompress it reads V8 heap statistics (getHeapStatistics) and, when used_heap_size/heap_size_limit >= 70%, sets a new bypassTokenThreshold flag plus a 30s cooldown (heapPressureCompressionCooldownUntil); (2) in ChatCompressionService it adds bypassTokenThreshold to B's CompressOptions and extends B's two gates \u2014 the failed-attempt latch gate `(hasFailedCompressionAttempt && !force)` becomes `(hasFailedCompressionAttempt && !force && !bypassTokenThreshold)`, and the token gate `if (!force)` becomes `if (!force && !bypassTokenThreshold)` \u2014 so heap-pressure compaction can skip the token gate while preserving auto semantics (deliberately not force=true); (3) in nextSpeakerChecker.ts it replaces a full chat.getHistory() clone with a new O(1) getLastHistoryEntry(). C's body: 'Recent OOM reports show V8 heap can reach its limit before token-based compaction runs' and 'token-based compaction can be too late ... JS heap pressure may hit first.'\n\nWhy NOT regression: nothing C repairs worked before B and broke after B. C's motivation is V8 heap OOM, a pre-existing problem: C's 'Related reports' list #2868, #2945, #2036, #2562 \u2014 issue numbers far below B's PR number #3735, so they were filed well before B (GitHub numbers increase over time). B only ADDED compaction (for subagents); it did not remove or break main-session token-threshold compaction, and it never touched nextSpeakerChecker.ts. I verified with `git log -S \"chat.getHistory()\" 2c200a3d0a6e~1 -- packages/core/src/utils/nextSpeakerChecker.ts`, which returns only 21fba832d1 'Rename server->core (#638)', proving the full-history clone there predates B, so C's nextSpeakerChecker change is an optimization of pre-existing code, not a repair of anything B changed. Hence there is no 'worked-before-B, broken-after-B' behaviour for C to restore.\n\nWhy NOT other_defect_in_B: C fixes no defect in code B added. Every C change is additive (new trigger/option/cooldown) or an optimization. C's modification of the failure-latch branch (a new `else if (bypassTokenThreshold)` branch placed before the `else if (isCompressionFailureStatus(...))` latch branch, so heap-pressure failures get a cooldown instead of latching hasFailedCompressionAttempt) is a design choice for C's NEW heap feature, not a repair of a B defect. `git grep -e bypassTokenThreshold -e heapPressure 2c200a3d0a6e~1 -- packages/core/src` returns nothing, confirming these are wholly new in C.\n\nWhy incomplete_generalization (top label): C extends B's repair \u2014 auto-compaction to prevent overflow \u2014 to a situation B did not cover. B's repair fires compaction on the token-count threshold; C observes that 'token-based compaction can be too late for large-context sessions because JS heap pressure may hit first' and adds a heap-pressure trigger. This matches the label definition 'C extends B's repair to more situations that B did not cover (another provider, another call site, another error type)' \u2014 here another trigger/error type (context-overflow -> heap-OOM). The link is not coincidental: C's diff literally edits B's CompressOptions, B's gates, and B's tryCompress method (this is why the pipeline linked them via c_trace). Nothing that worked before B is broken.\n\nWhy not unrelated (second-best): one could argue C is unrelated because it targets a different problem class (process heap OOM vs. model context-overflow), cites different issues (#4185 and the older OOM reports, not B's #3664), and is part of a broader memory workstream (#4127, #4168, #4180, #3785, ...). However, 'unrelated' is defined as 'C does not concern B's change: same files or lines by coincidence, ... a feature that merely mentions B'. Here C does not merely mention B and the overlap is not coincidental \u2014 C deliberately builds on and extends B's code. That substantive relationship argues against 'unrelated' and for 'incomplete_generalization'. Still, the different problem domain keeps this genuinely close, so both labels are plausible.\n\nCommands run: `git show --stat` for both merge commits; `git show 8a1ed565a6ea -- packages/core/src/core/geminiChat.ts` (B's diff); `git show 2c200a3d0a6e~1:packages/core/src/core/geminiChat.ts` (pre-C state); `git log` for nextSpeakerChecker.ts and chatCompressionService.ts history; `git log -S` and `git grep` to establish what predates B/C.",
+  "need_review_again": true,
+  "review_note": "The label hinges on how finely 'B's repair' is defined and on the problem-class relationship, so two labels are both plausible. incomplete_generalization reads C as extending B's auto-compression repair to a new trigger (heap pressure) \u2014 C edits B's CompressOptions/gates/tryCompress directly, matching the label's 'another error type' example. unrelated reads C as a separate feature for a pre-existing OOM problem (linked reports #2036/#2562/#2868/#2945 predate B #3735) in a different problem class (process heap OOM vs. model context-overflow), part of a broader memory workstream (#4127, #4168, #4180). A reviewer should confirm (a) that #4185 and the OOM reports indeed predate B (issue-number inference, not directly verified), (b) that C is purely additive to B's code with no repair of a B defect, and (c) the study's granularity for deciding whether a new compaction trigger counts as 'extending B's repair' versus a distinct feature. Top probability (0.47) is below 0.7, hence need_review_again."
+ },
+ "final_text": "I have gathered sufficient evidence. Let me summarize my analysis before producing the label.\n\n**What B (#3735, merge `8a1ed565a6ea`) did:** Generalized chat compression by moving auto-compaction down into the chat layer (`GeminiChat.tryCompress`, a method B created) so subagents \u2014 which previously never compacted \u2014 now auto-compress at the token threshold. It introduced `CompressOptions` (with per-chat `originalTokenCount`), the per-chat `lastPromptTokenCount` counter, the `hasFailedCompressionAttempt` latch, and the token-threshold gate in `ChatCompressionService.compress`. It closed #3664 (\"max context length exceeded\" in subagents).\n\n**What C (#4186, merge `2c200a3d0a6e`) does:** Adds a *heap-pressure* auto-compaction safety net for V8 OOM, built directly on B's code:\n1. In `GeminiChat.tryCompress` (B's method): reads V8 heap stats; when used/limit \u2265 70% sets a new `bypassTokenThreshold` flag + 30s cooldown.\n2. In `ChatCompressionService`: adds `bypassTokenThreshold` to B's `CompressOptions` and extends B's two gates so heap-pressure compaction skips the token gate (still not `force=true`).\n3. In `nextSpeakerChecker.ts`: replaces a full `chat.getHistory()` clone with a new O(1) `getLastHistoryEntry()` \u2014 an optimization of **pre-existing** code (verified the full clone dates to #638, predating B).\n\n**Key findings:**\n- `bypassTokenThreshold`/`heapPressure` do not exist before C (`git grep` at `2c200a3d0a6e~1` \u2192 nothing). All C changes are additive.\n- OOM is a **pre-existing** problem: C's \"Related reports\" #2868, #2945, #2036, #2562 have issue numbers far below B's PR #3735, so they predate B. C cites #4185/OOM issues, not B's #3664.\n- B only *added* compaction; it did not break main-session token-threshold compaction, and never touched `nextSpeakerChecker.ts`.\n\nThis is **not** a regression (nothing that worked before B broke and C repairs), and **not** `other_defect_in_B` (C fixes no defect; it's purely additive). The real question is `incomplete_generalization` (C extends B's auto-compaction repair to a heap-pressure trigger B didn't cover \u2014 \"another error type\": context-overflow \u2192 heap-OOM) vs `unrelated` (C targets a different problem class with pre-existing reports). C does deliberately modify/extend B's code (not coincidental), which argues against \"unrelated,\" but the different problem domain keeps it genuinely close.\n\n{\"label\": \"incomplete_generalization\", \"p\": {\"regression\": 0.04, \"incomplete_generalization\": 0.47, \"other_defect_in_B\": 0.05, \"unrelated\": 0.44}, \"broken_behavior\": \"\", \"reason\": \"B (PR #3735, merge 8a1ed565a6ea, merged 2026-05-06) generalized chat compression: it moved auto-compaction down into the chat layer (GeminiChat.tryCompress, a method B created) so subagents, which previously accumulated history without ever compacting, now auto-compress at the configured token threshold, fixing 'max context length exceeded' (#3664). B introduced the CompressOptions interface (per-chat originalTokenCount), the per-chat lastPromptTokenCount counter, the hasFailedCompressionAttempt latch, and the token-threshold gate in ChatCompressionService.compress. Verified via `git show --stat 8a1ed565a6ea` and `git show 8a1ed565a6ea -- packages/core/src/core/geminiChat.ts`.\\n\\nC (PR #4186, merge 2c200a3d0a6e, merged 2026-05-16, 10 days after B) adds a heap-pressure auto-compaction safety net, built directly on B's code: (1) in GeminiChat.tryCompress it reads V8 heap statistics (getHeapStatistics) and, when used_heap_size/heap_size_limit >= 70%, sets a new bypassTokenThreshold flag plus a 30s cooldown (heapPressureCompressionCooldownUntil); (2) in ChatCompressionService it adds bypassTokenThreshold to B's CompressOptions and extends B's two gates \u2014 the failed-attempt latch gate `(hasFailedCompressionAttempt && !force)` becomes `(hasFailedCompressionAttempt && !force && !bypassTokenThreshold)`, and the token gate `if (!force)` becomes `if (!force && !bypassTokenThreshold)` \u2014 so heap-pressure compaction can skip the token gate while preserving auto semantics (deliberately not force=true); (3) in nextSpeakerChecker.ts it replaces a full chat.getHistory() clone with a new O(1) getLastHistoryEntry(). C's body: 'Recent OOM reports show V8 heap can reach its limit before token-based compaction runs' and 'token-based compaction can be too late ... JS heap pressure may hit first.'\\n\\nWhy NOT regression: nothing C repairs worked before B and broke after B. C's motivation is V8 heap OOM, a pre-existing problem: C's 'Related reports' list #2868, #2945, #2036, #2562 \u2014 issue numbers far below B's PR number #3735, so they were filed well before B (GitHub numbers increase over time). B only ADDED compaction (for subagents); it did not remove or break main-session token-threshold compaction, and it never touched nextSpeakerChecker.ts. I verified with `git log -S \\\"chat.getHistory()\\\" 2c200a3d0a6e~1 -- packages/core/src/utils/nextSpeakerChecker.ts`, which returns only 21fba832d1 'Rename server->core (#638)', proving the full-history clone there predates B, so C's nextSpeakerChecker change is an optimization of pre-existing code, not a repair of anything B changed. Hence there is no 'worked-before-B, broken-after-B' behaviour for C to restore.\\n\\nWhy NOT other_defect_in_B: C fixes no defect in code B added. Every C change is additive (new trigger/option/cooldown) or an optimization. C's modification of the failure-latch branch (a new `else if (bypassTokenThreshold)` branch placed before the `else if (isCompressionFailureStatus(...))` latch branch, so heap-pressure failures get a cooldown instead of latching hasFailedCompressionAttempt) is a design choice for C's NEW heap feature, not a repair of a B defect. `git grep -e bypassTokenThreshold -e heapPressure 2c200a3d0a6e~1 -- packages/core/src` returns nothing, confirming these are wholly new in C.\\n\\nWhy incomplete_generalization (top label): C extends B's repair \u2014 auto-compaction to prevent overflow \u2014 to a situation B did not cover. B's repair fires compaction on the token-count threshold; C observes that 'token-based compaction can be too late for large-context sessions because JS heap pressure may hit first' and adds a heap-pressure trigger. This matches the label definition 'C extends B's repair to more situations that B did not cover (another provider, another call site, another error type)' \u2014 here another trigger/error type (context-overflow -> heap-OOM). The link is not coincidental: C's diff literally edits B's CompressOptions, B's gates, and B's tryCompress method (this is why the pipeline linked them via c_trace). Nothing that worked before B is broken.\\n\\nWhy not unrelated (second-best): one could argue C is unrelated because it targets a different problem class (process heap OOM vs. model context-overflow), cites different issues (#4185 and the older OOM reports, not B's #3664), and is part of a broader memory workstream (#4127, #4168, #4180, #3785, ...). However, 'unrelated' is defined as 'C does not concern B's change: same files or lines by coincidence, ... a feature that merely mentions B'. Here C does not merely mention B and the overlap is not coincidental \u2014 C deliberately builds on and extends B's code. That substantive relationship argues against 'unrelated' and for 'incomplete_generalization'. Still, the different problem domain keeps this genuinely close, so both labels are plausible.\\n\\nCommands run: `git show --stat` for both merge commits; `git show 8a1ed565a6ea -- packages/core/src/core/geminiChat.ts` (B's diff); `git show 2c200a3d0a6e~1:packages/core/src/core/geminiChat.ts` (pre-C state); `git log` for nextSpeakerChecker.ts and chatCompressionService.ts history; `git log -S` and `git grep` to establish what predates B/C.\", \"need_review_again\": true, \"review_note\": \"The label hinges on how finely 'B's repair' is defined and on the problem-class relationship, so two labels are both plausible. incomplete_generalization reads C as extending B's auto-compression repair to a new trigger (heap pressure) \u2014 C edits B's CompressOptions/gates/tryCompress directly, matching the label's 'another error type' example. unrelated reads C as a separate feature for a pre-existing OOM problem (linked reports #2036/#2562/#2868/#2945 predate B #3735) in a different problem class (process heap OOM vs. model context-overflow), part of a broader memory workstream (#4127, #4168, #4180). A reviewer should confirm (a) that #4185 and the OOM reports indeed predate B (issue-number inference, not directly verified), (b) that C is purely additive to B's code with no repair of a B defect, and (c) the study's granularity for deciding whether a new compaction trigger counts as 'extending B's repair' versus a distinct feature. Top probability (0.47) is below 0.7, hence need_review_again.\"}",
+ "seconds": 270.0,
+ "tokens": {
+  "input": 512781,
+  "output": 3829,
+  "reasoning": 31696
+ },
+ "n_tool_calls": 15,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B3735__PR4186/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B3735__PR4186/input.md', 'offset': 1388}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 8a1ed565a6ea'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 2c200a3d0a6e'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 15 2c200a3d0a6e -- packages/core/src/services/chatCompressionService.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 10 8a1ed565a6ea -- packages/core/src/utils/nextSpeakerChecker.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 8a1ed565a6ea -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 8 2c200a3d0a6e~1 -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 5 -S \"chat.getHistory()\" 2c200a3d0a6e~1 -- packages/core/src/utils/nextSpeakerChecker.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"tryCompressChat\" -e \"tryCompress\" 8a1ed565a6ea~1 -- packages/core/src/core/client.ts packages/core/src/core/turn.ts packages/core/"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 3 2c200a3d0a6e~1 -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"bypassTokenThreshold\" -e \"heapPressure\" 2c200a3d0a6e~1 -- packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"isCompressionFailureStatus\" -e \"TryCompressOptions\" 2c200a3d0a6e~1 -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 2c200a3d0a6e~1:packages/core/src/core/geminiChat.ts --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 2c200a3d0a6e -- packages/core/src/utils/nextSpeakerChecker.ts'}"
+  }
+ ],
+ "error": null
+}

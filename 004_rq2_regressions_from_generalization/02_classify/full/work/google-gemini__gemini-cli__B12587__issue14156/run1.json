@@ -1,0 +1,143 @@
+{
+ "pair": "google-gemini__gemini-cli__B12587__issue14156",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "incomplete_generalization",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.57,
+   "other_defect_in_B": 0.08,
+   "unrelated": 0.32
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #12587, commit 16113647d, merged 2025-11-05, 'Fix/windows pty crash') generalizes A (#11440, commit 2940b5081, 2025-10-22). Verified B's full diff with `git show --stat 16113647d` and `git show 16113647d -- packages/core/src/services/shellExecutionService.ts packages/cli/src/ui/AppContainer.tsx`: (1) in ShellExecutionService.resizePty the ignored-error condition changed from `e.message === 'Cannot resize a pty that has already exited'` to `e.message.includes(...)` (a strict superset, so strictly more errors ignored); (2) in AppContainer.tsx the resizePty call in the terminal-resize useEffect was wrapped in try/catch that swallows errors whose message includes that string and rethrows all others; deps and call site unchanged; (3) rest were tests and a vitest timeout. So B is purely additive protection: it removed no catch, changed no call site, timing or arguments.\n\nC is issue #14156 (opened 2025-11-30, no closing PR found; `git log --all --grep=14156` returns nothing). The reporter runs CLI v0.18.4 on win32. I verified via `git log -3 --format` on 61227ea90 that v0.18.4 was released 2025-11-26 and that the user's reported commit 2e8d7831c sits directly under it; `git log -n 6 61227ea90 -- packages/core/src/services/shellExecutionService.ts` shows that release's history contains A (2940b5081), B (16113647d) and c5498bbb0 (#13353, 2025-11-18, which `git show c5498bbb0` confirms is a behavior-preserving rewrite of the same catch condition). So the user had B's fix and still crashed. The crash stack in the issue contains no gemini-cli frames at all: it is thrown asynchronously inside @lydell/node-pty \u2014 Socket 'data' handler (windowsTerminal.js:68) -> Array.forEach (:73) -> Object.run (:167) -> WindowsTerminal anonymous callback (:131) -> WindowsPtyAgent.resize (windowsPtyAgent.js:93) throws 'Cannot resize a pty that has already exited'. This is an uncaught exception outside/after the synchronous resizePty call, so none of the try/catch blocks A, B or #13353 added can reach it. I verified with `git grep -n -e uncaughtException -e unhandledRejection 61227ea90 -- packages/cli/index.ts packages/core/src` that v0.18.4 had no global handler, so this async crash behaved identically before B (the path was never protected in any version). `git grep` for resizePty/.resize( at 61227ea90 shows the only resizePty call site is AppContainer.tsx:877 inside B's try/catch.\n\nThe eventual genuine fix for this crash class is #15757 (commit b99e84102, 2026-01-21, found via `git log --all --grep=resize -i --since=2025-11-26`): it adds a global process.on('uncaughtException') in packages/cli/index.ts that silences exactly this message on win32, with the comment 'This is a race condition in node-pty that we cannot prevent, so we silence it', referencing microsoft/node-pty#827. That confirms the crash is an uncatchable-with-try/catch async race inside the dependency, not something B's synchronous catches were designed to cover.\n\nWhy not regression: B's changes only add catch protection; no input that was handled without crashing before B can crash after B because of B (the async path crashed equally before B; the sync path is caught both before and after B). Rule 7 does not apply. Why not other_defect_in_B: C is an issue, not a fix, and it does not expose a defect in code B added \u2014 B's catches work exactly as written for the synchronous paths they target; the defect is a race in node-pty itself. Why not unrelated (the main alternative): the link is not coincidental \u2014 the issue reports the very error string B's code catches, on the platform B's PR targets ('Fix/windows pty crash'), showing the same crash surviving B's generalization through a situation (async node-pty socket path / uncaught exception) that B's repair does not cover; the later fix extended the same suppression strategy to a global handler. This fits 'incomplete_generalization': nothing that worked before B is broken, but the repair did not extend to this manifestation.",
+  "need_review_again": true,
+  "review_note": "Two labels are plausible (incomplete_generalization ~0.57 vs unrelated ~0.32), and the classification rests partly on my own code reading rather than a statement in C: the issue body never mentions B (the link came from a b_xref_issue signal not visible in the repo), and the key facts \u2014 that the crash is an async uncaught exception inside node-pty, that v0.18.4 (with A+B+#13353) had no global exception handler, and that the later fix #15757 added a global uncaughtException handler calling it an unpreventable node-pty race \u2014 were established by reading git history/diffs (commands listed in the reason). A reviewer should check: (1) whether the study's taxonomy intends issue-only reports of a dependency's own race to count as incomplete generalization of B's repair, or as unrelated to B's change; (2) whether any comment on issue #14156 (not visible in the clone) explicitly ties it to PR #12587; (3) that no version between A and B ever protected the async path (confirmed absent as of v0.18.4 via git grep)."
+ },
+ "final_text": "I have all the evidence I need. Let me summarize my analysis.\n\n## Analysis\n\n**B (#12587, commit `16113647d`, merged 2025-11-05)** generalizes A (#11440, `2940b5081`) in two behavioral ways:\n1. `shellExecutionService.ts` / `resizePty`: broadened the ignored-error match from `e.message === 'Cannot resize a pty that has already exited'` to `e.message.includes(...)` (a strict superset \u2014 catches *more*, never fewer).\n2. `AppContainer.tsx`: wrapped the `resizePty` call in the resize `useEffect` in a try/catch that swallows the same message and rethrows everything else. Same deps, same call site \u2014 purely additive protection. Plus test-only changes (vitest timeout, test files).\n\n**C (issue #14156, 2025-11-30)** reports the user on **v0.18.4** (released 2025-11-26; verified its history contains A `2940b5081`, B `16113647d`, and the behavior-preserving refactor #13353 `c5498bbb0`) crashing with the exact error \u2014 but the stack is **entirely inside `@lydell/node-pty`**: `Socket.<anonymous>` (windowsTerminal.js:68) \u2192 `Array.forEach` \u2192 `Object.run` \u2192 `WindowsTerminal.<anonymous>` \u2192 `WindowsPtyAgent.resize` (windowsPtyAgent.js:93) throws. No gemini-cli frame appears. This is an **asynchronous uncaught exception** in node-pty's socket handler \u2014 outside and after the synchronous `resizePty` call, so no try/catch in gemini-cli (A's, B's, or #13353's) can catch it. I verified via `git grep` that v0.18.4 has **no** `uncaughtException`/`unhandledRejection` handler, so this async crash existed identically before B too.\n\nThe eventual real fix, **#15757** (`b99e84102`, 2026-01-21), adds a **global `process.on('uncaughtException')`** in `packages/cli/index.ts` silencing exactly this message on win32, commenting: *\"This is a race condition in node-pty that we cannot prevent, so we silence it\"* (refs microsoft/node-pty#827). No commit in the repo references issue 14156.\n\n**Verdict:** B only added catch protection; it removed nothing and changed no call sites or timing. The crashing path is inside the dependency and was equally unprotected before B. So nothing that worked before B is broken by B \u2192 not a regression. C reports the same Windows pty-resize crash surviving B's generalization via a situation B's repair doesn't cover (async node-pty path) \u2192 incomplete generalization, with `unrelated` as a plausible alternative since the issue never mentions B and the defect lives in node-pty.\n\n{\"label\": \"incomplete_generalization\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.57, \"other_defect_in_B\": 0.08, \"unrelated\": 0.32}, \"broken_behavior\": \"\", \"reason\": \"B (PR #12587, commit 16113647d, merged 2025-11-05, 'Fix/windows pty crash') generalizes A (#11440, commit 2940b5081, 2025-10-22). Verified B's full diff with `git show --stat 16113647d` and `git show 16113647d -- packages/core/src/services/shellExecutionService.ts packages/cli/src/ui/AppContainer.tsx`: (1) in ShellExecutionService.resizePty the ignored-error condition changed from `e.message === 'Cannot resize a pty that has already exited'` to `e.message.includes(...)` (a strict superset, so strictly more errors ignored); (2) in AppContainer.tsx the resizePty call in the terminal-resize useEffect was wrapped in try/catch that swallows errors whose message includes that string and rethrows all others; deps and call site unchanged; (3) rest were tests and a vitest timeout. So B is purely additive protection: it removed no catch, changed no call site, timing or arguments.\\n\\nC is issue #14156 (opened 2025-11-30, no closing PR found; `git log --all --grep=14156` returns nothing). The reporter runs CLI v0.18.4 on win32. I verified via `git log -3 --format` on 61227ea90 that v0.18.4 was released 2025-11-26 and that the user's reported commit 2e8d7831c sits directly under it; `git log -n 6 61227ea90 -- packages/core/src/services/shellExecutionService.ts` shows that release's history contains A (2940b5081), B (16113647d) and c5498bbb0 (#13353, 2025-11-18, which `git show c5498bbb0` confirms is a behavior-preserving rewrite of the same catch condition). So the user had B's fix and still crashed. The crash stack in the issue contains no gemini-cli frames at all: it is thrown asynchronously inside @lydell/node-pty \u2014 Socket 'data' handler (windowsTerminal.js:68) -> Array.forEach (:73) -> Object.run (:167) -> WindowsTerminal anonymous callback (:131) -> WindowsPtyAgent.resize (windowsPtyAgent.js:93) throws 'Cannot resize a pty that has already exited'. This is an uncaught exception outside/after the synchronous resizePty call, so none of the try/catch blocks A, B or #13353 added can reach it. I verified with `git grep -n -e uncaughtException -e unhandledRejection 61227ea90 -- packages/cli/index.ts packages/core/src` that v0.18.4 had no global handler, so this async crash behaved identically before B (the path was never protected in any version). `git grep` for resizePty/.resize( at 61227ea90 shows the only resizePty call site is AppContainer.tsx:877 inside B's try/catch.\\n\\nThe eventual genuine fix for this crash class is #15757 (commit b99e84102, 2026-01-21, found via `git log --all --grep=resize -i --since=2025-11-26`): it adds a global process.on('uncaughtException') in packages/cli/index.ts that silences exactly this message on win32, with the comment 'This is a race condition in node-pty that we cannot prevent, so we silence it', referencing microsoft/node-pty#827. That confirms the crash is an uncatchable-with-try/catch async race inside the dependency, not something B's synchronous catches were designed to cover.\\n\\nWhy not regression: B's changes only add catch protection; no input that was handled without crashing before B can crash after B because of B (the async path crashed equally before B; the sync path is caught both before and after B). Rule 7 does not apply. Why not other_defect_in_B: C is an issue, not a fix, and it does not expose a defect in code B added \u2014 B's catches work exactly as written for the synchronous paths they target; the defect is a race in node-pty itself. Why not unrelated (the main alternative): the link is not coincidental \u2014 the issue reports the very error string B's code catches, on the platform B's PR targets ('Fix/windows pty crash'), showing the same crash surviving B's generalization through a situation (async node-pty socket path / uncaught exception) that B's repair does not cover; the later fix extended the same suppression strategy to a global handler. This fits 'incomplete_generalization': nothing that worked before B is broken, but the repair did not extend to this manifestation.\", \"need_review_again\": true, \"review_note\": \"Two labels are plausible (incomplete_generalization ~0.57 vs unrelated ~0.32), and the classification rests partly on my own code reading rather than a statement in C: the issue body never mentions B (the link came from a b_xref_issue signal not visible in the repo), and the key facts \u2014 that the crash is an async uncaught exception inside node-pty, that v0.18.4 (with A+B+#13353) had no global exception handler, and that the later fix #15757 added a global uncaughtException handler calling it an unpreventable node-pty race \u2014 were established by reading git history/diffs (commands listed in the reason). A reviewer should check: (1) whether the study's taxonomy intends issue-only reports of a dependency's own race to count as incomplete generalization of B's repair, or as unrelated to B's change; (2) whether any comment on issue #14156 (not visible in the clone) explicitly ties it to PR #12587; (3) that no version between A and B ever protected the async path (confirmed absent as of v0.18.4 via git grep).\"}",
+ "seconds": 229.9,
+ "tokens": {
+  "input": 486356,
+  "output": 4300,
+  "reasoning": 23361
+ },
+ "n_tool_calls": 23,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B12587__issue14156/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -8 16113647de09'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --grep=14156 --all'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 16113647d'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" ls-tree --name-only 16113647d patches/'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --all --grep=\"bump version\" -n 40'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 16113647d -- packages/core/src/services/shellExecutionService.ts packages/cli/src/ui/AppContainer.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -3 2e8d7831c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --all --grep=\"0.18.4\" -n 10'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -3 --date=short --format=\"%h %ad %s\" 61227ea90'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 6 61227ea90 -- packages/core/src/services/shellExecutionService.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat c5498bbb0'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --all --since=2025-11-25 --until=2025-12-20 --grep=pty -i'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show c5498bbb0 -- packages/core/src/services/shellExecutionService.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --all --since=2025-11-26 --until=2026-01-31 --grep=resize -i -n 20'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat b99e84102'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show b99e84102 -- packages/cli/index.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --all --grep=uncaughtException -i -n 10'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --all --since=2025-11-01 --until=2025-12-31 -- packages/cli/src/ui/AppContainer.tsx -n 20'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e uncaughtException -e unhandledRejection 61227ea90 -- packages/cli/index.ts packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"resizePty\" -e \"\\\\.resize(\" 61227ea90 -- packages/core/src/services/shellExecutionService.ts packages/cli/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 2940b5081 -- packages/core/src/services/shellExecutionService.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 61227ea90:packages/core/src/services/shellExecutionService.ts', 'timeout': 30000}"
+  }
+ ],
+ "error": null
+}

@@ -1,0 +1,128 @@
+{
+ "pair": "QwenLM__qwen-code__B6683__PR6921",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "incomplete_generalization",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.6,
+   "other_defect_in_B": 0.32,
+   "unrelated": 0.05
+  },
+  "broken_behavior": "",
+  "reason": "B (#6683, merge deb45ae43b9a, 2026-07-11) changed packages/core/src/core/geminiChat.ts: it introduced a shared helper streamWithInvalidStreamRetries that wraps both the max-output-token escalation stream and the continuation-recovery stream (generalizing InvalidStreamError rollback+retry from the main send loop into these follow-up paths, per its new comment 'These follow-up streams still need the same InvalidStreamError retry guard as the main send loop'). Inside the helper, the catch block ran the attempt-specific rollback only for InvalidStreamError: 'if (!(error instanceof InvalidStreamError)) throw error; attemptState.rollback(); ...'. Any other error (e.g. a socket transport failure) was rethrown without rollback. Verified via `git show deb45ae43b9a -- packages/core/src/core/geminiChat.ts`.\n\nC (#6921, merge 89ab15d2f1, 2026-07-15, fixing issue #6919) makes a one-line change inside B's helper (`git show 89ab15d2f1bc -- packages/core/src/core/geminiChat.ts`): it moves 'attemptState.rollback();' to before the 'instanceof InvalidStreamError' check, so every failed escalation/continuation attempt runs its rollback before the error is retried or propagated. C's body: 'Failed max-output-token escalation and continuation attempts now run their attempt-specific rollback before the error is either retried or propagated... The existing invalid-stream retry behavior is unchanged.' Issue #6919 frames the gap explicitly: 'PR #6683 extended invalid-stream handling into max-token escalation and recovery paths and introduced the shared continuation retry helper... Neither covers a non-InvalidStreamError after a partial continuation turn has been recorded.'\n\nWhy this is NOT a regression. The issue's repro (initial response ends MAX_TOKENS; escalated continuation emits a functionCall; then a socket transport error) behaved identically before and after B. Before B (visible as deleted lines in B's diff), the escalation stream was a raw 'makeApiCallAndProcessStream' + 'for await' with NO try/catch: a transport error propagated with no rollback, processStreamResponse (unchanged by B) pushed the partial model[functionCall] into history and staged the deferred JSONL record, and the finally block flushed it. That behavior was not only present pre-B but was the intended, tested design: the test 'flushes the JSONL record when escalated stream throws mid-tool_use' was added by 6b0e75816a (PR #4176, 2026-05-21, pre-B; found via 'git log -S' and present at deb45ae43b9a^:packages/core/src/core/geminiChat.test.ts line 9621) and asserted the partial fc stays in history (toBe(true)) and is recorded (recordedHasPartial toBe(true)). B preserved exactly this behavior for non-InvalidStreamError (helper rethrows without rollback), and the finally-flush blame (git blame -L 3090,3165 89ab15d2f1bc) confirms the flush mechanism dates to 6b0e75816a, pre-B. For the recovery path, B replaced the pre-B catch-all rollback with 'catch (recoveryError) { rollbackRecoveryAttempt(); ... }', so a transport failure there still rolls back both before and after B. Hence nothing that worked before B is broken by B; C's test diff ('git show 89ab15d2f1bc -- packages/core/src/core/geminiChat.test.ts') replaces the #4176 test with one asserting history ends at only the user turn and recordedHasPartial toBe(false) \u2014 i.e., C deliberately changes the escalation-failure design that B had inherited unchanged. The issue was reproduced at commit 2fb6c785dbb9 (2026-07-14, post-B; verified via git show --no-patch), consistent with the issue blaming the helper B introduced, but the underlying observable behavior predates B.\n\nWhy incomplete_generalization over other_defect_in_B. The offending line ordering is literally in B's new helper, so other_defect_in_B is a defensible secondary reading. But B's repair worked as intended for the situations it targeted (InvalidStreamError rollback+retry; C explicitly leaves that behavior unchanged), and the behavior C alters (no rollback on transport failures) was carried over verbatim from pre-B, where it was the intended, tested behavior of PR #4176. So the cleanest description is that C extends B's new rollback discipline to another error type / another failure situation B did not cover \u2014 the exact example given for incomplete_generalization \u2014 with nothing that worked before B broken. Unrelated is rejected because C's entire code change sits inside B's new helper and the issue discusses B's change directly.\n\nGit commands run: git show --stat 89ab15d2f1bc; git show 89ab15d2f1bc -- packages/core/src/core/geminiChat.ts; git show deb45ae43b9a -- packages/core/src/core/geminiChat.ts; git show 89ab15d2f1bc -- packages/core/src/core/geminiChat.test.ts; git log --oneline -n 25 89ab15d2f1bc -- packages/core/src/core/geminiChat.ts (showed intermediate helper changes #6712/#6754/#6783/#6794 that only touched retry-budget logic, not rollback ordering); git blame -L 3090,3165 89ab15d2f1bc -- packages/core/src/core/geminiChat.ts; git log -S for the old test name; git grep -n -e 'flushes the JSONL record when escalated stream throws mid-tool_use' -e 'pendingPartialAssistantRecord' deb45ae43b9a^; git show --no-patch 2fb6c785dbb9; git grep for pendingPartialAssistantRecord/popPendingPartialAssistantTurn at 89ab15d2f1bc.",
+  "need_review_again": true,
+  "review_note": "Two labels are both plausible (top probability ~0.6), and the decisive facts come from my own code/history reading rather than from C's text. A reviewer should (1) confirm my trace that pre-B the escalation path had no try/catch and therefore left the partial functionCall in history on a transport failure exactly as post-B did (deleted lines in B's diff deb45ae43b9a), which is what rules out a regression; (2) confirm that the pre-B test 'flushes the JSONL record when escalated stream throws mid-tool_use' (added by 6b0e75816a / PR #4176, May 2026) pinned partial-persist+flush as intended pre-B behavior; (3) decide the framing question: whether C is best read as extending B's new rollback discipline to another error type (incomplete_generalization, my label) or as repairing a defect in B's newly added helper code (other_defect_in_B). If the study treats 'defect located in B's added lines, where the correct behavior never existed before B' as other_defect_in_B regardless of pre-B parity, that label would be preferred."
+ },
+ "final_text": "I now have all the evidence needed. Let me summarize my analysis before giving the label.\n\n**What B (#6683, merge `deb45ae43b9a`) did:** In `packages/core/src/core/geminiChat.ts`, it introduced the `streamWithInvalidStreamRetries` helper wrapping both the max-token escalation stream and the continuation-recovery stream. In the helper's catch block, rollback ran **only** for `InvalidStreamError` (`if (!(error instanceof InvalidStreamError)) throw error; attemptState.rollback(); ...`). All other errors were rethrown without rollback.\n\n**Key pre-B facts (verified from git):**\n- Before B, the escalation stream was a raw `makeApiCallAndProcessStream` + `for await` with **no try/catch at all** (visible as deleted lines in B's diff). A transport (socket) error after a partial `functionCall` propagated with no rollback; `processStreamResponse` (unchanged by B) pushed the partial `model[functionCall]` into history and staged the deferred JSONL record, which the `finally` block flushed.\n- That partial-persist + flush behavior was **intended and tested before B**: the test `flushes the JSONL record when escalated stream throws mid-tool_use` was added by `6b0e75816a` (PR #4176, 2026-05-21, pre-B), still present at `deb45ae43b9a^` (test file line 9621), asserting the partial fc stays in history and is recorded.\n- Before B, the recovery loop had a catch-all rollback (any error \u2192 pop partial model turn + recovery user turn), and after B the outer `catch (recoveryError) { rollbackRecoveryAttempt(); ... }` still performs that rollback, so the recovery path's behavior is net-unchanged.\n\n**What C (#6921, merge `89ab15d2f1`) did:** a one-line move inside B's helper \u2014 `attemptState.rollback();` moved **before** the `instanceof InvalidStreamError` check, so every failed continuation attempt rolls back (and drops the deferred recording) before the error is retried or propagated. C's test diff replaces the #4176 test: history must now end at only the user turn and `recordedHasPartial === false`. The issue (#6919) frames it as a coverage gap: \"PR #6683 extended invalid-stream handling into max-token escalation and recovery paths and introduced the shared continuation retry helper... Neither covers a non-`InvalidStreamError` after a partial continuation turn has been recorded.\"\n\n**Verdict:** In the issue's exact repro (MAX_TOKENS \u2192 escalated continuation emits a functionCall \u2192 socket error), behavior was **identical before and after B** (partial fc left in history, record flushed) \u2014 so nothing that worked before B was broken by B: not a regression. C extends B's new rollback discipline from `InvalidStreamError` to all error types \u2014 \"another error type\", the textbook form of incomplete generalization. The close alternative (`other_defect_in_B`) is that the offending lines are literally B's new helper code; but B's repair worked as intended for its targeted `InvalidStreamError` case (C leaves it unchanged), and the no-rollback behavior was carried over unchanged from pre-B where it was the tested design.\n\n{\"label\": \"incomplete_generalization\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.6, \"other_defect_in_B\": 0.32, \"unrelated\": 0.05}, \"broken_behavior\": \"\", \"reason\": \"B (#6683, merge deb45ae43b9a, 2026-07-11) changed packages/core/src/core/geminiChat.ts: it introduced a shared helper streamWithInvalidStreamRetries that wraps both the max-output-token escalation stream and the continuation-recovery stream (generalizing InvalidStreamError rollback+retry from the main send loop into these follow-up paths, per its new comment 'These follow-up streams still need the same InvalidStreamError retry guard as the main send loop'). Inside the helper, the catch block ran the attempt-specific rollback only for InvalidStreamError: 'if (!(error instanceof InvalidStreamError)) throw error; attemptState.rollback(); ...'. Any other error (e.g. a socket transport failure) was rethrown without rollback. Verified via `git show deb45ae43b9a -- packages/core/src/core/geminiChat.ts`.\\n\\nC (#6921, merge 89ab15d2f1, 2026-07-15, fixing issue #6919) makes a one-line change inside B's helper (`git show 89ab15d2f1bc -- packages/core/src/core/geminiChat.ts`): it moves 'attemptState.rollback();' to before the 'instanceof InvalidStreamError' check, so every failed escalation/continuation attempt runs its rollback before the error is retried or propagated. C's body: 'Failed max-output-token escalation and continuation attempts now run their attempt-specific rollback before the error is either retried or propagated... The existing invalid-stream retry behavior is unchanged.' Issue #6919 frames the gap explicitly: 'PR #6683 extended invalid-stream handling into max-token escalation and recovery paths and introduced the shared continuation retry helper... Neither covers a non-InvalidStreamError after a partial continuation turn has been recorded.'\\n\\nWhy this is NOT a regression. The issue's repro (initial response ends MAX_TOKENS; escalated continuation emits a functionCall; then a socket transport error) behaved identically before and after B. Before B (visible as deleted lines in B's diff), the escalation stream was a raw 'makeApiCallAndProcessStream' + 'for await' with NO try/catch: a transport error propagated with no rollback, processStreamResponse (unchanged by B) pushed the partial model[functionCall] into history and staged the deferred JSONL record, and the finally block flushed it. That behavior was not only present pre-B but was the intended, tested design: the test 'flushes the JSONL record when escalated stream throws mid-tool_use' was added by 6b0e75816a (PR #4176, 2026-05-21, pre-B; found via 'git log -S' and present at deb45ae43b9a^:packages/core/src/core/geminiChat.test.ts line 9621) and asserted the partial fc stays in history (toBe(true)) and is recorded (recordedHasPartial toBe(true)). B preserved exactly this behavior for non-InvalidStreamError (helper rethrows without rollback), and the finally-flush blame (git blame -L 3090,3165 89ab15d2f1bc) confirms the flush mechanism dates to 6b0e75816a, pre-B. For the recovery path, B replaced the pre-B catch-all rollback with 'catch (recoveryError) { rollbackRecoveryAttempt(); ... }', so a transport failure there still rolls back both before and after B. Hence nothing that worked before B is broken by B; C's test diff ('git show 89ab15d2f1bc -- packages/core/src/core/geminiChat.test.ts') replaces the #4176 test with one asserting history ends at only the user turn and recordedHasPartial toBe(false) \u2014 i.e., C deliberately changes the escalation-failure design that B had inherited unchanged. The issue was reproduced at commit 2fb6c785dbb9 (2026-07-14, post-B; verified via git show --no-patch), consistent with the issue blaming the helper B introduced, but the underlying observable behavior predates B.\\n\\nWhy incomplete_generalization over other_defect_in_B. The offending line ordering is literally in B's new helper, so other_defect_in_B is a defensible secondary reading. But B's repair worked as intended for the situations it targeted (InvalidStreamError rollback+retry; C explicitly leaves that behavior unchanged), and the behavior C alters (no rollback on transport failures) was carried over verbatim from pre-B, where it was the intended, tested behavior of PR #4176. So the cleanest description is that C extends B's new rollback discipline to another error type / another failure situation B did not cover \u2014 the exact example given for incomplete_generalization \u2014 with nothing that worked before B broken. Unrelated is rejected because C's entire code change sits inside B's new helper and the issue discusses B's change directly.\\n\\nGit commands run: git show --stat 89ab15d2f1bc; git show 89ab15d2f1bc -- packages/core/src/core/geminiChat.ts; git show deb45ae43b9a -- packages/core/src/core/geminiChat.ts; git show 89ab15d2f1bc -- packages/core/src/core/geminiChat.test.ts; git log --oneline -n 25 89ab15d2f1bc -- packages/core/src/core/geminiChat.ts (showed intermediate helper changes #6712/#6754/#6783/#6794 that only touched retry-budget logic, not rollback ordering); git blame -L 3090,3165 89ab15d2f1bc -- packages/core/src/core/geminiChat.ts; git log -S for the old test name; git grep -n -e 'flushes the JSONL record when escalated stream throws mid-tool_use' -e 'pendingPartialAssistantRecord' deb45ae43b9a^; git show --no-patch 2fb6c785dbb9; git grep for pendingPartialAssistantRecord/popPendingPartialAssistantTurn at 89ab15d2f1bc.\", \"need_review_again\": true, \"review_note\": \"Two labels are both plausible (top probability ~0.6), and the decisive facts come from my own code/history reading rather than from C's text. A reviewer should (1) confirm my trace that pre-B the escalation path had no try/catch and therefore left the partial functionCall in history on a transport failure exactly as post-B did (deleted lines in B's diff deb45ae43b9a), which is what rules out a regression; (2) confirm that the pre-B test 'flushes the JSONL record when escalated stream throws mid-tool_use' (added by 6b0e75816a / PR #4176, May 2026) pinned partial-persist+flush as intended pre-B behavior; (3) decide the framing question: whether C is best read as extending B's new rollback discipline to another error type (incomplete_generalization, my label) or as repairing a defect in B's newly added helper code (other_defect_in_B). If the study treats 'defect located in B's added lines, where the correct behavior never existed before B' as other_defect_in_B regardless of pre-B parity, that label would be preferred.\"}",
+ "seconds": 352.3,
+ "tokens": {
+  "input": 923956,
+  "output": 4661,
+  "reasoning": 37527
+ },
+ "n_tool_calls": 20,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B6683__PR6921/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B6683__PR6921/input.md', 'offset': 1068}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 89ab15d2f1bc'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 89ab15d2f1bc -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -8 89ab15d2f1bc'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat deb45ae43b9a'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 25 89ab15d2f1bc -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"pendingPartialAssistantTurnIndex\" -e \"pushPendingPartial\" 89ab15d2f1bc -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 89ab15d2f1bc:packages/core/src/core/geminiChat.ts', 'timeout': 30000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show deb45ae43b9a -- packages/core/src/core/geminiChat.ts', 'timeout': 30000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"pendingPartialAssistantRecord\" -e \"popPendingPartialAssistantTurn\" -e \"flushPendingPartial\" 89ab15d2f1bc -- packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 89ab15d2f1bc:packages/core/src/core/geminiChat.ts', 'timeout': 30000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"flush\" 89ab15d2f1bc -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" blame -L 3090,3165 89ab15d2f1bc -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 89ab15d2f1bc -- packages/core/src/core/geminiChat.test.ts', 'timeout': 30000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 6 -S \"pendingPartialAssistantRecord\" deb45ae43b9a^ -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 6 -S \"flushes the JSONL record when escalated stream throws mid-tool_use\" 89ab15d2f1bc -- packages/core/src/core/geminiChat.t"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --no-patch --format=\"%H %ad %s\" 2fb6c785dbb9c72c84b1074978409e69a247bc9f'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 3 2fb6c785dbb9c72c84b1074978409e69a247bc9f -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"flushes the JSONL record when escalated stream throws mid-tool_use\" -e \"pendingPartialAssistantRecord\" deb45ae43b9a^ -- packages/c"
+  }
+ ],
+ "error": null
+}

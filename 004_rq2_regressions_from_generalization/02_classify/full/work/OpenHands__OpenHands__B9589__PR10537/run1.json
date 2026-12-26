@@ -1,0 +1,123 @@
+{
+ "pair": "OpenHands__OpenHands__B9589__PR10537",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.82,
+   "incomplete_generalization": 0.14,
+   "other_defect_in_B": 0.03,
+   "unrelated": 0.01
+  },
+  "broken_behavior": "Running an evaluation benchmark through openhands.core.main.run_controller and reporting LLM metrics (accumulated cost, token usage) in the eval output from the returned State. Before B, State.metrics was kept current (StateTracker.set_initial_state did 'agent.llm.metrics = self.state.metrics' and AgentController._handle_observation merged observation.llm_metrics via StateTracker.merge_metrics), so eval scripts' 'state.metrics.get()' returned real accumulated metrics. After B's LLMRegistry/ConversationStats refactor, nothing ever writes to State.metrics, so it stays a default zero-valued Metrics() and all eval outputs lost their metrics; C restored the behaviour by reading state.conversation_stats.get_combined_metrics() in evaluation.utils.shared.get_metrics(state).",
+  "reason": "B = PR #9589 '[Refactor]: Add LLMRegistry for llm services' (merge commit 25d9cf28905c, 2025-08-18). It moved LLM metrics accumulation from the shared State.metrics object into a new per-service scheme: each LLM records into its own Metrics (openhands/llm/llm.py at 25d9cf28905c: self.metrics.add_token_usage/add_cost), ConversationStats (openhands/server/services/conversation_stats.py, new in B) collects them in service_to_metrics and aggregates via get_combined_metrics(), and the aggregate is attached to State as state.convo_stats. Critically, B deleted every writer of State.metrics: (1) 'agent.llm.metrics = self.state.metrics' removed from StateTracker.set_initial_state, (2) 'if observation.llm_metrics is not None: self.state_tracker.merge_metrics(observation.llm_metrics)' removed from AgentController._handle_observation, (3) StateTracker.merge_metrics deleted. I verified the pre-B writers exist at B's parent commit with 'git grep -n -e merge_metrics -e agent.llm.metrics 17b1a21296 -- openhands/controller openhands/runtime/utils/edit.py' (state_tracker.py:108 'agent.llm.metrics = self.state.metrics'; agent_controller.py:482-483 merge call; state_tracker.py:270 def merge_metrics) and verified that at 25d9cf28905c and at C's parent e9e2c98946 the only references to state.metrics are reads ('git grep -n -e \"state.metrics\" -e \"self.metrics.merge\" ... 25d9cf28905c -- openhands' and same at e9e2c98946 show only reads in agent_controller.py/_prepare_metrics_for_frontend logging, start_delegate passing metrics=self.state.metrics, and state_tracker.get_metrics_snapshot; no merges or add_* writes anywhere). B's 'git show --stat 25d9cf28905c' confirms B touched no files under evaluation/.\n\nThe eval harness reads metrics from State: C's diff shows ~23 benchmark scripts (EDA, agent_bench, aider_bench, biocoder, bird, browsing_delegation, commit0, discoverybench, gaia, gorilla, gpqa, humanevalfix, lca_ci_build_repair, logic_reasoning, miniwob, mint, ml_bench, scienceagentbench, swe_bench/run_infer_interact, toolqa, visualwebarena, webarena, integration_tests) each replacing 'metrics = state.metrics.get() if state.metrics else None' with 'metrics = get_metrics(state)'; before C, get_metrics in evaluation/utils/shared.py was also just 'state.metrics.get() if state.metrics else {}' plus condenser metadata (verified by 'git grep -n get_metrics e9e2c98946 -- evaluation': get_metrics existed and some scripts already used it, all reading state.metrics). So before B, eval outputs carried real accumulated cost/token metrics (A, PR #9012, had just built this accurate metrics tracking); after B they silently carried zero/empty metrics because State.metrics was never updated. That is behaviour that worked before B and fails after B because of B's change.\n\nC = PR #10537 'Fix: expose aggregated LLM metrics in State for evaluation scripts' (91d3d1d20aa2, 2025-08-21, single squash commit per 'git log --oneline -8 91d3d1d20aa2'). It rewrites get_metrics(state) to prefer 'state.conversation_stats.get_combined_metrics().get()' with a fallback to state.metrics, switches all those eval scripts to get_metrics(state), and adds tests/unit/test_state_metrics_exposure.py whose assertions ('tracker.state.metrics.accumulated_cost == 0.0' after save, and 'get_metrics(state)' returning accumulated_cost 2.5 from a FakeConversationStats) document that State.metrics is dead and ConversationStats is the source of truth for evals. C's body: 'Prefer ConversationStats.get_combined_metrics().get() as source of truth / Fallback to state.metrics.get() for backward compatibility'. This is a repair of the broken eval-metrics behaviour, i.e., a regression of B.\n\nRejected alternatives: (a) incomplete_generalization \u2014 its definition requires that nothing that worked before B is broken; here the eval scripts' metrics reporting (a user-visible behaviour of the eval harness) worked before B and broke after B, so regression fits instead. One could view C as 'finishing B's migration to the remaining consumers', but the observable pre-B behaviour was lost, which the rubric classes as regression. (b) other_defect_in_B \u2014 no: the broken behaviour (evals reporting metrics from state.metrics) demonstrably worked before B; it is not a defect in a brand-new B code path. (c) unrelated \u2014 clearly not: C's whole purpose is to restore metrics exposure that B's refactor dropped, and it directly consumes B's ConversationStats. Note the intermediate rename PR #10473 ('replace convo naming with conversation', 3660933d59, verified via 'git log 25d9cf28905c..91d3d1d20aa2 -- openhands/controller/state/state.py') is a pure rename and does not affect the analysis; C's getattr(state, 'conversation_stats', ...) matches the post-rename attribute.",
+  "need_review_again": true,
+  "review_note": "The causal chain is verified in code (pre-B writers of State.metrics at 17b1a21296; no writers after B at 25d9cf28905c/e9e2c98946; eval scripts read state.metrics; C switches them to ConversationStats), but the regression attribution rests on my own code reading: C's title/body calls it a 'Fix' for eval scripts without explicitly stating that B broke them, and no linked issue is present. Two labels are genuinely close: 'regression' (eval metrics reporting worked before B, empty after B) vs 'incomplete_generalization' (B's refactor simply did not cover the eval consumers, which the study might view as extending coverage rather than breaking working behaviour). A reviewer should check whether the study's definition treats 'B relocated the data and left old readers reading a now-dead field' as a regression (my reading: yes, the user-visible eval output lost its metrics) and confirm the pre-B eval path indeed produced non-empty metrics from State.metrics (A's PR #9012 sharing the LLM metrics object with state)."
+ },
+ "final_text": "I have all the evidence I need. Let me summarize my analysis:\n\n**What B (#9589, \"Add LLMRegistry for llm services\", merged 2025-08-18) changed:**\n- Introduced `LLMRegistry` + `ConversationStats`: each LLM service records metrics into its own `Metrics` object, tracked per-service in `ConversationStats.service_to_metrics` and aggregated via `get_combined_metrics()`, stored on `State.convo_stats`.\n- **Removed every mechanism that kept `State.metrics` updated**: deleted `agent.llm.metrics = self.state.metrics` from `StateTracker.set_initial_state`, deleted the `observation.llm_metrics \u2192 state_tracker.merge_metrics()` block from `AgentController._handle_observation`, and deleted `StateTracker.merge_metrics`. Verified pre-B code at B's parent `17b1a21296` (`state_tracker.py:108`, `agent_controller.py:482-483`).\n- B did **not** touch any `evaluation/` files (`git show --stat 25d9cf28905c`).\n\n**Consequence after B:** `state.metrics` remains a default `Metrics()` (verified via grep at `25d9cf28905c` and at C's parent `e9e2c98946`: only reads, no writes). But ~23 eval scripts still did `metrics = state.metrics.get() if state.metrics else None`, and `get_metrics()` in `evaluation/utils/shared.py` also read `state.metrics`. So eval runs silently lost all cost/token metrics in their output \u2014 behaviour that worked before B (A's PR #9012 had just made `state.metrics` the accurate accumulated-metrics store).\n\n**What C (#10537, \"Fix: expose aggregated LLM metrics in State for evaluation scripts\", merged 2025-08-21) does:** changes `get_metrics(state)` to prefer `state.conversation_stats.get_combined_metrics().get()` (fallback to `state.metrics`), switches all eval scripts to `get_metrics(state)`, and adds `tests/unit/test_state_metrics_exposure.py` asserting `state.metrics` stays at 0.0 and eval metrics must come from ConversationStats. This repairs exactly the broken eval-metrics behaviour.\n\nThe rename `convo_stats`\u2192`conversation_stats` (#10473) between B and C is a pure rename. The regression attribution rests on my code reading (C's description doesn't explicitly blame B), so I flag for review.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.82, \"incomplete_generalization\": 0.14, \"other_defect_in_B\": 0.03, \"unrelated\": 0.01}, \"broken_behavior\": \"Running an evaluation benchmark through openhands.core.main.run_controller and reporting LLM metrics (accumulated cost, token usage) in the eval output from the returned State. Before B, State.metrics was kept current (StateTracker.set_initial_state did 'agent.llm.metrics = self.state.metrics' and AgentController._handle_observation merged observation.llm_metrics via StateTracker.merge_metrics), so eval scripts' 'state.metrics.get()' returned real accumulated metrics. After B's LLMRegistry/ConversationStats refactor, nothing ever writes to State.metrics, so it stays a default zero-valued Metrics() and all eval outputs lost their metrics; C restored the behaviour by reading state.conversation_stats.get_combined_metrics() in evaluation.utils.shared.get_metrics(state).\", \"reason\": \"B = PR #9589 '[Refactor]: Add LLMRegistry for llm services' (merge commit 25d9cf28905c, 2025-08-18). It moved LLM metrics accumulation from the shared State.metrics object into a new per-service scheme: each LLM records into its own Metrics (openhands/llm/llm.py at 25d9cf28905c: self.metrics.add_token_usage/add_cost), ConversationStats (openhands/server/services/conversation_stats.py, new in B) collects them in service_to_metrics and aggregates via get_combined_metrics(), and the aggregate is attached to State as state.convo_stats. Critically, B deleted every writer of State.metrics: (1) 'agent.llm.metrics = self.state.metrics' removed from StateTracker.set_initial_state, (2) 'if observation.llm_metrics is not None: self.state_tracker.merge_metrics(observation.llm_metrics)' removed from AgentController._handle_observation, (3) StateTracker.merge_metrics deleted. I verified the pre-B writers exist at B's parent commit with 'git grep -n -e merge_metrics -e agent.llm.metrics 17b1a21296 -- openhands/controller openhands/runtime/utils/edit.py' (state_tracker.py:108 'agent.llm.metrics = self.state.metrics'; agent_controller.py:482-483 merge call; state_tracker.py:270 def merge_metrics) and verified that at 25d9cf28905c and at C's parent e9e2c98946 the only references to state.metrics are reads ('git grep -n -e \\\"state.metrics\\\" -e \\\"self.metrics.merge\\\" ... 25d9cf28905c -- openhands' and same at e9e2c98946 show only reads in agent_controller.py/_prepare_metrics_for_frontend logging, start_delegate passing metrics=self.state.metrics, and state_tracker.get_metrics_snapshot; no merges or add_* writes anywhere). B's 'git show --stat 25d9cf28905c' confirms B touched no files under evaluation/.\\n\\nThe eval harness reads metrics from State: C's diff shows ~23 benchmark scripts (EDA, agent_bench, aider_bench, biocoder, bird, browsing_delegation, commit0, discoverybench, gaia, gorilla, gpqa, humanevalfix, lca_ci_build_repair, logic_reasoning, miniwob, mint, ml_bench, scienceagentbench, swe_bench/run_infer_interact, toolqa, visualwebarena, webarena, integration_tests) each replacing 'metrics = state.metrics.get() if state.metrics else None' with 'metrics = get_metrics(state)'; before C, get_metrics in evaluation/utils/shared.py was also just 'state.metrics.get() if state.metrics else {}' plus condenser metadata (verified by 'git grep -n get_metrics e9e2c98946 -- evaluation': get_metrics existed and some scripts already used it, all reading state.metrics). So before B, eval outputs carried real accumulated cost/token metrics (A, PR #9012, had just built this accurate metrics tracking); after B they silently carried zero/empty metrics because State.metrics was never updated. That is behaviour that worked before B and fails after B because of B's change.\\n\\nC = PR #10537 'Fix: expose aggregated LLM metrics in State for evaluation scripts' (91d3d1d20aa2, 2025-08-21, single squash commit per 'git log --oneline -8 91d3d1d20aa2'). It rewrites get_metrics(state) to prefer 'state.conversation_stats.get_combined_metrics().get()' with a fallback to state.metrics, switches all those eval scripts to get_metrics(state), and adds tests/unit/test_state_metrics_exposure.py whose assertions ('tracker.state.metrics.accumulated_cost == 0.0' after save, and 'get_metrics(state)' returning accumulated_cost 2.5 from a FakeConversationStats) document that State.metrics is dead and ConversationStats is the source of truth for evals. C's body: 'Prefer ConversationStats.get_combined_metrics().get() as source of truth / Fallback to state.metrics.get() for backward compatibility'. This is a repair of the broken eval-metrics behaviour, i.e., a regression of B.\\n\\nRejected alternatives: (a) incomplete_generalization \u2014 its definition requires that nothing that worked before B is broken; here the eval scripts' metrics reporting (a user-visible behaviour of the eval harness) worked before B and broke after B, so regression fits instead. One could view C as 'finishing B's migration to the remaining consumers', but the observable pre-B behaviour was lost, which the rubric classes as regression. (b) other_defect_in_B \u2014 no: the broken behaviour (evals reporting metrics from state.metrics) demonstrably worked before B; it is not a defect in a brand-new B code path. (c) unrelated \u2014 clearly not: C's whole purpose is to restore metrics exposure that B's refactor dropped, and it directly consumes B's ConversationStats. Note the intermediate rename PR #10473 ('replace convo naming with conversation', 3660933d59, verified via 'git log 25d9cf28905c..91d3d1d20aa2 -- openhands/controller/state/state.py') is a pure rename and does not affect the analysis; C's getattr(state, 'conversation_stats', ...) matches the post-rename attribute.\", \"need_review_again\": true, \"review_note\": \"The causal chain is verified in code (pre-B writers of State.metrics at 17b1a21296; no writers after B at 25d9cf28905c/e9e2c98946; eval scripts read state.metrics; C switches them to ConversationStats), but the regression attribution rests on my own code reading: C's title/body calls it a 'Fix' for eval scripts without explicitly stating that B broke them, and no linked issue is present. Two labels are genuinely close: 'regression' (eval metrics reporting worked before B, empty after B) vs 'incomplete_generalization' (B's refactor simply did not cover the eval consumers, which the study might view as extending coverage rather than breaking working behaviour). A reviewer should check whether the study's definition treats 'B relocated the data and left old readers reading a now-dead field' as a regression (my reading: yes, the user-visible eval output lost its metrics) and confirm the pre-B eval path indeed produced non-empty metrics from State.metrics (A's PR #9012 sharing the LLM metrics object with state).\" }",
+ "seconds": 142.6,
+ "tokens": {
+  "input": 713480,
+  "output": 4282,
+  "reasoning": 11963
+ },
+ "n_tool_calls": 19,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B9589__PR10537/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B9589__PR10537/input.md', 'offset': 1100, 'limit': 2000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -8 91d3d1d20aa2'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat 91d3d1d20aa2'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 91d3d1d20aa2:openhands/controller/state/state.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 25d9cf28905c:openhands/controller/state/state.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline 25d9cf28905c..91d3d1d20aa2 -- openhands/controller/state/state.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"state.metrics\" -e \"self.metrics.merge\" -e \"llm.metrics\" 25d9cf28905c -- openhands'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 25d9cf28905c:openhands/controller/agent_controller.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 25d9cf28905c:openhands/server/services/conversation_stats.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"llm_registry\" -e \"self.metrics\" -e \"merge\" 25d9cf28905c -- openhands/llm/llm.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 25d9cf28905c:openhands/llm/llm.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 25d9cf28905c:openhands/core/main.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"get_metrics\" e9e2c98946 -- evaluation'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -3 25d9cf28905c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"\\\\.metrics\\\\.merge\" -e \"state\\\\.metrics\" -e \"state\\\\.convo_stats\" -e \"state\\\\.conversation_stats\" e9e2c98946 -- openhands'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"merge_metrics\" -e \"agent.llm.metrics\" -e \"llm.metrics\" 17b1a21296 -- openhands/controller openhands/runtime/utils/edit.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat 25d9cf28905c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 91d3d1d20aa2:tests/unit/test_state_metrics_exposure.py'}"
+  }
+ ],
+ "error": null
+}

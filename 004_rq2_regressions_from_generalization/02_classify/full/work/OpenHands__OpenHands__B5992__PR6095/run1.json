@@ -1,0 +1,163 @@
+{
+ "pair": "OpenHands__OpenHands__B5992__PR6095",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.02,
+   "other_defect_in_B": 0.1,
+   "unrelated": 0.85
+  },
+  "broken_behavior": "",
+  "reason": "B (#5992, merge c567c1126745, 2025-01-03) generalized A (#4711) by making function calling user-configurable: it modified only LLM.is_function_calling_active() in openhands/llm/llm.py to honor a new LLMConfig.native_tool_calling field (None -> return model_name_supported, i.e., exactly the pre-B behavior; False -> False; True -> litellm.supports_function_calling(model=self.config.model)), plus the config field and a config.template.toml entry (verified with `git show --stat c567c1126745` and `git show c567c1126745 -- openhands/llm/llm.py openhands/core/config/llm_config.py`). B did not touch prompt caching, Cloudflare handling, or FUNCTION_CALLING_SUPPORTED_MODELS.\n\nC (#6095, merge eb8d1600c319, 2025-02-01) is explicitly a chore: title 'Chore: clean up LLM (prompt caching, supports fn calling), leftover renames', body 'This PR does a few clean-ups/leftovers'. Its diff (verified with `git show eb8d1600c319` and `git show --stat eb8d1600c319`) has five parts, none of which restores or extends B's behavior:\n\n(1) Removes the Anthropic prompt-caching block in the completion wrapper (kwargs['extra_headers'] = {'anthropic-beta': 'prompt-caching-2024-07-31'}) and its test test_prompt_caching_headers. `git log -S \"prompt-caching-2024-07-31\" -- openhands/llm/llm.py` shows this block was added by bc31fb15fe (#3665), long before B, and removed only by C. This is C removing a pre-B feature, not repairing something B broke (is_caching_prompt_active() itself remains and is still used for message-level cache_control).\n\n(2) Removes the try/except APIError -> CloudFlareBlockageError conversion for 'Attention Required! | Cloudflare' errors, the CloudFlareBlockageError class in openhands/core/exceptions.py, and test_llm_cloudflare_blockage. `git log -S \"CloudFlareBlockageError\" -- openhands` shows it was added by b660aa99b8 (#4482, fix for issue #4480, pre-B) and removed by C; `git grep -e CloudFlareBlockageError -e \"Attention Required\" eb8d1600c319` returns nothing, confirming complete removal. This concerns C's closing of issue #4484 (a feature request for retry_decorator blacklist exceptions stemming from #4482), entirely unrelated to B's function-calling config.\n\n(3) The only hunk touching B's code: C moves B's exact native_tool_calling branching verbatim from is_function_calling_active() into init_model_info() (called once from __init__), storing the result in self._function_calling_active; is_function_calling_active() now just returns the cached value, with docstring 'The result is cached during initialization for performance'. The logic is identical (same three-way condition, same litellm.supports_function_calling(model=self.config.model) call). B's logger.debug lines were already removed by an intermediate commit 3d2138d9ce (#5990, 2025-01-05), verified with `git log -L 455,480:openhands/llm/llm.py 3b0bbce54a` (history also shows #5576 first landed this feature, was reverted by #5989/e628615094, and re-landed by B). Since self.config is deep-copied at construction and model/native_tool_calling are not mutated afterwards, and since B's version also evaluated the value during __init__ anyway (llm.py line 122 at c567c1126745 calls is_function_calling_active()), the refactor is behavior-preserving: same result, computed once instead of per call (callers at C's merge: codeact_agent.py:93, llm.py __init__ and format_messages_for_llm). This is a rewrite of B's lines without behavior change.\n\n(4) retry_mixin.py: kwargs.get('retry_exceptions', ()) default plus a type annotation/comment - minor robustness/cosmetic, unrelated to B.\n\n(5) Leftover renames: TEST_RUNTIME=eventstream -> docker and docstrings/docs EventStreamRuntime -> DockerRuntime (verified in tests/runtime/test_bash.py, test_env_vars.py diffs - docstring-only changes).\n\nC's other closed issue, #6085 (export GITHUB_TOKEN should have hidden=True), is a frontend concern; C's diff contains no frontend changes, so it cannot be a repair of B either.\n\nRegression rejected: B's default path (native_tool_calling=None, the default for all existing users) returns exactly the pre-B model_name_supported value, so nothing that worked before B was broken by B; and C reports/repairs no such breakage - its linked issues (#4484, #6085) are unrelated to function-calling configuration. incomplete_generalization rejected: C extends B's logic to no new provider, call site, or error type - the logic is copied verbatim. other_defect_in_B rejected (kept at 0.10 only because C does touch B's lines): there is no evidence of any defect in B's new path being fixed - the caching refactor preserves semantics (the same litellm call with the same arguments happens at the same construction-time moment B already triggered), the author frames it as performance/cleanup ('leftovers'), and no issue about native_tool_calling appears between B and C (`git log -i --grep=native_tool_calling` over the range returns nothing; the only FC-related commits in the range are #6256 enabling O1 and #6311 re-adding gpt-4o to the supported-model list, both separate extensions/fixes by other authors). Per Rule 3, a rewrite of B's lines without behavior change is labelled unrelated.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I've completed my investigation. Let me summarize the analysis.\n\n**What B (#5992) changed** (verified via `git show c567c1126745`): only `is_function_calling_active()` in `llm.py` (added `native_tool_calling` config handling: `None` \u2192 returns `model_name_supported`, exactly the pre-B behavior; `False` \u2192 off; `True` \u2192 `litellm.supports_function_calling()`), the `native_tool_calling` field in `LLMConfig`, and a config template entry. B did not touch prompt caching, Cloudflare handling, or `FUNCTION_CALLING_SUPPORTED_MODELS`.\n\n**What C (#6095) changed** (verified via `git show eb8d1600c319`): a chore PR (\"This PR does a few clean-ups/leftovers\"):\n1. Removed the Anthropic prompt-caching beta-header block \u2014 `git log -S \"prompt-caching-2024-07-31\"` shows it was added in bc31fb15fe (#3665), long before B; its test was deleted too.\n2. Removed the Cloudflare\u2192`CloudFlareBlockageError` conversion \u2014 `git log -S \"CloudFlareBlockageError\"` shows it was added in b660aa99b8 (#4482), before B; class and test deleted (`git grep` at C's merge finds no remaining references).\n3. Moved B's fn-calling detection verbatim into `init_model_info()`, caching it in `self._function_calling_active` (\"cached during initialization for performance\"). Logic is identical (same conditions, same `litellm.supports_function_calling` call); note B's debug logs had already been stripped by an intermediate commit 3d2138d9ce (#5990), not by C.\n4. `retry_mixin.py` default `()` for `retry_exceptions`; eventstream\u2192docker renames in CI/docs/test docstrings.\n\n**Verdict**: C's linked issues (#4484 retry-decorator blacklist feature, #6085 frontend env-var hidden flag) are unrelated to B's feature. The only hunk touching B's code is a behavior-preserving refactor (Rule 3 \u2192 `unrelated`). B's default path was identical to pre-B, so nothing that worked before B was broken by B, and C repairs no such breakage; nor does C extend B's logic to new providers/call sites.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.02, \"other_defect_in_B\": 0.1, \"unrelated\": 0.85}, \"broken_behavior\": \"\", \"reason\": \"B (#5992, merge c567c1126745, 2025-01-03) generalized A (#4711) by making function calling user-configurable: it modified only LLM.is_function_calling_active() in openhands/llm/llm.py to honor a new LLMConfig.native_tool_calling field (None -> return model_name_supported, i.e., exactly the pre-B behavior; False -> False; True -> litellm.supports_function_calling(model=self.config.model)), plus the config field and a config.template.toml entry (verified with `git show --stat c567c1126745` and `git show c567c1126745 -- openhands/llm/llm.py openhands/core/config/llm_config.py`). B did not touch prompt caching, Cloudflare handling, or FUNCTION_CALLING_SUPPORTED_MODELS.\\n\\nC (#6095, merge eb8d1600c319, 2025-02-01) is explicitly a chore: title 'Chore: clean up LLM (prompt caching, supports fn calling), leftover renames', body 'This PR does a few clean-ups/leftovers'. Its diff (verified with `git show eb8d1600c319` and `git show --stat eb8d1600c319`) has five parts, none of which restores or extends B's behavior:\\n\\n(1) Removes the Anthropic prompt-caching block in the completion wrapper (kwargs['extra_headers'] = {'anthropic-beta': 'prompt-caching-2024-07-31'}) and its test test_prompt_caching_headers. `git log -S \\\"prompt-caching-2024-07-31\\\" -- openhands/llm/llm.py` shows this block was added by bc31fb15fe (#3665), long before B, and removed only by C. This is C removing a pre-B feature, not repairing something B broke (is_caching_prompt_active() itself remains and is still used for message-level cache_control).\\n\\n(2) Removes the try/except APIError -> CloudFlareBlockageError conversion for 'Attention Required! | Cloudflare' errors, the CloudFlareBlockageError class in openhands/core/exceptions.py, and test_llm_cloudflare_blockage. `git log -S \\\"CloudFlareBlockageError\\\" -- openhands` shows it was added by b660aa99b8 (#4482, fix for issue #4480, pre-B) and removed by C; `git grep -e CloudFlareBlockageError -e \\\"Attention Required\\\" eb8d1600c319` returns nothing, confirming complete removal. This concerns C's closing of issue #4484 (a feature request for retry_decorator blacklist exceptions stemming from #4482), entirely unrelated to B's function-calling config.\\n\\n(3) The only hunk touching B's code: C moves B's exact native_tool_calling branching verbatim from is_function_calling_active() into init_model_info() (called once from __init__), storing the result in self._function_calling_active; is_function_calling_active() now just returns the cached value, with docstring 'The result is cached during initialization for performance'. The logic is identical (same three-way condition, same litellm.supports_function_calling(model=self.config.model) call). B's logger.debug lines were already removed by an intermediate commit 3d2138d9ce (#5990, 2025-01-05), verified with `git log -L 455,480:openhands/llm/llm.py 3b0bbce54a` (history also shows #5576 first landed this feature, was reverted by #5989/e628615094, and re-landed by B). Since self.config is deep-copied at construction and model/native_tool_calling are not mutated afterwards, and since B's version also evaluated the value during __init__ anyway (llm.py line 122 at c567c1126745 calls is_function_calling_active()), the refactor is behavior-preserving: same result, computed once instead of per call (callers at C's merge: codeact_agent.py:93, llm.py __init__ and format_messages_for_llm). This is a rewrite of B's lines without behavior change.\\n\\n(4) retry_mixin.py: kwargs.get('retry_exceptions', ()) default plus a type annotation/comment - minor robustness/cosmetic, unrelated to B.\\n\\n(5) Leftover renames: TEST_RUNTIME=eventstream -> docker and docstrings/docs EventStreamRuntime -> DockerRuntime (verified in tests/runtime/test_bash.py, test_env_vars.py diffs - docstring-only changes).\\n\\nC's other closed issue, #6085 (export GITHUB_TOKEN should have hidden=True), is a frontend concern; C's diff contains no frontend changes, so it cannot be a repair of B either.\\n\\nRegression rejected: B's default path (native_tool_calling=None, the default for all existing users) returns exactly the pre-B model_name_supported value, so nothing that worked before B was broken by B; and C reports/repairs no such breakage - its linked issues (#4484, #6085) are unrelated to function-calling configuration. incomplete_generalization rejected: C extends B's logic to no new provider, call site, or error type - the logic is copied verbatim. other_defect_in_B rejected (kept at 0.10 only because C does touch B's lines): there is no evidence of any defect in B's new path being fixed - the caching refactor preserves semantics (the same litellm call with the same arguments happens at the same construction-time moment B already triggered), the author frames it as performance/cleanup ('leftovers'), and no issue about native_tool_calling appears between B and C (`git log -i --grep=native_tool_calling` over the range returns nothing; the only FC-related commits in the range are #6256 enabling O1 and #6311 re-adding gpt-4o to the supported-model list, both separate extensions/fixes by other authors). Per Rule 3, a rewrite of B's lines without behavior change is labelled unrelated.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 210.7,
+ "tokens": {
+  "input": 959971,
+  "output": 4541,
+  "reasoning": 28149
+ },
+ "n_tool_calls": 27,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B5992__PR6095/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat eb8d1600c319'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -n 20 c567c1126745..eb8d1600c319 -- openhands/llm/llm.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --format=\"%h %ad %s\" --date=short -n 15 eb8d1600c319'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --format=\"%h %ad %s\" --date=short -n 3 c567c1126745'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show eb8d1600c319 -- openhands/llm/llm.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show eb8d1600c319 -- tests/unit/test_llm.py tests/unit/test_prompt_caching.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --format=\"%h %ad %s\" --date=short -n 12 c567c1126745..eb8d1600c319 -- openhands/llm/llm.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 8579710c82 -- openhands/llm/llm.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 578291e961 -- openhands/llm/llm.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat c567c1126745'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e is_function_calling_active -e _function_calling_active eb8d1600c319 -- openhands'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e CloudFlareBlockageError -e \"Attention Required\" eb8d1600c319'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show eb8d1600c319:openhands/llm/llm.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -S \"prompt-caching-2024-07-31\" -- openhands/llm/llm.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -S \"CloudFlareBlockageError\" -- openhands'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show c567c1126745 -- openhands/llm/llm.py openhands/core/config/llm_config.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show eb8d1600c319:openhands/llm/retry_mixin.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -n 8 c567c1126745..eb8d1600c319 -- openhands/llm/retry_mixin.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e init_model_info eb8d1600c319 -- openhands'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -i --grep=\"function calling\" -n 15 c567c1126745..eb8d1600c319'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show eb8d1600c319:openhands/agenthub/codeact_agent/codeact_agent.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -i --grep=\"native_tool_calling\" -n 15 eb8d1600c319'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e is_function_calling_active -e \"model supports function calling\" c567c1126745 -- openhands'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show eb8d1600c319 -- tests/runtime/test_env_vars.py tests/runtime/test_bash.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -n 6 -L 455,480:openhands/llm/llm.py 3b0bbce54a'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"litellm\" eb8d1600c319 -- pyproject.toml'}"
+  }
+ ],
+ "error": null
+}

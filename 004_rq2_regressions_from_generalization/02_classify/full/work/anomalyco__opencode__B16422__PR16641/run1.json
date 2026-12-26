@@ -1,0 +1,78 @@
+{
+ "pair": "anomalyco__opencode__B16422__PR16641",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.97,
+   "incomplete_generalization": 0.01,
+   "other_defect_in_B": 0.015,
+   "unrelated": 0.005
+  },
+  "broken_behavior": "Launching the opencode TUI from a symlinked working directory (no --project argument, e.g. `cd ~/dotfiles` where ~/dotfiles is a symlink to a git repo, on Linux/WSL/macOS). Before B (v1.2.20) this worked: thread.ts computed cwd from process.cwd() so the TUI thread and the worker shared the same canonical directory key. After B (v1.2.21) it broke: thread.ts computed cwd from Filesystem.resolve(process.env.PWD ?? process.cwd()), which on POSIX keeps the symlinked logical PWD, while the worker used the real process.cwd(); Instance/Bus keyed by directory string diverged, causing session-start freezes (#16522), blank TUI responses (#16528) and unresponsive chat (#16596).",
+  "reason": "B = PR #16422 'fix(windows): git path resolution for modified files across Git Bash, MSYS2, and Cygwin', merge commit 8a95be492d46, merged 2026-03-07. It generalized A's (#13659) Windows path translation: it added Filesystem.resolve(p) = normalizePath(pathResolve(windowsPath(p))) in packages/opencode/src/util/filesystem.ts and broadened the windowsPath regexes, and it threaded Filesystem.resolve through Instance.provide, server.ts and the TUI thread. The decisive change for C is in packages/opencode/src/cli/cmd/tui/thread.ts: I ran `git -C <clone> diff 8a95be492d46^ 8a95be492d46 -- packages/opencode/src/cli/cmd/tui/thread.ts`, which shows that before B the no-project case was `const cwd = args.project ? path.resolve(root, args.project) : process.cwd()` (real path), and after B it became `const cwd = args.project ? Filesystem.resolve(...) : root` where `root = Filesystem.resolve(process.env.PWD ?? process.cwd())`. I verified at C's merge (`git show e51ed460a6d5:packages/opencode/src/util/filesystem.ts`) that normalizePath and windowsPath are no-ops when process.platform !== 'win32', so on POSIX Filesystem.resolve is just path.resolve and does NOT canonicalize symlinks. Meanwhile packages/opencode/src/cli/cmd/tui/worker.ts (shown via `git show e51ed460a6d5:...worker.ts`) calls `startEventStream(process.cwd())`, i.e. the worker keys its event subscription by the real (getcwd-resolved) path. After chdir into a symlink path, getcwd returns the real path, so thread and worker end up with different directory keys; Instance and Bus are keyed by directory string, so events from one never reach the other. C = PR #16641 'fix(tui): canonicalize cwd after chdir', merge commit e51ed460a6d5, merged 2026-03-08 (one day after B). `git show e51ed460a6d5 --stat` shows it touches only thread.ts and test/cli/tui/thread.test.ts. Its diff: for the no-project case it now uses `Filesystem.resolve(process.cwd())` and after `process.chdir(next)` it recomputes `const cwd = Filesystem.resolve(process.cwd())` so 'the thread and worker share the same directory key' (C's comment). The evidence for regression is stated, not inferred: issue #16522 is titled '[regression] opencode 1.2.21 freezes on session start if the current working directory is a symlink' and says 'This used to work until v1.2.21, probably a regression at https://github.com/anomalyco/opencode/pull/16422', including a user patch that reverts B's line to Filesystem.resolve(process.cwd()). Issue #16528 explains the exact mechanism (thread.ts uses PWD -> symlink path, worker.ts uses process.cwd() -> real path; 'Instance and Bus are keyed by directory string, this creates two separate instances'). Issue #16596 reports 'Downgraded to version 1.2.20 - works correctly in the same symbolic link folder... Issue appears to be introduced in version 1.2.21'. C's own body gives the before/after table: 'Before 1.2.21 ... aligned: yes; In broken 1.2.21 ... aligned: no; After this fix ... aligned: yes'. So the behavior (working TUI from a symlinked cwd) worked before B, fails after B because of B's thread.ts change, and C restores it: this meets the 'worked before B, broken after B, because of B' test. Rejected labels: incomplete_generalization - C is not extending B's repair to new providers/call sites; it repairs a broken behavior (freeze/blank TUI) that existed before C, and that behavior worked prior to B. other_defect_in_B - the broken behavior (TUI from symlinked cwd) is not a brand-new path that never worked; it worked in v1.2.20 and regressed with B's merge (1.2.21), as stated by two independent reporters and C's own description. unrelated - C directly targets the exact line B changed (thread.ts cwd computation) and its issues explicitly name PR #16422; the link is causal, not coincidental.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I have all the evidence needed. Let me summarize the analysis:\n\n**B (#16422, merged 2026-03-07)** generalized Windows git path handling. In `packages/opencode/src/cli/cmd/tui/thread.ts` it changed the no-`--project` case from `cwd = process.cwd()` (real path) to `cwd = root = Filesystem.resolve(process.env.PWD ?? process.cwd())`. Verified with `git diff 8a95be492d46^ 8a95be492d46 -- .../thread.ts`. On POSIX, `Filesystem.resolve` (= `normalizePath(pathResolve(windowsPath(p)))`) does **not** canonicalize symlinks (`normalizePath`/`windowsPath` are no-ops off win32, confirmed at `e51ed460a6d5:packages/opencode/src/util/filesystem.ts`), so the TUI thread keeps the shell's logical (symlink) `PWD`, while `worker.ts` subscribes events with `startEventStream(process.cwd())` (real path). Instance/Bus are keyed by directory string \u2192 two instances \u2192 freeze/blank TUI.\n\n**C (#16641)** \"fix(tui): canonicalize cwd after chdir\" changes only `thread.ts` + a test: uses `Filesystem.resolve(process.cwd())` for the no-project case and re-canonicalizes after `process.chdir` so thread and worker share the same key.\n\nThe issues confirm a worked-before/B-broken-after pattern: #16522 is titled \"[regression] opencode 1.2.21 freezes on session start if the current working directory is a symlink\" and says \"This used to work until v1.2.21, probably a regression at PR #16422\"; #16596 says \"Downgraded to 1.2.20 - works correctly in the same symbolic link folder\"; #16528 describes the exact PWD-vs-cwd mismatch; C's own body states alignment was \"yes\" before 1.2.21, \"no\" in broken 1.2.21, \"yes\" after the fix.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.97, \"incomplete_generalization\": 0.01, \"other_defect_in_B\": 0.015, \"unrelated\": 0.005}, \"broken_behavior\": \"Launching the opencode TUI from a symlinked working directory (no --project argument, e.g. `cd ~/dotfiles` where ~/dotfiles is a symlink to a git repo, on Linux/WSL/macOS). Before B (v1.2.20) this worked: thread.ts computed cwd from process.cwd() so the TUI thread and the worker shared the same canonical directory key. After B (v1.2.21) it broke: thread.ts computed cwd from Filesystem.resolve(process.env.PWD ?? process.cwd()), which on POSIX keeps the symlinked logical PWD, while the worker used the real process.cwd(); Instance/Bus keyed by directory string diverged, causing session-start freezes (#16522), blank TUI responses (#16528) and unresponsive chat (#16596).\", \"reason\": \"B = PR #16422 'fix(windows): git path resolution for modified files across Git Bash, MSYS2, and Cygwin', merge commit 8a95be492d46, merged 2026-03-07. It generalized A's (#13659) Windows path translation: it added Filesystem.resolve(p) = normalizePath(pathResolve(windowsPath(p))) in packages/opencode/src/util/filesystem.ts and broadened the windowsPath regexes, and it threaded Filesystem.resolve through Instance.provide, server.ts and the TUI thread. The decisive change for C is in packages/opencode/src/cli/cmd/tui/thread.ts: I ran `git -C <clone> diff 8a95be492d46^ 8a95be492d46 -- packages/opencode/src/cli/cmd/tui/thread.ts`, which shows that before B the no-project case was `const cwd = args.project ? path.resolve(root, args.project) : process.cwd()` (real path), and after B it became `const cwd = args.project ? Filesystem.resolve(...) : root` where `root = Filesystem.resolve(process.env.PWD ?? process.cwd())`. I verified at C's merge (`git show e51ed460a6d5:packages/opencode/src/util/filesystem.ts`) that normalizePath and windowsPath are no-ops when process.platform !== 'win32', so on POSIX Filesystem.resolve is just path.resolve and does NOT canonicalize symlinks. Meanwhile packages/opencode/src/cli/cmd/tui/worker.ts (shown via `git show e51ed460a6d5:...worker.ts`) calls `startEventStream(process.cwd())`, i.e. the worker keys its event subscription by the real (getcwd-resolved) path. After chdir into a symlink path, getcwd returns the real path, so thread and worker end up with different directory keys; Instance and Bus are keyed by directory string, so events from one never reach the other. C = PR #16641 'fix(tui): canonicalize cwd after chdir', merge commit e51ed460a6d5, merged 2026-03-08 (one day after B). `git show e51ed460a6d5 --stat` shows it touches only thread.ts and test/cli/tui/thread.test.ts. Its diff: for the no-project case it now uses `Filesystem.resolve(process.cwd())` and after `process.chdir(next)` it recomputes `const cwd = Filesystem.resolve(process.cwd())` so 'the thread and worker share the same directory key' (C's comment). The evidence for regression is stated, not inferred: issue #16522 is titled '[regression] opencode 1.2.21 freezes on session start if the current working directory is a symlink' and says 'This used to work until v1.2.21, probably a regression at https://github.com/anomalyco/opencode/pull/16422', including a user patch that reverts B's line to Filesystem.resolve(process.cwd()). Issue #16528 explains the exact mechanism (thread.ts uses PWD -> symlink path, worker.ts uses process.cwd() -> real path; 'Instance and Bus are keyed by directory string, this creates two separate instances'). Issue #16596 reports 'Downgraded to version 1.2.20 - works correctly in the same symbolic link folder... Issue appears to be introduced in version 1.2.21'. C's own body gives the before/after table: 'Before 1.2.21 ... aligned: yes; In broken 1.2.21 ... aligned: no; After this fix ... aligned: yes'. So the behavior (working TUI from a symlinked cwd) worked before B, fails after B because of B's thread.ts change, and C restores it: this meets the 'worked before B, broken after B, because of B' test. Rejected labels: incomplete_generalization - C is not extending B's repair to new providers/call sites; it repairs a broken behavior (freeze/blank TUI) that existed before C, and that behavior worked prior to B. other_defect_in_B - the broken behavior (TUI from symlinked cwd) is not a brand-new path that never worked; it worked in v1.2.20 and regressed with B's merge (1.2.21), as stated by two independent reporters and C's own description. unrelated - C directly targets the exact line B changed (thread.ts cwd computation) and its issues explicitly name PR #16422; the link is causal, not coincidental.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 59.6,
+ "tokens": {
+  "input": 223934,
+  "output": 2660,
+  "reasoning": 4667
+ },
+ "n_tool_calls": 10,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/anomalyco__opencode__B16422__PR16641/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/anomalyco__opencode__B16422__PR16641/input.md', 'offset': 1417}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show e51ed460a6d5 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" diff 8a95be492d46^ 8a95be492d46 -- packages/opencode/src/cli/cmd/tui/thread.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" diff 8a95be492d46^ 8a95be492d46 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show e51ed460a6d5 -- packages/opencode/src/cli/cmd/tui/thread.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"normalizePath\" -e \"export function resolve\" e51ed460a6d5 -- packages/opencode/src/util/filesystem.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show e51ed460a6d5:packages/opencode/src/cli/cmd/tui/worker.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -3 e51ed460a6d5'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show e51ed460a6d5:packages/opencode/src/util/filesystem.ts'}"
+  }
+ ],
+ "error": null
+}

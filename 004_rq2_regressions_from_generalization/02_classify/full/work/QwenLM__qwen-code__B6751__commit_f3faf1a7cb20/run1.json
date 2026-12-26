@@ -1,0 +1,148 @@
+{
+ "pair": "QwenLM__qwen-code__B6751__commit_f3faf1a7cb20",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.7,
+   "incomplete_generalization": 0.02,
+   "other_defect_in_B": 0.2,
+   "unrelated": 0.08
+  },
+  "broken_behavior": "Qwen3-named models (config model name contains 'qwen3') on the default OpenAI-compatible provider \u2014 including the DashScope provider, which extends it and inherits the gate \u2014 streaming a hybrid response that carries reasoning_content (structured thinking) alongside content: before B each reasoning delta was emitted immediately as a thought part and each content delta immediately (incremental streaming worked); after B the tagged-thinking path buffers reasoning into pendingReasoningText and content into pendingContentParts and yields nothing until finish_reason (live streaming is lost, output arrives batched at stream end), and when an inline <think> block produces a thought part the buffered reasoning_content is silently dropped (pendingReasoningText = undefined). C's revert restores the pre-B immediate-emission path.",
+  "reason": "B (#6751, merge 220937eeca74, 2026-07-12) added getResponseParsingOptions() to DefaultOpenAICompatibleProvider in packages/core/src/core/openaiContentGenerator/provider/default.ts, returning { taggedThinkingTags: shouldMirrorReasoningContentForQwen3(this.contentGeneratorConfig.model ?? '') } (gate: model.toLowerCase().includes('qwen3')), to fix #6666 (Qwen3 returning <think> blocks in content). C (f3faf1a7cb20, same day 19:40 +08; PR-level revert ca46d6ddf9 = #6767) is a clean revert of the merge commit (same 3 files: default.ts, minimax.ts, default.test.ts), message only 'This reverts commit 220937eeca74...' with no reason (verified with git show -s on both).\n\nEvidence that B broke previously-working behaviour (all from read-only git commands on the bare clone):\n1) git grep 'getResponseParsingOptions' at 220937eeca74^ shows ONLY provider/minimax.ts overrode it before B; default.ts and dashscope.ts had no override, so responseParsingOptions was undefined in the request context for all default/DashScope traffic.\n2) git show 220937eeca74:packages/core/src/core/openaiContentGenerator/provider/dashscope.ts shows 'export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatibleProvider' with NO getResponseParsingOptions override \u2014 so B's Qwen3 gate is inherited by every DashScope provider instance (DashScope is the primary Qwen endpoint; isDashScopeProvider returns true for QWEN_OAUTH and for missing baseUrl).\n3) In converter.ts at 220937eeca74 (convertOpenAIChunkToGemini), when responseParsingOptions.taggedThinkingTags is true: reasoning_text deltas go to 'buffered reasoning text ... for tagged stream' (requestContext.pendingReasoningText) instead of the immediate 'parts.push(createOpenAIReasoningThoughtPart(...))' branch that runs when taggedThinkingTags is falsy; content parts are moved to pendingContentParts ('buffered N content part(s) behind pending reasoning') and only flushed at finish_reason ('flushing buffered reasoning for tagged stream...' then 'flushing N buffered content part(s) on stream finish'). Also, when content yields a thought part: 'tagged thinking content emitted a thought; dropping buffered reasoning' sets pendingReasoningText = undefined \u2014 discarding structured reasoning. So for a Qwen3-named model streaming reasoning_content + content (the normal hybrid shape that worked before B via the immediate-emission branch), B's change turns live incremental streaming into end-of-stream batching, and can drop the reasoning channel entirely. convertOpenAITextToParts at line 1074 short-circuits to plain [{text}] when taggedThinkingTags is falsy, confirming the pre-B path emitted content immediately.\n4) Precedent: #6248 (e3076e2990) reverted GLM tagged-thinking parsing; its dashscope.ts diff removed a getResponseParsingOptions(model?) that returned {taggedThinkingTags: true} for glm-* models. B's own commit message says 'Constraint: Must not reintroduce the DashScope GLM buffering regression reverted in #6248' and B's PR body says it 'avoids reopening the broader default-provider behavior that was reverted for DashScope GLM in #6248' \u2014 i.e. the project treats exactly this buffering behaviour as a regression. B's Qwen3 gate avoided GLM model names but reintroduced the same buffering mechanism for Qwen3 streams that carry reasoning_content.\n5) Corroboration: the later re-landing (359bda4b16, #9607, Sep 2026) contains sub-commits 'fix(core): activate Qwen3 tag parsing lazily', 'suppress replayed Qwen3 tag snapshots', 'suppress long Qwen3 tag snapshot replays', and a97b562071 'Pass the effective model into provider response parsing options' (B gated on contentGeneratorConfig.model, not the wire/effective model) \u2014 the re-landing had to fix stream-shape problems B's eager version did not handle.\n\nLabel choice: C reverts B entirely, so it is not incomplete_generalization (nothing extended) and not unrelated (direct revert, not coincidence). The behaviour C restores \u2014 incremental streaming and non-dropped reasoning for Qwen3 hybrid responses on the default/DashScope provider \u2014 demonstrably worked before B (immediate-emission converter branch) and is changed/lost after B (buffering/drop branches activated by B's new gate), caused by B's change. That matches rule 6's first branch: revert without stated reason + nameable lost behaviour => regression with need_review_again=true. Alternative rejected as top label: other_defect_in_B \u2014 plausible if the revert was because B's fix simply failed its own target (e.g. gate uses config model while buildRequest gates on request.model, or QWEN_OAUTH default 'coder-model' never matches 'qwen3'), but that would be a defect in a brand-new path whose broken behaviour (tag leak, #6666) never worked before B; the code shows a stronger story, that B's newly-activated path breaks working hybrid streams, and the project's own #6248 history labels that class a regression. Because the revert states no reason and the regression rests on my own reading of converter.ts/pipeline.ts/dashscope.ts rather than a statement in C or an issue, need_review_again is true.",
+  "need_review_again": true,
+  "review_note": "The revert (C) gives no reason, so the motivation is inferred. A reviewer should check: (1) whether any issue/report from 2026-07-12 (same day) describes Qwen3 streaming breaking (output held until stream end, or reasoning disappearing) after #6751 \u2014 e.g. reports referencing #6666/#6751 or a follow-up issue; (2) whether the revert was instead due to CI failure or maintainer disagreement (which would still leave the code-level regression I identified but weaken the causal claim); (3) the concrete regression I name is in packages/core/src/core/openaiContentGenerator/converter.ts convertOpenAIChunkToGemini at 220937eeca74 (pendingReasoningText buffering, pendingContentParts buffering, 'dropping buffered reasoning') combined with provider/dashscope.ts inheriting DefaultOpenAICompatibleProvider.getResponseParsingOptions \u2014 verify that DashScope Qwen3 responses at that time indeed carried reasoning_content in streams (the pipeline's enable_thinking/preserve_thinking handling and issue #6666's wording suggest yes). Also note the secondary plausible label other_defect_in_B (~0.2): the revert could have been because B's own fix missed its target (config-model gate vs wire model; 'coder-model' default not matching 'qwen3'), in which case nothing that worked before B was broken by B."
+ },
+ "final_text": "I have enough evidence to decide. Let me summarize the analysis.\n\n## Summary\n\n**B** (#6751, merge `220937eeca74`) added `getResponseParsingOptions()` to `DefaultOpenAICompatibleProvider`, returning `taggedThinkingTags: true` when the config model name contains `qwen3`, thereby activating the tagged-thinking response parsing path for Qwen3 on the default provider.\n\n**C** (`f3faf1a7cb20`, and PR-level `ca46d6ddf9`/#6767) is a clean revert of B, made the same day (~4 hours later), with no stated reason.\n\n**Key code findings:**\n\n1. At B's parent, only the MiniMax provider overrode `getResponseParsingOptions` (`git grep` at `220937eeca74^`). DashScope's provider (`DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatibleProvider`, confirmed at `220937eeca74:provider/dashscope.ts`) has no override, so it inherits B's Qwen3 gate.\n\n2. In the converter at B's commit (`converter.ts`, `convertOpenAIChunkToGemini`), when `taggedThinkingTags` is on: `reasoning_content` deltas are buffered into `pendingReasoningText` instead of being emitted immediately, content parts are buffered behind it (`pendingContentParts`), and nothing is yielded until `finish_reason`. Before B, the `!taggedThinkingTags` branch emitted each reasoning delta immediately as a thought part and content immediately \u2014 incremental streaming worked. Additionally, when an inline `<think>` block produces a thought part, `pendingReasoningText = undefined` silently drops the buffered `reasoning_content`.\n\n3. This is exactly the \"buffering regression\" class the project had already reverted once: #6248 (`e3076e2990`) reverted GLM tagged-thinking parsing (B's own commit message: \"Constraint: Must not reintroduce the DashScope GLM buffering regression reverted in #6248\"). B's Qwen3 gate reintroduced the same buffering behaviour for Qwen3 hybrid streams that carry `reasoning_content` \u2014 which worked incrementally before B.\n\n4. The later re-landing (#9607, `359bda4b16`) needed extra sub-commits \u2014 \"activate Qwen3 tag parsing lazily\", \"suppress replayed Qwen3 tag snapshots\", passing the *effective* (wire) model instead of the config model \u2014 corroborating that B's eager activation had stream-handling problems.\n\nSo C's revert restores a behaviour that worked before B (incremental streaming / non-dropped reasoning for Qwen3-named models on the default/DashScope provider). The revert has no stated reason and my behaviour is derived from my own code reading, so `need_review_again` is true; `other_defect_in_B` (revert because B's fix simply didn't work for its target, e.g. config-model vs wire-model gate mismatch) remains a plausible alternative.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.7, \"incomplete_generalization\": 0.02, \"other_defect_in_B\": 0.2, \"unrelated\": 0.08}, \"broken_behavior\": \"Qwen3-named models (config model name contains 'qwen3') on the default OpenAI-compatible provider \u2014 including the DashScope provider, which extends it and inherits the gate \u2014 streaming a hybrid response that carries reasoning_content (structured thinking) alongside content: before B each reasoning delta was emitted immediately as a thought part and each content delta immediately (incremental streaming worked); after B the tagged-thinking path buffers reasoning into pendingReasoningText and content into pendingContentParts and yields nothing until finish_reason (live streaming is lost, output arrives batched at stream end), and when an inline <think> block produces a thought part the buffered reasoning_content is silently dropped (pendingReasoningText = undefined). C's revert restores the pre-B immediate-emission path.\", \"reason\": \"B (#6751, merge 220937eeca74, 2026-07-12) added getResponseParsingOptions() to DefaultOpenAICompatibleProvider in packages/core/src/core/openaiContentGenerator/provider/default.ts, returning { taggedThinkingTags: shouldMirrorReasoningContentForQwen3(this.contentGeneratorConfig.model ?? '') } (gate: model.toLowerCase().includes('qwen3')), to fix #6666 (Qwen3 returning <think> blocks in content). C (f3faf1a7cb20, same day 19:40 +08; PR-level revert ca46d6ddf9 = #6767) is a clean revert of the merge commit (same 3 files: default.ts, minimax.ts, default.test.ts), message only 'This reverts commit 220937eeca74...' with no reason (verified with git show -s on both).\\n\\nEvidence that B broke previously-working behaviour (all from read-only git commands on the bare clone):\\n1) git grep 'getResponseParsingOptions' at 220937eeca74^ shows ONLY provider/minimax.ts overrode it before B; default.ts and dashscope.ts had no override, so responseParsingOptions was undefined in the request context for all default/DashScope traffic.\\n2) git show 220937eeca74:packages/core/src/core/openaiContentGenerator/provider/dashscope.ts shows 'export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatibleProvider' with NO getResponseParsingOptions override \u2014 so B's Qwen3 gate is inherited by every DashScope provider instance (DashScope is the primary Qwen endpoint; isDashScopeProvider returns true for QWEN_OAUTH and for missing baseUrl).\\n3) In converter.ts at 220937eeca74 (convertOpenAIChunkToGemini), when responseParsingOptions.taggedThinkingTags is true: reasoning_text deltas go to 'buffered reasoning text ... for tagged stream' (requestContext.pendingReasoningText) instead of the immediate 'parts.push(createOpenAIReasoningThoughtPart(...))' branch that runs when taggedThinkingTags is falsy; content parts are moved to pendingContentParts ('buffered N content part(s) behind pending reasoning') and only flushed at finish_reason ('flushing buffered reasoning for tagged stream...' then 'flushing N buffered content part(s) on stream finish'). Also, when content yields a thought part: 'tagged thinking content emitted a thought; dropping buffered reasoning' sets pendingReasoningText = undefined \u2014 discarding structured reasoning. So for a Qwen3-named model streaming reasoning_content + content (the normal hybrid shape that worked before B via the immediate-emission branch), B's change turns live incremental streaming into end-of-stream batching, and can drop the reasoning channel entirely. convertOpenAITextToParts at line 1074 short-circuits to plain [{text}] when taggedThinkingTags is falsy, confirming the pre-B path emitted content immediately.\\n4) Precedent: #6248 (e3076e2990) reverted GLM tagged-thinking parsing; its dashscope.ts diff removed a getResponseParsingOptions(model?) that returned {taggedThinkingTags: true} for glm-* models. B's own commit message says 'Constraint: Must not reintroduce the DashScope GLM buffering regression reverted in #6248' and B's PR body says it 'avoids reopening the broader default-provider behavior that was reverted for DashScope GLM in #6248' \u2014 i.e. the project treats exactly this buffering behaviour as a regression. B's Qwen3 gate avoided GLM model names but reintroduced the same buffering mechanism for Qwen3 streams that carry reasoning_content.\\n5) Corroboration: the later re-landing (359bda4b16, #9607, Sep 2026) contains sub-commits 'fix(core): activate Qwen3 tag parsing lazily', 'suppress replayed Qwen3 tag snapshots', 'suppress long Qwen3 tag snapshot replays', and a97b562071 'Pass the effective model into provider response parsing options' (B gated on contentGeneratorConfig.model, not the wire/effective model) \u2014 the re-landing had to fix stream-shape problems B's eager version did not handle.\\n\\nLabel choice: C reverts B entirely, so it is not incomplete_generalization (nothing extended) and not unrelated (direct revert, not coincidence). The behaviour C restores \u2014 incremental streaming and non-dropped reasoning for Qwen3 hybrid responses on the default/DashScope provider \u2014 demonstrably worked before B (immediate-emission converter branch) and is changed/lost after B (buffering/drop branches activated by B's new gate), caused by B's change. That matches rule 6's first branch: revert without stated reason + nameable lost behaviour => regression with need_review_again=true. Alternative rejected as top label: other_defect_in_B \u2014 plausible if the revert was because B's fix simply failed its own target (e.g. gate uses config model while buildRequest gates on request.model, or QWEN_OAUTH default 'coder-model' never matches 'qwen3'), but that would be a defect in a brand-new path whose broken behaviour (tag leak, #6666) never worked before B; the code shows a stronger story, that B's newly-activated path breaks working hybrid streams, and the project's own #6248 history labels that class a regression. Because the revert states no reason and the regression rests on my own reading of converter.ts/pipeline.ts/dashscope.ts rather than a statement in C or an issue, need_review_again is true.\", \"need_review_again\": true, \"review_note\": \"The revert (C) gives no reason, so the motivation is inferred. A reviewer should check: (1) whether any issue/report from 2026-07-12 (same day) describes Qwen3 streaming breaking (output held until stream end, or reasoning disappearing) after #6751 \u2014 e.g. reports referencing #6666/#6751 or a follow-up issue; (2) whether the revert was instead due to CI failure or maintainer disagreement (which would still leave the code-level regression I identified but weaken the causal claim); (3) the concrete regression I name is in packages/core/src/core/openaiContentGenerator/converter.ts convertOpenAIChunkToGemini at 220937eeca74 (pendingReasoningText buffering, pendingContentParts buffering, 'dropping buffered reasoning') combined with provider/dashscope.ts inheriting DefaultOpenAICompatibleProvider.getResponseParsingOptions \u2014 verify that DashScope Qwen3 responses at that time indeed carried reasoning_content in streams (the pipeline's enable_thinking/preserve_thinking handling and issue #6666's wording suggest yes). Also note the secondary plausible label other_defect_in_B (~0.2): the revert could have been because B's own fix missed its target (config-model gate vs wire model; 'coder-model' default not matching 'qwen3'), in which case nothing that worked before B was broken by B.\"}",
+ "seconds": 195.6,
+ "tokens": {
+  "input": 646372,
+  "output": 4908,
+  "reasoning": 17991
+ },
+ "n_tool_calls": 24,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B6751__commit_f3faf1a7cb20/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat f3faf1a7cb20'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 220937eeca74'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"getResponseParsingOptions\" -e \"taggedThinkingTags\" 220937eeca74 -- packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"shouldMirrorReasoningContentForQwen3\" 220937eeca74 -- packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 220937eeca74:packages/core/src/core/openaiContentGenerator/pipeline.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 220937eeca74:packages/core/src/core/openaiContentGenerator/provider/default.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -12 f3faf1a7cb20'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --all --oneline --grep=\"6751\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat ca46d6ddf9'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --all --oneline --grep=\"tagged thinking\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat a97b562071'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 359bda4b16'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat e3076e2990'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"PROTOCOL_TAG_LEAK\" -e \"leaked thinking\" 220937eeca74 -- packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 220937eeca74:packages/core/src/core/openaiContentGenerator/converter.ts'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/.local/share/opencode/shell/358a312f4b6a5889e6898fd58aaf506336f63314/sh_2ad1142ef001Dxa2OVhc6thFWb.out', 'offset': 754, 'limit': 330}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 220937eeca74:packages/core/src/core/openaiContentGenerator/provider/dashscope.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 220937eeca74:packages/core/src/core/openaiContentGenerator/taggedThinkingParser.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show -s --format=%B e3076e2990'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show -s --format=%B a974594d7d'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show e3076e2990 -- packages/core/src/core/openaiContentGenerator/provider/dashscope.ts packages/core/src/core/openaiContentGenerator/provider/"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 220937eeca74^'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"getResponseParsingOptions\" 220937eeca74^ -- packages/core/src/core/openaiContentGenerator'}"
+  }
+ ],
+ "error": null
+}

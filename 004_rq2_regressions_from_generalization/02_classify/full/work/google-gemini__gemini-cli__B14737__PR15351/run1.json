@@ -1,0 +1,138 @@
+{
+ "pair": "google-gemini__gemini-cli__B14737__PR15351",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.9,
+   "incomplete_generalization": 0.01,
+   "other_defect_in_B": 0.07,
+   "unrelated": 0.02
+  },
+  "broken_behavior": "Situation: user triggers an edit/write-file/smart-edit/web-fetch, selects the pre-existing 'Yes, allow always' (ProceedAlways) option in the confirmation dialog, then turns Auto-Edit mode OFF (Shift+Tab) and triggers another edit. Before B: the next edit prompted for confirmation again, because ProceedAlways only set the session approval mode (ApprovalMode.AUTO_EDIT) and no policy rule was created. After B: the next edit ran without any prompt, because B's new publishPolicyUpdate call also broadcast an UPDATE_POLICY for ProceedAlways, which the policy updater converted into an in-memory ALLOW rule at priority 2.95 that is never removed when the approval mode is toggled back.",
+  "reason": "B = PR #14737 (merge 5f298c17d7f6, merged 2025-12-12) 'feat: Persistent Always Allow policies with granular shell & MCP support'. It added BaseToolInvocation.publishPolicyUpdate (packages/core/src/tools/tools.ts), which publishes MessageBusType.UPDATE_POLICY for outcomes ProceedAlways (persist=false) and the new ProceedAlwaysAndSave (persist=true), and added 'await this.publishPolicyUpdate(outcome);' to the onConfirm handlers of edit.ts, smart-edit.ts, web-fetch.ts and write-file.ts (verified: git show 5f298c17d7f6 -- packages/core/src/tools/edit.ts smart-edit.ts write-file.ts web-fetch.ts shows exactly that one added line in each). C = PR #15351 (merge e64146914aee, merged 2025-12-20, 7 days later) 'fix(policy): fix bug where accepting-edits continued after it was turned off'. C's diff removes the unconditional publishPolicyUpdate from those same four onConfirm handlers: ProceedAlways now only calls config.setApprovalMode(ApprovalMode.AUTO_EDIT) with the comment 'No need to publish a policy update as the default policy for AUTO_EDIT already reflects always approving edit', and only the else-branch (i.e. ProceedAlwaysAndSave) calls publishPolicyUpdate. C's body says it ensures 'choosing Proceed Always correctly sets a session-based auto-approval without triggering a redundant policy update broadcast', and its validation steps describe the regression: select 'Allow for this session', toggle Auto-Edit OFF, trigger another edit, 'Expected Result: The CLI must prompt for confirmation.' C adds packages/core/src/tools/confirmation-policy.test.ts asserting ProceedAlways publishes no UPDATE_POLICY and sets AUTO_EDIT, while ProceedAlwaysAndSave publishes UPDATE_POLICY with persist=true.\n\nMechanism verified in the clone: (1) The 'Yes, allow always' (ProceedAlways) option is NOT new in B \u2014 in B's diff of packages/cli/src/ui/components/messages/ToolConfirmationMessage.tsx the ProceedAlways options are context lines and B only adds 'and save to policy' options; git grep at 5f298c17d7f6^1 shows 'Yes, allow always' already offered for confirmationDetails.type 'edit' (line 113), 'exec' (line 144) and 'info' (line 163), covering all four tools C touches. (2) Before B, these tools' onConfirm for ProceedAlways only called setApprovalMode(AUTO_EDIT) (input.md G- code; B's diff adds only the publishPolicyUpdate line), so no UPDATE_POLICY was emitted for them and no policy rule existed; auto-approval was purely approval-mode based (edit.ts getConfirmationDetails returns false when mode is AUTO_EDIT; packages/core/src/policy/policies/write.toml has replace ask_user priority 10 -> 1.010 and allow priority 15 modes=['autoEdit'] -> 1.015, and toml-loader.ts filters mode-gated rules at load time via rule.modes.includes(approvalMode); ApprovalMode.AUTO_EDIT='autoEdit' per packages/core/src/policy/types.ts). Hence toggling Auto-Edit OFF before B made the next edit hit the ask_user rule and prompt again \u2014 the revocation worked. (3) After B, createPolicyUpdater in packages/core/src/policy/config.ts handles UPDATE_POLICY by calling policyEngine.addRule({toolName, decision: ALLOW, priority: 2.95}) (this addRule predates B \u2014 it is a context line in B's diff of config.ts \u2014 but it was unreachable from these tools before B because their onConfirm never published). The in-memory rule is session-long: Config.setApprovalMode (packages/core/src/config/config.ts) only assigns this.approvalMode and does not touch the engine, and git grep for removeRule at 5f298c17d7f6 shows PolicyEngine.removeRulesForTool exists but has no production callers (only policy-engine.test.ts). Since 2.95 outranks the default-tier rules (1.010 ask_user / 1.015 mode-gated allow), after B the next edit after toggling Auto-Edit OFF gets decision ALLOW from the policy engine and BaseToolInvocation.shouldConfirmExecute returns false without prompting \u2014 'accepting-edits continued after it was turned off'. C restores the pre-B behaviour by not publishing for ProceedAlways.\n\nWhy other labels are rejected: incomplete_generalization \u2014 C does not extend B's repair to more situations; it removes B's emission for ProceedAlways and keeps it only for ProceedAlwaysAndSave. other_defect_in_B \u2014 that label requires that nothing that worked before B is broken; here the ProceedAlways option, its session-scoped AUTO_EDIT semantics, and the Shift+Tab revocation all predate B and worked, and B's added broadcast degraded exactly that behaviour (C's validation step 7 demands the pre-B prompting behaviour back). One could frame 'sticky policy rule' as a defect in B's new code, but the user-visible behaviour that regressed (allow-always being revocable by turning auto-edit off) demonstrably worked before B, so regression is the correct label per the 'worked before B, broken after B, because of B' test. unrelated \u2014 C is not a rename/refactor; it deletes the very lines B added in the same onConfirm handlers and changes behaviour.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "All evidence is verified. Here is my analysis and conclusion.\n\n## Summary of findings\n\n**B (#14737, merge `5f298c17d7f6`)** added `publishPolicyUpdate()` to `BaseToolInvocation` and added `await this.publishPolicyUpdate(outcome)` to the `onConfirm` handlers of `edit.ts`, `smart-edit.ts`, `write-file.ts`, `web-fetch.ts` (verified via `git show 5f298c17d7f6 -- <files>`). `publishPolicyUpdate` publishes an `UPDATE_POLICY` message for **both** `ProceedAlways` (persist=false) and the new `ProceedAlwaysAndSave` (persist=true).\n\n**Mechanism of the break** (verified in code at `5f298c17d7f6`):\n- `createPolicyUpdater` (`packages/core/src/policy/config.ts`) turns every `UPDATE_POLICY` into an in-memory `policyEngine.addRule({toolName, ALLOW, priority: 2.95})`. This addRule line predates B, but before B the edit-family tools never published `UPDATE_POLICY` on `ProceedAlways` \u2014 their `onConfirm` only did `config.setApprovalMode(ApprovalMode.AUTO_EDIT)` (confirmed in input.md's G- code and B's diff, which adds only the one `publishPolicyUpdate` line).\n- The \"Yes, allow always\" (ProceedAlways) option itself predates B (context lines in B's `ToolConfirmationMessage.tsx` diff; present at `5f298c17d7f6^1` for 'edit', 'exec', 'info' confirmation types).\n- Before B, auto-approval was purely approval-mode based, so toggling Auto-Edit OFF (Shift+Tab) restored prompting (`write.toml`: `replace` ask_user@1.010 vs mode-gated allow@1.015; `modes=[\"autoEdit\"]` filtered at load time; `ApprovalMode.AUTO_EDIT='autoEdit'`).\n- After B, `ProceedAlways` also creates the sticky in-memory ALLOW@2.95 rule, which outranks every default rule, survives the mode toggle (`setApprovalMode` only sets a field; `removeRulesForTool` has no production callers \u2014 grep found only tests), and makes `shouldConfirmExecute` return false. So edits kept being auto-approved **after the user turned auto-edit off** \u2014 exactly C's title.\n\n**C (#15351, merge `e64146914aee`)** changes exactly those four tools so `ProceedAlways` only sets `AUTO_EDIT` (no policy broadcast), and only other outcomes (i.e., `ProceedAlwaysAndSave`) publish a policy update. C's title: \"fix bug where accepting-edits continued after it was turned off\"; its validation step 7: after toggling Auto-Edit OFF, \"The CLI **must** prompt for confirmation\"; new test `confirmation-policy.test.ts` asserts ProceedAlways publishes no `UPDATE_POLICY` and sets AUTO_EDIT.\n\nThis is a behaviour that worked before B (session-scoped \"allow always\", revocable via the mode toggle) and failed after B because of B's new policy-update emission \u2192 **regression**. `other_defect_in_B` is rejected because its defining condition (\"nothing that worked before B is broken\") does not hold: the ProceedAlways option and its revocable session semantics predate B and C restores exactly that.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.9, \"incomplete_generalization\": 0.01, \"other_defect_in_B\": 0.07, \"unrelated\": 0.02}, \"broken_behavior\": \"Situation: user triggers an edit/write-file/smart-edit/web-fetch, selects the pre-existing 'Yes, allow always' (ProceedAlways) option in the confirmation dialog, then turns Auto-Edit mode OFF (Shift+Tab) and triggers another edit. Before B: the next edit prompted for confirmation again, because ProceedAlways only set the session approval mode (ApprovalMode.AUTO_EDIT) and no policy rule was created. After B: the next edit ran without any prompt, because B's new publishPolicyUpdate call also broadcast an UPDATE_POLICY for ProceedAlways, which the policy updater converted into an in-memory ALLOW rule at priority 2.95 that is never removed when the approval mode is toggled back.\", \"reason\": \"B = PR #14737 (merge 5f298c17d7f6, merged 2025-12-12) 'feat: Persistent Always Allow policies with granular shell & MCP support'. It added BaseToolInvocation.publishPolicyUpdate (packages/core/src/tools/tools.ts), which publishes MessageBusType.UPDATE_POLICY for outcomes ProceedAlways (persist=false) and the new ProceedAlwaysAndSave (persist=true), and added 'await this.publishPolicyUpdate(outcome);' to the onConfirm handlers of edit.ts, smart-edit.ts, web-fetch.ts and write-file.ts (verified: git show 5f298c17d7f6 -- packages/core/src/tools/edit.ts smart-edit.ts write-file.ts web-fetch.ts shows exactly that one added line in each). C = PR #15351 (merge e64146914aee, merged 2025-12-20, 7 days later) 'fix(policy): fix bug where accepting-edits continued after it was turned off'. C's diff removes the unconditional publishPolicyUpdate from those same four onConfirm handlers: ProceedAlways now only calls config.setApprovalMode(ApprovalMode.AUTO_EDIT) with the comment 'No need to publish a policy update as the default policy for AUTO_EDIT already reflects always approving edit', and only the else-branch (i.e. ProceedAlwaysAndSave) calls publishPolicyUpdate. C's body says it ensures 'choosing Proceed Always correctly sets a session-based auto-approval without triggering a redundant policy update broadcast', and its validation steps describe the regression: select 'Allow for this session', toggle Auto-Edit OFF, trigger another edit, 'Expected Result: The CLI must prompt for confirmation.' C adds packages/core/src/tools/confirmation-policy.test.ts asserting ProceedAlways publishes no UPDATE_POLICY and sets AUTO_EDIT, while ProceedAlwaysAndSave publishes UPDATE_POLICY with persist=true.\\n\\nMechanism verified in the clone: (1) The 'Yes, allow always' (ProceedAlways) option is NOT new in B \u2014 in B's diff of packages/cli/src/ui/components/messages/ToolConfirmationMessage.tsx the ProceedAlways options are context lines and B only adds 'and save to policy' options; git grep at 5f298c17d7f6^1 shows 'Yes, allow always' already offered for confirmationDetails.type 'edit' (line 113), 'exec' (line 144) and 'info' (line 163), covering all four tools C touches. (2) Before B, these tools' onConfirm for ProceedAlways only called setApprovalMode(AUTO_EDIT) (input.md G- code; B's diff adds only the publishPolicyUpdate line), so no UPDATE_POLICY was emitted for them and no policy rule existed; auto-approval was purely approval-mode based (edit.ts getConfirmationDetails returns false when mode is AUTO_EDIT; packages/core/src/policy/policies/write.toml has replace ask_user priority 10 -> 1.010 and allow priority 15 modes=['autoEdit'] -> 1.015, and toml-loader.ts filters mode-gated rules at load time via rule.modes.includes(approvalMode); ApprovalMode.AUTO_EDIT='autoEdit' per packages/core/src/policy/types.ts). Hence toggling Auto-Edit OFF before B made the next edit hit the ask_user rule and prompt again \u2014 the revocation worked. (3) After B, createPolicyUpdater in packages/core/src/policy/config.ts handles UPDATE_POLICY by calling policyEngine.addRule({toolName, decision: ALLOW, priority: 2.95}) (this addRule predates B \u2014 it is a context line in B's diff of config.ts \u2014 but it was unreachable from these tools before B because their onConfirm never published). The in-memory rule is session-long: Config.setApprovalMode (packages/core/src/config/config.ts) only assigns this.approvalMode and does not touch the engine, and git grep for removeRule at 5f298c17d7f6 shows PolicyEngine.removeRulesForTool exists but has no production callers (only policy-engine.test.ts). Since 2.95 outranks the default-tier rules (1.010 ask_user / 1.015 mode-gated allow), after B the next edit after toggling Auto-Edit OFF gets decision ALLOW from the policy engine and BaseToolInvocation.shouldConfirmExecute returns false without prompting \u2014 'accepting-edits continued after it was turned off'. C restores the pre-B behaviour by not publishing for ProceedAlways.\\n\\nWhy other labels are rejected: incomplete_generalization \u2014 C does not extend B's repair to more situations; it removes B's emission for ProceedAlways and keeps it only for ProceedAlwaysAndSave. other_defect_in_B \u2014 that label requires that nothing that worked before B is broken; here the ProceedAlways option, its session-scoped AUTO_EDIT semantics, and the Shift+Tab revocation all predate B and worked, and B's added broadcast degraded exactly that behaviour (C's validation step 7 demands the pre-B prompting behaviour back). One could frame 'sticky policy rule' as a defect in B's new code, but the user-visible behaviour that regressed (allow-always being revocable by turning auto-edit off) demonstrably worked before B, so regression is the correct label per the 'worked before B, broken after B, because of B' test. unrelated \u2014 C is not a rename/refactor; it deletes the very lines B added in the same onConfirm handlers and changes behaviour.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 208.5,
+ "tokens": {
+  "input": 859506,
+  "output": 4590,
+  "reasoning": 21285
+ },
+ "n_tool_calls": 22,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B14737__PR15351/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B14737__PR15351/input.md', 'offset': 1503}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat e64146914aee'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 5f298c17d7f6'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"UPDATE_POLICY\" 5f298c17d7f6 -- packages'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"persist\" 5f298c17d7f6 -- packages/core/src/policy/config.ts packages/core/src/confirmation-bus'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 5f298c17d7f6:packages/core/src/policy/config.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 5f298c17d7f6 -- packages/core/src/tools/edit.ts packages/core/src/tools/smart-edit.ts packages/core/src/tools/write-file.ts packa"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 5f298c17d7f6 -- packages/cli/src/ui/components/messages/ToolConfirmationMessage.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"AUTO_EDIT\" -e \"priority\" 5f298c17d7f6 -- packages/core/src/policy/toml-loader.ts packages/core/src/policy/policies'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"shouldConfirmExecute\" -e \"getApprovalMode\" -e \"AUTO_EDIT\" 5f298c17d7f6 -- packages/core/src/tools/edit.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 5f298c17d7f6:packages/core/src/tools/edit.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 5f298c17d7f6:packages/core/src/policy/policies/write.toml'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"EDIT_TOOL_NAME\" -e \"WRITE_FILE\" -e \"WEB_FETCH\" 5f298c17d7f6 -- packages/core/src/tools/tool-names.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 5f298c17d7f6 -- packages/core/src/policy/config.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show e64146914aee:packages/core/src/tools/confirmation-policy.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"Yes, allow always\" -e \"case \\'edit\\'\" -e \"case \\'shell\\'\" -e \"case \\'mcp\\'\" -e \"type ===\" 5f298c17d7f6^1 -- packages/cli/s"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"removeRule\" -e \"addRule\" 5f298c17d7f6 -- packages/core/src/policy packages/core/src/tools packages/cli/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"createPolicyEngineConfig\" -e \"createPolicyUpdater\" -e \"setApprovalMode\" 5f298c17d7f6 -- packages/cli/src packages/core/src"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"modes\" 5f298c17d7f6 -- packages/core/src/policy/toml-loader.ts packages/core/src/policy/policy-engine.ts packages/core/src"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 5f298c17d7f6:packages/core/src/config/config.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -A 6 -e \"enum ApprovalMode\" 5f298c17d7f6 -- packages/core/src/policy/types.ts'}"
+  }
+ ],
+ "error": null
+}

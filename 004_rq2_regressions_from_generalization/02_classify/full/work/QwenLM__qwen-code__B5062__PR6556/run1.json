@@ -1,0 +1,118 @@
+{
+ "pair": "QwenLM__qwen-code__B5062__PR6556",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.04,
+   "other_defect_in_B": 0.04,
+   "unrelated": 0.89
+  },
+  "broken_behavior": "",
+  "reason": "B (#5062, merge e043587d2477, 2026-06-15) generalized A's (#3313, 2026-04-21) truncation-escalation fix: AgentCore now carries the escalated maxOutputTokens into later tool-result rounds via stickyMaxOutputTokens, GeminiChat skips a duplicate escalation when the request already carries the escalated limit (shouldEscalateMaxOutputTokens), and the RETRY event gained a maxOutputTokensEscalated field. C (#6556, merge fa7fdbca01da, 2026-07-10) is a redesign of the output-budget/compaction machinery: it retires the 'output reservation' (#5957 subtract reserved output from the window before computing compaction thresholds; #6266 capped that reservation at half the window), sizes every output request to the room left in the context window (clampOutputTokensToWindow), raises the default auto-compact trigger 70%->85%, and replaces the half-window reservation cap with a flat 64K OUTPUT_TOKEN_CEILING. It closes #5950 (400 'maximum context length ... 64000 in the output' on a 131072 window) and #6384 ('hard limit: 0' for env-configured models).\n\nWhy C is not a regression of B: (1) C's own root-cause narrative attributes every symptom it fixes to mechanisms that are NOT B's: 'the client injects a large output request (max_tokens) on every turn' (that injection is #5934, commit f33dd61f8a, merged 2026-06-27, AFTER B, which deleted CAPPED_DEFAULT_MAX_TOKENS=8K and defaulted to the model's output limit) and 'the code subtracts that reserved output budget from the window before computing the compaction thresholds' (that is #5957, commit 71fa6768bb, merged 2026-07-01, after B; #6266's half-window cap, b8e35500e1, merged 2026-07-05, also after B). C's body never mentions B, sticky escalation, or duplicate-escalation behavior. (2) Git verification: 'git show -s' dates confirmed B=Jun 15, #5934=Jun 27, #5957=Jul 1, #6266=Jul 5, C=Jul 10; v0.19.2 (0b45f6e79, 2026-06-24, the version in #5950's report) already contains B (git grep found shouldEscalateMaxOutputTokens and stickyMaxOutputTokens there), yet #5950's failing request carried exactly 64000 output tokens = ESCALATED_MAX_TOKENS, because gpt-oss-120b has no entry in OUTPUT_PATTERNS (git grep for 'gpt-oss' in tokenLimits.ts at fa7fdbca01da^ returned nothing) so the escalation target max(64000, tokenLimit=32000) = 64000. That window-blind escalation-retry target was introduced by A and was value-identical before B \u2014 B's diff only moved the identical expression Math.max(ESCALATED_MAX_TOKENS, tokenLimit(model,'output')) out of the if-block; it did not change the target or the retry. So the 400-on-escalation failure mode existed before B. (3) C does not repair B's mechanism: 'git show --stat fa7fdbca01da' shows C touches no agent-core.ts, and 'git grep stickyMaxOutputTokens/maxOutputTokensEscalated fa7fdbca01da' shows B's sticky mechanism and the maxOutputTokensEscalated RETRY emission survive C unchanged. C's rewrite of B's escalation-guard lines in geminiChat.ts is part of the clamp redesign \u2014 C's own diff comment says 'The escalation target is OUTPUT_TOKEN_CEILING, routed through the same window clamp as the initial request so the retry itself cannot overflow the window' \u2014 and C preserves B's skip-duplicate-escalation semantics ('When the initial limit is already at the ceiling ... skip the no-op escalation call but still run continuation recovery').\n\nWhy not the other labels: regression \u2014 no behaviour that worked before B is shown broken by B; every symptom C fixes is attributed by C itself to #5934/#5957/#6266 (all post-B) or to A's pre-B window-blind escalation target, and even the strongest counter-hypothesis (B's sticky carrying 64K into agent rounds could produce a #5950-style 400) fails because the same 64K retry existed identically before B on the same prompts, C neither describes nor repairs the sticky path, and after #5934 every turn requests the model limit regardless of stickiness. other_defect_in_B \u2014 C never describes B's guard as defective; the guard was logically sound (it skips only no-op duplicate retries, the exact intent stated in B's PR body), and B's dedup semantics survive C. incomplete_generalization \u2014 C does not extend B's repair (stickiness across rounds / duplicate-escalation skip) to more providers, call sites or error types; it introduces a different mechanism (window clamp, reservation retirement, threshold change) that merely happens to rewrite the same escalation block in geminiChat.ts where both changes live. The c_trace link is line-coincidence in a hot area, which the rubric explicitly classifies as unrelated.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I now have all the evidence needed. Let me summarize my analysis before giving the label.\n\n**Timeline (verified with git):**\n- A (#3313, 2026-04-21): introduced MAX_TOKENS escalation retry to `max(64K, tokenLimit(model,'output'))` + multi-turn recovery.\n- B (#5062, merged e043587d2477, 2026-06-15): sticky escalation across AgentCore rounds + skip duplicate escalation + `maxOutputTokensEscalated` RETRY field.\n- v0.19.2 (0b45f6e79, 2026-06-24, the version in #5950's report) **contains B** (grep confirmed `shouldEscalateMaxOutputTokens`/`stickyMaxOutputTokens` present).\n- #5934 (f33dd61f8a, 2026-06-27, **after B**): removed the 8K default cap \u2014 \"default output tokens to the model limit instead of the 8K cap\". This is the \"client injects a large output request on every turn\" mechanism C identifies as root cause.\n- #5957 (71fa6768bb, 2026-07-01, after B): reservation mechanism (subtract reserved output from window before compaction thresholds).\n- #6266 (b8e35500e1, 2026-07-05, after B): capped reservation at half window.\n- C (#6556, fa7fdbca01da, 2026-07-10): retires the reservation, clamps every output request to the window, 85% default threshold; Fixes #5950 and #6384. Does **not** touch agent-core.ts \u2014 B's `stickyMaxOutputTokens` survives C intact (grep at fa7fdbca01da confirmed).\n\n**Key deduction:** #5950's 400 error shows \"64000 in the output\" \u2014 exactly `ESCALATED_MAX_TOKENS = 64_000`; gpt-oss-120b has no output pattern (grep empty), so the escalation target was `max(64000, 32000) = 64000`. That window-blind escalation-retry target comes from A and was byte-identical before B (B only moved the expression). C's rewrite of B's guard lines in geminiChat.ts is part of the clamp redesign (\"routed through the same window clamp\"), and C's body never implicates B's sticky/duplicate-escalation mechanism.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.04, \"other_defect_in_B\": 0.04, \"unrelated\": 0.89}, \"broken_behavior\": \"\", \"reason\": \"B (#5062, merge e043587d2477, 2026-06-15) generalized A's (#3313, 2026-04-21) truncation-escalation fix: AgentCore now carries the escalated maxOutputTokens into later tool-result rounds via stickyMaxOutputTokens, GeminiChat skips a duplicate escalation when the request already carries the escalated limit (shouldEscalateMaxOutputTokens), and the RETRY event gained a maxOutputTokensEscalated field. C (#6556, merge fa7fdbca01da, 2026-07-10) is a redesign of the output-budget/compaction machinery: it retires the 'output reservation' (#5957 subtract reserved output from the window before computing compaction thresholds; #6266 capped that reservation at half the window), sizes every output request to the room left in the context window (clampOutputTokensToWindow), raises the default auto-compact trigger 70%->85%, and replaces the half-window reservation cap with a flat 64K OUTPUT_TOKEN_CEILING. It closes #5950 (400 'maximum context length ... 64000 in the output' on a 131072 window) and #6384 ('hard limit: 0' for env-configured models).\\n\\nWhy C is not a regression of B: (1) C's own root-cause narrative attributes every symptom it fixes to mechanisms that are NOT B's: 'the client injects a large output request (max_tokens) on every turn' (that injection is #5934, commit f33dd61f8a, merged 2026-06-27, AFTER B, which deleted CAPPED_DEFAULT_MAX_TOKENS=8K and defaulted to the model's output limit) and 'the code subtracts that reserved output budget from the window before computing the compaction thresholds' (that is #5957, commit 71fa6768bb, merged 2026-07-01, after B; #6266's half-window cap, b8e35500e1, merged 2026-07-05, also after B). C's body never mentions B, sticky escalation, or duplicate-escalation behavior. (2) Git verification: 'git show -s' dates confirmed B=Jun 15, #5934=Jun 27, #5957=Jul 1, #6266=Jul 5, C=Jul 10; v0.19.2 (0b45f6e79, 2026-06-24, the version in #5950's report) already contains B (git grep found shouldEscalateMaxOutputTokens and stickyMaxOutputTokens there), yet #5950's failing request carried exactly 64000 output tokens = ESCALATED_MAX_TOKENS, because gpt-oss-120b has no entry in OUTPUT_PATTERNS (git grep for 'gpt-oss' in tokenLimits.ts at fa7fdbca01da^ returned nothing) so the escalation target max(64000, tokenLimit=32000) = 64000. That window-blind escalation-retry target was introduced by A and was value-identical before B \u2014 B's diff only moved the identical expression Math.max(ESCALATED_MAX_TOKENS, tokenLimit(model,'output')) out of the if-block; it did not change the target or the retry. So the 400-on-escalation failure mode existed before B. (3) C does not repair B's mechanism: 'git show --stat fa7fdbca01da' shows C touches no agent-core.ts, and 'git grep stickyMaxOutputTokens/maxOutputTokensEscalated fa7fdbca01da' shows B's sticky mechanism and the maxOutputTokensEscalated RETRY emission survive C unchanged. C's rewrite of B's escalation-guard lines in geminiChat.ts is part of the clamp redesign \u2014 C's own diff comment says 'The escalation target is OUTPUT_TOKEN_CEILING, routed through the same window clamp as the initial request so the retry itself cannot overflow the window' \u2014 and C preserves B's skip-duplicate-escalation semantics ('When the initial limit is already at the ceiling ... skip the no-op escalation call but still run continuation recovery').\\n\\nWhy not the other labels: regression \u2014 no behaviour that worked before B is shown broken by B; every symptom C fixes is attributed by C itself to #5934/#5957/#6266 (all post-B) or to A's pre-B window-blind escalation target, and even the strongest counter-hypothesis (B's sticky carrying 64K into agent rounds could produce a #5950-style 400) fails because the same 64K retry existed identically before B on the same prompts, C neither describes nor repairs the sticky path, and after #5934 every turn requests the model limit regardless of stickiness. other_defect_in_B \u2014 C never describes B's guard as defective; the guard was logically sound (it skips only no-op duplicate retries, the exact intent stated in B's PR body), and B's dedup semantics survive C. incomplete_generalization \u2014 C does not extend B's repair (stickiness across rounds / duplicate-escalation skip) to more providers, call sites or error types; it introduces a different mechanism (window clamp, reservation retirement, threshold change) that merely happens to rewrite the same escalation block in geminiChat.ts where both changes live. The c_trace link is line-coincidence in a hot area, which the rubric explicitly classifies as unrelated.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 258.5,
+ "tokens": {
+  "input": 557175,
+  "output": 3742,
+  "reasoning": 28057
+ },
+ "n_tool_calls": 18,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B5062__PR6556/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B5062__PR6556/input.md', 'offset': 1030, 'limit': 1000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 5 fa7fdbca01da'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline --all --grep=\"5934\" -n 10'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show -s --format=\"%H %ad %s\" f33dd61f8a e043587d2477 fa7fdbca01da'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat f33dd61f8a'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat fa7fdbca01da'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline --all --grep=\"5957\" -n 5'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show -s --format=\"%H %ad %s\" 71fa6768bb'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline --all --grep=\"6266\" -n 5'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show -s --format=\"%H %ad %s\" b8e35500e1'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show fa7fdbca01da -- packages/core/src/core/tokenLimits.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show f33dd61f8a -- packages/core/src/core/geminiChat.ts packages/core/src/core/tokenLimits.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"gpt-oss\" fa7fdbca01da^ -- packages/core/src/core/tokenLimits.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show -s --format=\"%H %ad %s\" 0b45f6e79'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"shouldEscalateMaxOutputTokens\" -e \"maxOutputTokensEscalated\" 0b45f6e79 -- packages/core/src/core/geminiChat.ts packages/core/src/a"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"stickyMaxOutputTokens\" -e \"maxOutputTokensEscalated\" fa7fdbca01da -- packages/core/src/agents/runtime/agent-core.ts packages/core/"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show fa7fdbca01da^:packages/core/src/core/tokenLimits.ts'}"
+  }
+ ],
+ "error": null
+}

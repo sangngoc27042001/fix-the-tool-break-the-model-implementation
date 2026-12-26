@@ -1,0 +1,123 @@
+{
+ "pair": "Kilo-Org__kilocode__B13531__PR14142",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.02,
+   "incomplete_generalization": 0.07,
+   "other_defect_in_B": 0.02,
+   "unrelated": 0.89
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #13531, merge 8e7ce28c8b85, 2026-08-28) generalized A's focus-stealing fix by adding two extra early-return guards: in QuestionDock.tsx, `if (!document.hasFocus()) return` became `if (!document.hasFocus() || isTextControl(document.activeElement)) return` before focusing a question option; in agent-manager/focus.ts createChatFocus, `if (preservesTextFocus(document.activeElement)) return` became `if (preservesTextFocus(document.activeElement) || (!force && isTextControl(document.activeElement))) return` before dispatching the focusPrompt event. `git show --stat 8e7ce28c8b85` and `git diff --stat f0db1f2dd2 8e7ce28c8b85` confirm B's only source changes are those two files (plus tests/changeset); B removed no code and added no focus-restoration logic.\n\nC (PR #14142, merge 2789f85a330d, 2026-09-15) fixes issue #14139: the chat prompt in the main webview (Secondary Side Bar and 'Open in Tab') does not regain focus after the OS window is deactivated and reactivated. C adds a brand-new mechanism: packages/kilo-vscode/src/kilo-provider/prompt-focus.ts (new file: createLatch/watchRestore on vscode.window.onDidChangeWindowState), a createHold helper in webview-ui/src/utils/focus.ts, restoreInput action handling and hold.claim/release in PromptInput.tsx, and wiring in KiloProvider.ts. `git show --stat 2789f85a330d` shows zero file overlap with B's changed files.\n\nWhy not a regression: (1) Issue #14139 states the behavior is a long-standing limitation, not something B broke: 'This is a long-standing VS Code rough edge (see microsoft/vscode#12081)... Cursor is a fork and can patch the workbench layer; an extension cannot, so it has to restore focus itself.' The reporter never claims focus restoration ever worked. (2) The reporter explicitly distances the request from B: 'I am aware of #964, #8872 and #13531, which removed autofocus because it interrupted users who were working in the editor or terminal. This request is the opposite case: restoring focus to the element that already had it before the window was deactivated.' The B-C link is therefore an accidental cross-reference (signal b_xref_issue via issue 14139 mentioning #13531 by number). (3) Code check (git grep at f0db1f2dd2, B's parent): the main chat webview had no window-focus restoration before B \u2014 the only window 'focus' listener in webview-ui/src was vscode.tsx's reportFocus, which only posts webviewFocusChanged to the extension for bookkeeping; KiloProvider.ts had no onDidChangeWindowState usage (only connection-service.ts did, for the CLI backend). So prompt focus after window reactivation never worked in the main chat, before or after B. (4) The one pre-B window-focus restoration path (Agent Manager: AgentManagerApp.tsx:1283-1289 onWindowFocus -> restoreFocus -> requestChatFocus) is not observably altered by B: B's added guard only triggers when document.activeElement is a text control; for non-prompt text controls the pre-B preservesTextFocus check (isTextControl && !prompt-input class) already returned early, and when activeElement is the prompt textarea itself the pre-B textarea.focus() call was a no-op because the element already held focus. The issue does not concern Agent Manager, and C does not modify agent-manager/focus.ts or QuestionDock.tsx. (5) Timeline: the reporter used Kilo Code 7.6.2, released 2026-09-10 (commit 3d04228b6a 'release: v7.6.2'), after B's 2026-08-28 merge, yet still frames the gap as long-standing and the opposite of B's fix.\n\nWhy not incomplete_generalization: C does not extend B's repair (the anti-focus-stealing guards) to more call sites or providers; it builds entirely new focus-restoration machinery in files B never touched, addressing the opposite behavior (restoring focus rather than preventing stealing). Why not other_defect_in_B: C fixes no defect in code B added or changed \u2014 B's two source files are untouched by C's diff. Hence unrelated: C is a new feature/fix for a pre-existing VS Code webview limitation, linked to B only because the issue mentions B's PR number.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "## Analysis Summary\n\n**B (#13531, merge `8e7ce28c8b85`)** changed exactly two source files:\n- `QuestionDock.tsx`: extended A's guard to `if (!document.hasFocus() || isTextControl(document.activeElement)) return` before auto-focusing a question option.\n- `agent-manager/focus.ts` (`createChatFocus`): added `|| (!force && isTextControl(document.activeElement))` to the early-return guard before dispatching `focusPrompt`.\n\nBoth are purely *additional anti-focus-stealing guards* \u2014 B removed nothing and added no focus-restoration logic.\n\n**C (#14142, merge `2789f85a330d`)** fixes issue #14139 (chat prompt loses focus after OS window deactivation/reactivation, sidebar + \"Open in Tab\"). It adds an entirely new mechanism: a host-side latch (`prompt-focus.ts`, new file) watching `vscode.window.onDidChangeWindowState`, a `createHold` in `utils/focus.ts`, and `restoreInput` handling in `PromptInput.tsx`. **None of C's files overlap with B's** (verified via `show --stat` on both merges and `diff --stat f0db1f2dd2 8e7ce28c8b85`).\n\n**Key evidence against regression:**\n1. Issue #14139 explicitly frames the behavior as a *long-standing* VS Code limitation: \"This is a long-standing VS Code rough edge (see microsoft/vscode#12081)... an extension cannot [patch the workbench], so it has to restore focus itself.\" The reporter never claims it worked before.\n2. The reporter explicitly distinguishes the request from B: \"I am aware of #964, #8872 and #13531, which removed autofocus... This request is the opposite case.\" The link to B is a cross-reference mention, not a regression claim.\n3. Code verification: pre-B, the main chat webview (`webview-ui/src`) had **no** window-focus restoration mechanism at all \u2014 the only `window.addEventListener(\"focus\", ...)` was `vscode.tsx`'s `reportFocus`, which merely posts `webviewFocusChanged` to the extension; `KiloProvider` had no `onDidChangeWindowState` handling (grep at `f0db1f2dd2` confirmed). So the behavior never worked in the main chat.\n4. The one pre-B window-focus restoration path (Agent Manager: `onWindowFocus` \u2192 `restoreFocus` \u2192 `requestChatFocus`, `AgentManagerApp.tsx:1283-1289`) is not observably changed by B: B's new guard only fires when `activeElement` is a text control; for any non-prompt text control, pre-B `preservesTextFocus` already returned early, and for the prompt textarea itself the pre-B `focus()` call was already a no-op (it already held focus). The issue doesn't concern Agent Manager anyway, and C doesn't touch that code.\n5. Timeline: the reporter used v7.6.2, released 2026-09-10 (`3d04228b6a`), i.e., *after* B's merge \u2014 yet still describes the gap as long-standing and the opposite of B's fix.\n\nC neither extends B's repair (opposite direction: restoring focus vs. preventing stealing), nor repairs a defect in B's code (B's files untouched), nor reports anything B broke.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.02, \"incomplete_generalization\": 0.07, \"other_defect_in_B\": 0.02, \"unrelated\": 0.89}, \"broken_behavior\": \"\", \"reason\": \"B (PR #13531, merge 8e7ce28c8b85, 2026-08-28) generalized A's focus-stealing fix by adding two extra early-return guards: in QuestionDock.tsx, `if (!document.hasFocus()) return` became `if (!document.hasFocus() || isTextControl(document.activeElement)) return` before focusing a question option; in agent-manager/focus.ts createChatFocus, `if (preservesTextFocus(document.activeElement)) return` became `if (preservesTextFocus(document.activeElement) || (!force && isTextControl(document.activeElement))) return` before dispatching the focusPrompt event. `git show --stat 8e7ce28c8b85` and `git diff --stat f0db1f2dd2 8e7ce28c8b85` confirm B's only source changes are those two files (plus tests/changeset); B removed no code and added no focus-restoration logic.\\n\\nC (PR #14142, merge 2789f85a330d, 2026-09-15) fixes issue #14139: the chat prompt in the main webview (Secondary Side Bar and 'Open in Tab') does not regain focus after the OS window is deactivated and reactivated. C adds a brand-new mechanism: packages/kilo-vscode/src/kilo-provider/prompt-focus.ts (new file: createLatch/watchRestore on vscode.window.onDidChangeWindowState), a createHold helper in webview-ui/src/utils/focus.ts, restoreInput action handling and hold.claim/release in PromptInput.tsx, and wiring in KiloProvider.ts. `git show --stat 2789f85a330d` shows zero file overlap with B's changed files.\\n\\nWhy not a regression: (1) Issue #14139 states the behavior is a long-standing limitation, not something B broke: 'This is a long-standing VS Code rough edge (see microsoft/vscode#12081)... Cursor is a fork and can patch the workbench layer; an extension cannot, so it has to restore focus itself.' The reporter never claims focus restoration ever worked. (2) The reporter explicitly distances the request from B: 'I am aware of #964, #8872 and #13531, which removed autofocus because it interrupted users who were working in the editor or terminal. This request is the opposite case: restoring focus to the element that already had it before the window was deactivated.' The B-C link is therefore an accidental cross-reference (signal b_xref_issue via issue 14139 mentioning #13531 by number). (3) Code check (git grep at f0db1f2dd2, B's parent): the main chat webview had no window-focus restoration before B \u2014 the only window 'focus' listener in webview-ui/src was vscode.tsx's reportFocus, which only posts webviewFocusChanged to the extension for bookkeeping; KiloProvider.ts had no onDidChangeWindowState usage (only connection-service.ts did, for the CLI backend). So prompt focus after window reactivation never worked in the main chat, before or after B. (4) The one pre-B window-focus restoration path (Agent Manager: AgentManagerApp.tsx:1283-1289 onWindowFocus -> restoreFocus -> requestChatFocus) is not observably altered by B: B's added guard only triggers when document.activeElement is a text control; for non-prompt text controls the pre-B preservesTextFocus check (isTextControl && !prompt-input class) already returned early, and when activeElement is the prompt textarea itself the pre-B textarea.focus() call was a no-op because the element already held focus. The issue does not concern Agent Manager, and C does not modify agent-manager/focus.ts or QuestionDock.tsx. (5) Timeline: the reporter used Kilo Code 7.6.2, released 2026-09-10 (commit 3d04228b6a 'release: v7.6.2'), after B's 2026-08-28 merge, yet still frames the gap as long-standing and the opposite of B's fix.\\n\\nWhy not incomplete_generalization: C does not extend B's repair (the anti-focus-stealing guards) to more call sites or providers; it builds entirely new focus-restoration machinery in files B never touched, addressing the opposite behavior (restoring focus rather than preventing stealing). Why not other_defect_in_B: C fixes no defect in code B added or changed \u2014 B's two source files are untouched by C's diff. Hence unrelated: C is a new feature/fix for a pre-existing VS Code webview limitation, linked to B only because the issue mentions B's PR number.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 94.3,
+ "tokens": {
+  "input": 481010,
+  "output": 3985,
+  "reasoning": 15805
+ },
+ "n_tool_calls": 19,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/Kilo-Org__kilocode__B13531__PR14142/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show --stat 8e7ce28c8b85'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show --stat 2789f85a330d'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show f0db1f2dd2:packages/kilo-vscode/webview-ui/agent-manager/focus.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \"createChatFocus\" -e \"focusPrompt\" f0db1f2dd2 -- packages/kilo-vscode/webview-ui/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \"createChatFocus\" -e \"createPromptFocus\" f0db1f2dd2 -- packages/kilo-vscode'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \"addEventListener(\\\\\"focus\\\\\"\" -e \"addEventListener(\\'focus\\'\" -e \"onDidChangeWindowState\" f0db1f2dd2 -- packages/kilo-vscode'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show f0db1f2dd2:packages/kilo-vscode/webview-ui/src/context/vscode.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \"onWindowFocus\" -e \"requestChatFocus\" f0db1f2dd2 -- packages/kilo-vscode/webview-ui/agent-manager/AgentManagerApp.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show f0db1f2dd2:packages/kilo-vscode/webview-ui/agent-manager/AgentManagerApp.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -B 3 -A 12 -e \"onWindowFocus\" f0db1f2dd2 -- packages/kilo-vscode/webview-ui/agent-manager/terminal/TerminalTab.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -B 4 -A 10 -e \"const onWindowFocus\" f0db1f2dd2 -- packages/kilo-vscode/webview-ui/agent-manager/AgentManagerApp.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show f0db1f2dd2:packages/kilo-vscode/webview-ui/src/utils/focus.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -B 5 -A 25 -e \"const onFocusPrompt\" f0db1f2dd2 -- packages/kilo-vscode/webview-ui/src/components/chat/PromptInput.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \"\\\\\"version\\\\\"\" f0db1f2dd2 -- packages/kilo-vscode/package.json'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" log --oneline -n 8 f0db1f2dd2 -- packages/kilo-vscode/package.json'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" log --all --oneline --date=short --pretty=\"%h %ad %s\" -n 12 --grep \"7.6.2\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show 2789f85a330d:.changeset/restore-prompt-window-focus.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" diff --stat f0db1f2dd2 8e7ce28c8b85'}"
+  }
+ ],
+ "error": null
+}

@@ -1,0 +1,138 @@
+{
+ "pair": "QwenLM__qwen-code__B5107__PR9436",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.08,
+   "incomplete_generalization": 0.17,
+   "other_defect_in_B": 0.07,
+   "unrelated": 0.68
+  },
+  "broken_behavior": "",
+  "reason": "What B changed: B (#5107, commit 5b3d7f7055a4, 2026-06-14; single parent 77acfd8ce1, so `git show 5b3d7f7055a4` is B's full diff) generalized A's (#4622) converter-level orphan-tool-call cleanup: it created packages/core/src/core/toolCallIdUtils.ts (normalizeModelToolCallIds, which suffixes cross-turn reused ids with '__qwen_dup_N' and drops same-turn duplicate ids via rawIdsInCurrentTurn), applied it at stream ingestion in geminiChat.ts, added in-batch dedupe only (dedupeToolCallsById in agent-core.ts and ACP Session.ts, dedupeRequestsByCallId in coreToolScheduler.ts, a seenBatchCallIds filter in nonInteractiveCli.ts), duplicate-id guards in the OpenAI converter (processContent emitted ids sets; cleanOrphanedToolCalls survivingToolCallIds), plus streaming-parser and speculation pairing fixes. B added NO cross-round suppression of calls based on provider id; its stated design was to treat cross-turn reused raw ids as new local calls and execute them under suffixed ids. What C changes: C (#9436, 4b77a6e472, 2026-08-19) replaces the id-only membership test of the 'duplicate provider tool-call guard' with an (id + sha256(name, canonical args) fingerprint) replay test at four entry points, adds GeminiChat.getHistoryToolCallFingerprints, moves getToolCallRepeatKey to a leaf module, and extends the synthetic duplicate message. C's commit message states: 'The duplicate provider tool-call guard (#5038/#5657) keyed on the id alone, so models whose ids are only unique within a single response \u2014 e.g. Kimi emits {name}_{index} and the index can restart at 0 on any round \u2014 had fresh calls misclassified as replays: the second collision got a synthetic duplicate error and the third tripped the circuit breaker, killing every turn by round three.' Attribution evidence (git): `git log -S handledProviderToolCallIds` lists exactly three commits \u2014 d0a3cd65ba (#5038, 2026-06-19, introduces the guard), 7bd7eaa30d (#5657, 2026-06-25, adds findRepeatedDuplicateProviderToolCall breaker), 4b77a6e472 (C); B is not among them and predates both. `git show d0a3cd65ba` shows #5038 was built on top of B's file (its toolCallIdUtils.ts hunk context shows B's normalizeModelToolCallIds/DUPLICATE_ID_SUFFIX; #5038 adds the PROVIDER_TOOL_CALL_ID symbol and getProviderToolCallId) and that the pre-guard code at the TUI entry point was a bare `scheduleToolCalls(toolCallRequests, signal)` \u2014 i.e., before #5038 every request executed. C's design doc (docs/design/2026-08-19-duplicate-provider-toolcall-id-guard.md, read via `git show 4b77a6e472:docs/design/...`) says 'Related: issue #5014, PR #5038 (first-level suppression), PR #5657 (repeated-duplicate circuit breaker)' and never mentions #5107. Why not regression: the behaviour C repairs \u2014 fresh calls that reuse a provider id with different args executing normally \u2014 worked before B (no guard existed anywhere) AND still worked immediately after B's merge, because the id-only guard did not exist until #5038 landed five days later (2026-06-19 vs B's 2026-06-14) and the breaker until #5657 (2026-06-25). It broke because of #5038's id-only matching and #5657's breaker, not because of B's change; C's own description, commit message and design doc all name #5038/#5657 as the cause, and C's design doc even treats B's normalization as working infrastructure ('it executes under the suffixed unique id that normalizeModelToolCallIds already assigns (__qwen_dup_N)'; 'The same-response duplicate drop inside normalizeModelToolCallIds (rawIdsInCurrentTurn) is unchanged'). The Yin et al. test ('worked before B, broken after B, because of B') fails on both the timing and the causal limb. Why not other_defect_in_B: C does not fix a defect in code B added or changed \u2014 the defective id-only matching is #5038/#5657 code; C only adds new functions into B's toolCallIdUtils.ts file without altering B's functions, and its one adjacent touch of B's scheduler line (wrapping dedupeRequestsByCallId output in structuredClone of args) protects C's own new fingerprint mechanism from the executor's pre-existing in-place PATH_ARG_KEYS rewriting, not a defect in B's dedupe; C's main changes (useGeminiStream.ts, turn.ts) are in files B never touched. Why not incomplete_generalization: C does not extend B's repair \u2014 the replay-suppression feature C refines is not part of B's change; B's normalization/dedupe/cleanup already handled the different-args collision case correctly at B's merge (suffix and execute), and C's different-args execution path restores that behaviour while keeping #5038's exact-replay protection ('unchanged #5014 suppression and #5657 breaker behavior'). Label choice: within the four-label taxonomy this leaves unrelated \u2014 C concerns a different feature (the #5014 replay guard) introduced after B; B's change is neither broken, extended, nor defective with respect to C. The [c_trace] link is subsystem/file-level (C lands in a file B created and relies on B's suffixed ids as infrastructure), but there is no causal B\u2192C relationship. Residual ambiguity: a reviewer could view the whole duplicate-tool-call-id workstream (B's normalization + #5038's guard + C's fingerprinting) as one repair thread and label C incomplete_generalization; that requires treating #5038's guard as 'B's repair', which the authorship dates and commits contradict.",
+  "need_review_again": true,
+  "review_note": "The factual findings are verified in git (the id-only guard was introduced by #5038 on 2026-06-19 and the breaker by #5657 on 2026-06-25, both after B's 2026-06-14 merge; C's own commit message and design doc attribute the defect to #5038/#5657), so the regression rejection is solid. The uncertainty is taxonomy-level: 'unrelated' vs 'incomplete_generalization'. A reviewer should check (1) whether the study's pipeline ever grouped #5038/#5657 with B (input.md does not \u2014 B is solely #5107), and (2) whether the taxonomy has (or should have) a category for 'C fixes a regression introduced by a third PR in the same subsystem', which would be more precise than 'unrelated' here, since C is not wholly disconnected from B's area \u2014 it builds on B's suffixed-id mechanism \u2014 but repairs nothing of B's."
+ },
+ "final_text": "I now have all the evidence needed. Let me verify one final detail \u2014 that B's `toolCallIdUtils.ts` was indeed created by B and that C's design doc positions B's normalization as pre-existing working infrastructure (already confirmed above). Let me summarize the findings:\n\n**Timeline established from git:**\n1. **#4176** (`6b0e75816a`, 2026-05-21, *before* B): introduced `getHistoryFunctionResponseIds()` in geminiChat.ts \u2014 for the tool_use\u2194tool_result invariant, not execution suppression.\n2. **A** (#4622, 2026-05-31): converter-level adjacent tool results fix.\n3. **B** (#5107, `5b3d7f7055a4`, 2026-06-14, single parent `77acfd8ce1`): created `toolCallIdUtils.ts` (`normalizeModelToolCallIds` with `__qwen_dup_N` suffixing, same-turn drops), applied it at stream ingestion in geminiChat.ts, added **in-batch** dedupe only (`dedupeToolCallsById` in agent-core.ts/Session.ts, `dedupeRequestsByCallId` in coreToolScheduler.ts, `seenBatchCallIds` in nonInteractiveCli.ts), converter guards, streaming parser + speculation pairing. **No cross-round provider-id suppression.** B never touched `useGeminiStream.ts` or `turn.ts`.\n4. **#5038** (`d0a3cd65ba`, 2026-06-19, **5 days after B**): introduced the id-only `handledProviderToolCallIds` guard (built on top of B's file \u2014 its diff context shows B's `normalizeModelToolCallIds`), adding the `PROVIDER_TOOL_CALL_ID` symbol + `getProviderToolCallId`. Pre-guard code was a bare `scheduleToolCalls(toolCallRequests, signal)`.\n5. **#5657** (`7bd7eaa30d`, 2026-06-25, **11 days after B**): added the circuit breaker `findRepeatedDuplicateProviderToolCall`.\n6. **C** (#9436, `4b77a6e472`, 2026-08-19): fingerprint-aware replay detection.\n\nC's own commit message: *\"The duplicate provider tool-call guard (#5038/#5657) keyed on the id alone, so models whose ids are only unique within a single response \u2014 e.g. Kimi emits {name}_{index}... \u2014 had fresh calls misclassified as replays.\"* C's design doc (`docs/design/2026-08-19-duplicate-provider-toolcall-id-guard.md`): *\"Related: issue #5014, PR #5038 (first-level suppression), PR #5657 (repeated-duplicate circuit breaker)\"* \u2014 and it treats B's normalization as working infrastructure: colliding calls *\"execute under the suffixed unique id that `normalizeModelToolCallIds` already assigns\"*, with the same-response drop inside it *\"unchanged\"*. `git log -S handledProviderToolCallIds` lists exactly #5038, #5657, C \u2014 never B.\n\nThe behaviour C repairs (fresh calls reusing a provider id with different args executing) worked before B **and immediately after B's merge** \u2014 the guard that broke it did not exist until #5038 landed after B. So this is not a regression of B; C repairs a defect introduced by two later, third-party PRs.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.08, \"incomplete_generalization\": 0.17, \"other_defect_in_B\": 0.07, \"unrelated\": 0.68}, \"broken_behavior\": \"\", \"reason\": \"What B changed: B (#5107, commit 5b3d7f7055a4, 2026-06-14; single parent 77acfd8ce1, so `git show 5b3d7f7055a4` is B's full diff) generalized A's (#4622) converter-level orphan-tool-call cleanup: it created packages/core/src/core/toolCallIdUtils.ts (normalizeModelToolCallIds, which suffixes cross-turn reused ids with '__qwen_dup_N' and drops same-turn duplicate ids via rawIdsInCurrentTurn), applied it at stream ingestion in geminiChat.ts, added in-batch dedupe only (dedupeToolCallsById in agent-core.ts and ACP Session.ts, dedupeRequestsByCallId in coreToolScheduler.ts, a seenBatchCallIds filter in nonInteractiveCli.ts), duplicate-id guards in the OpenAI converter (processContent emitted ids sets; cleanOrphanedToolCalls survivingToolCallIds), plus streaming-parser and speculation pairing fixes. B added NO cross-round suppression of calls based on provider id; its stated design was to treat cross-turn reused raw ids as new local calls and execute them under suffixed ids. What C changes: C (#9436, 4b77a6e472, 2026-08-19) replaces the id-only membership test of the 'duplicate provider tool-call guard' with an (id + sha256(name, canonical args) fingerprint) replay test at four entry points, adds GeminiChat.getHistoryToolCallFingerprints, moves getToolCallRepeatKey to a leaf module, and extends the synthetic duplicate message. C's commit message states: 'The duplicate provider tool-call guard (#5038/#5657) keyed on the id alone, so models whose ids are only unique within a single response \u2014 e.g. Kimi emits {name}_{index} and the index can restart at 0 on any round \u2014 had fresh calls misclassified as replays: the second collision got a synthetic duplicate error and the third tripped the circuit breaker, killing every turn by round three.' Attribution evidence (git): `git log -S handledProviderToolCallIds` lists exactly three commits \u2014 d0a3cd65ba (#5038, 2026-06-19, introduces the guard), 7bd7eaa30d (#5657, 2026-06-25, adds findRepeatedDuplicateProviderToolCall breaker), 4b77a6e472 (C); B is not among them and predates both. `git show d0a3cd65ba` shows #5038 was built on top of B's file (its toolCallIdUtils.ts hunk context shows B's normalizeModelToolCallIds/DUPLICATE_ID_SUFFIX; #5038 adds the PROVIDER_TOOL_CALL_ID symbol and getProviderToolCallId) and that the pre-guard code at the TUI entry point was a bare `scheduleToolCalls(toolCallRequests, signal)` \u2014 i.e., before #5038 every request executed. C's design doc (docs/design/2026-08-19-duplicate-provider-toolcall-id-guard.md, read via `git show 4b77a6e472:docs/design/...`) says 'Related: issue #5014, PR #5038 (first-level suppression), PR #5657 (repeated-duplicate circuit breaker)' and never mentions #5107. Why not regression: the behaviour C repairs \u2014 fresh calls that reuse a provider id with different args executing normally \u2014 worked before B (no guard existed anywhere) AND still worked immediately after B's merge, because the id-only guard did not exist until #5038 landed five days later (2026-06-19 vs B's 2026-06-14) and the breaker until #5657 (2026-06-25). It broke because of #5038's id-only matching and #5657's breaker, not because of B's change; C's own description, commit message and design doc all name #5038/#5657 as the cause, and C's design doc even treats B's normalization as working infrastructure ('it executes under the suffixed unique id that normalizeModelToolCallIds already assigns (__qwen_dup_N)'; 'The same-response duplicate drop inside normalizeModelToolCallIds (rawIdsInCurrentTurn) is unchanged'). The Yin et al. test ('worked before B, broken after B, because of B') fails on both the timing and the causal limb. Why not other_defect_in_B: C does not fix a defect in code B added or changed \u2014 the defective id-only matching is #5038/#5657 code; C only adds new functions into B's toolCallIdUtils.ts file without altering B's functions, and its one adjacent touch of B's scheduler line (wrapping dedupeRequestsByCallId output in structuredClone of args) protects C's own new fingerprint mechanism from the executor's pre-existing in-place PATH_ARG_KEYS rewriting, not a defect in B's dedupe; C's main changes (useGeminiStream.ts, turn.ts) are in files B never touched. Why not incomplete_generalization: C does not extend B's repair \u2014 the replay-suppression feature C refines is not part of B's change; B's normalization/dedupe/cleanup already handled the different-args collision case correctly at B's merge (suffix and execute), and C's different-args execution path restores that behaviour while keeping #5038's exact-replay protection ('unchanged #5014 suppression and #5657 breaker behavior'). Label choice: within the four-label taxonomy this leaves unrelated \u2014 C concerns a different feature (the #5014 replay guard) introduced after B; B's change is neither broken, extended, nor defective with respect to C. The [c_trace] link is subsystem/file-level (C lands in a file B created and relies on B's suffixed ids as infrastructure), but there is no causal B\u2192C relationship. Residual ambiguity: a reviewer could view the whole duplicate-tool-call-id workstream (B's normalization + #5038's guard + C's fingerprinting) as one repair thread and label C incomplete_generalization; that requires treating #5038's guard as 'B's repair', which the authorship dates and commits contradict.\", \"need_review_again\": true, \"review_note\": \"The factual findings are verified in git (the id-only guard was introduced by #5038 on 2026-06-19 and the breaker by #5657 on 2026-06-25, both after B's 2026-06-14 merge; C's own commit message and design doc attribute the defect to #5038/#5657), so the regression rejection is solid. The uncertainty is taxonomy-level: 'unrelated' vs 'incomplete_generalization'. A reviewer should check (1) whether the study's pipeline ever grouped #5038/#5657 with B (input.md does not \u2014 B is solely #5107), and (2) whether the taxonomy has (or should have) a category for 'C fixes a regression introduced by a third PR in the same subsystem', which would be more precise than 'unrelated' here, since C is not wholly disconnected from B's area \u2014 it builds on B's suffixed-id mechanism \u2014 but repairs nothing of B's.\"}",
+ "seconds": 401.9,
+ "tokens": {
+  "input": 519302,
+  "output": 5072,
+  "reasoning": 44362
+ },
+ "n_tool_calls": 22,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B5107__PR9436/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B5107__PR9436/input.md', 'offset': 1188, 'limit': 900}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 3 5b3d7f7055a4'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 10 -S findRepeatedDuplicateProviderToolCall -- packages/core/src/core/turn.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 10 -S getHistoryFunctionResponseIds -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 10 -S handledProviderToolCallIds'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log -1 --format=\"%P\" 5b3d7f7055a4'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log -1 --format=\"%h %ci %s\" d0a3cd65ba'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log -1 --format=\"%h %ci %s\" 7bd7eaa30d'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log -1 --format=\"%h %ci %s\" 6b0e75816a'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log -1 --format=\"%h %ci %s\" 5b3d7f7055a4'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 7bd7eaa30d'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 5b3d7f7055a4'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat d0a3cd65ba'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d0a3cd65ba -- packages/core/src/core/toolCallIdUtils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d0a3cd65ba -- packages/cli/src/ui/hooks/useGeminiStream.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 5b3d7f7055a4 -- packages/core/src/agents/runtime/agent-core.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 5b3d7f7055a4 -- packages/core/src/core/coreToolScheduler.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" ls-tree 4b77a6e472 docs/design/'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 4b77a6e472'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 4b77a6e472:docs/design/2026-08-19-duplicate-provider-toolcall-id-guard.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 5b3d7f7055a4 -- packages/core/src/core/geminiChat.ts'}"
+  }
+ ],
+ "error": null
+}

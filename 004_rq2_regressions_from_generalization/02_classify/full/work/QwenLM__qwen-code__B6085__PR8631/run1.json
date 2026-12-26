@@ -1,0 +1,93 @@
+{
+ "pair": "QwenLM__qwen-code__B6085__PR8631",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.82,
+   "incomplete_generalization": 0.03,
+   "other_defect_in_B": 0.1,
+   "unrelated": 0.05
+  },
+  "broken_behavior": "ACP daemon (qwen serve) sessions running a batch of more than 3 Agent tool calls (e.g. a /review fan-out of 10-15 agents). Before B: concurrent Agent batches ran at up to QWEN_CODE_MAX_TOOL_CONCURRENCY (default 10) in parallel - behaviour explicitly established by #3463 'run ACP Agent tool calls concurrently' (2026-04-24). After B, because of B's invalid-params guard inside runBounded (Math.min(configuredMaxConcurrency, DAEMON_INVALID_TOOL_PARAMS_THRESHOLD) plus a serial prefix running the first 3 calls of any batch >3 one at a time), fan-outs ran almost serially: first 3 agents one at a time, remainder 3 at a time; C measured the first fan-out wave at 85 minutes vs ~33 minutes with 1-3 agents concurrently running instead of 10.",
+  "reason": "B (#6085, merge 6c36ac2e0ccb, 2026-07-01) was a hardening follow-up to A (#6076) that added an invalid-tool-params loop defense to the ACP daemon's concurrent-batch runner. In packages/cli/src/acp-integration/session/Session.ts, runBounded gained (a) maxConcurrency = toolLoopState ? Math.min(configuredMaxConcurrency, DAEMON_INVALID_TOOL_PARAMS_THRESHOLD) : configuredMaxConcurrency, clamping concurrent Agent batches to 3, and (b) a serial prefix that ran the first 3 calls of any concurrent batch larger than 3 strictly one at a time (input.md G+ hunk around line 3974/4005 of B's merge).\n\nEvidence that this broke behaviour that worked before B: git grep at cf6323bfb5 (B's first parent) shows runBounded used maxConcurrency = parsePositiveIntegerEnv('QWEN_CODE_MAX_TOOL_CONCURRENCY', 10) with no clamp and no serial prefix (git grep -n -B6 -A30 'const maxConcurrency = parsePositiveIntegerEnv' cf6323bfb5 -- .../Session.ts, lines 3928-3964). git log -S 'runBounded' shows the concurrent ACP Agent runner was introduced by d75c13aae0 'fix(cli): run ACP Agent tool calls concurrently (#2516) (#3463)' (Fri Apr 24 2026), a dedicated fix two months before B. So full-concurrency fan-outs in the daemon worked before B and were degraded by B's new guard.\n\nC (#8631, merge b40719a8bb53, 2026-08-07) removes exactly that clamp and serial prefix for agent-only batches and states the damage in its body: 'the runner for concurrent batches forced the first three calls of any batch larger than the invalid-params threshold to run one at a time, then clamped the remaining calls to concurrency 3', with measurements 'first fan-out wave took 85 minutes where the slowest single agent needed ~30' and 'Agents concurrently running: 1-3' before vs 10 after; its test plan pins that 'a 5-agent fan-out must reach all five execute() bodies before any result resolves (the old serial prefix deadlocks this test)'. I verified in the clone that Math.min and onStopAfterLoopDetected are absent from Session.ts at b40719a8bb53 and present at 6c36ac2e0ccb, and that shouldHaltOnTurnToolCallCap is used there. This satisfies 'worked before B, broken after B, because of B'.\n\nC's second change (adaptive per-turn tool-call cap mirroring core's LoopDetectionService, plus the global-duplicate detector gated on model.skipLoopDetection) is NOT attributable to B: the unconditional 100-call cap was introduced by A (#6076) - git grep at cf6323bfb5 shows DAEMON_TURN_TOOL_CALL_CAP = 100 with an unconditional check at line 262, and B's merge still had the identical unconditional check (line 266, DAEMON_TURN_TOOL_CALL_CAP); C's diff shows an intermediate PR between B and C switched it to config.getMaxToolCallsPerTurn() but still unconditionally. Core's adaptive cap is a separate later effort (docs/design/2026-07-17-adaptive-tool-call-cap.md). That part is alignment, not a B regression; but since C also repairs a behaviour B broke, rule 5 points to regression.\n\nRejected labels: incomplete_generalization - C does not extend B's repair to new situations; it removes/relaxes B's defense because it was misapplied to agent batches. other_defect_in_B - that label requires the broken behaviour never to have worked before B, but concurrent ACP Agent execution was explicitly fixed by #3463 in April 2026 and the pre-B code ran at configured concurrency, so it did work before B. unrelated - C directly targets and removes code B added, and C's body describes the degradation as caused by that code.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "## Summary of analysis\n\n**B (#6085, merged 2026-07-01)** \u2014 in `runBounded` (inside `runToolCalls` in `packages/cli/src/acp-integration/session/Session.ts`) added an invalid-params-loop defense for concurrent (Agent) batches:\n- `maxConcurrency = toolLoopState ? Math.min(configuredMaxConcurrency, DAEMON_INVALID_TOOL_PARAMS_THRESHOLD) : configuredMaxConcurrency` (clamps concurrency to 3), and\n- a serial prefix running the first 3 calls of any batch > 3 one at a time (`startIndex = DAEMON_INVALID_TOOL_PARAMS_THRESHOLD`).\n\nVerified in the clone:\n- At B's merge `6c36ac2e0ccb`: `Math.min` at line 3974 and the prefix at lines 4005\u20134007 exist.\n- At B's first parent `cf6323bfb5`: `runBounded` used `maxConcurrency = parsePositiveIntegerEnv('QWEN_CODE_MAX_TOOL_CONCURRENCY', 10)` with no clamp and no serial prefix (`git grep -n -B6 -A30` context confirmed).\n- Concurrent ACP Agent execution was itself a dedicated prior fix: `d75c13aae0 fix(cli): run ACP Agent tool calls concurrently (#2516) (#3463)`, 2026-04-24 \u2014 two months before B. So full-concurrency fan-outs in the daemon demonstrably worked before B.\n\n**C (#8631, merged 2026-08-07)** removes exactly that clamp/prefix for agent-only batches (verified: `Math.min` and `onStopAfterLoopDetected` are gone at `b40719a8bb53`), citing measured damage: \"the first three agents ran one at a time, then the rest three at a time\", first fan-out wave 85 min vs ~33 min, \"Agents concurrently running: 1\u20133\" before vs 10 after. This restores behaviour that worked before B.\n\nC's second half (adaptive per-turn tool-call cap mirroring core) is **not** attributable to B: the unconditional 100-call cap was introduced by A (#6076, `DAEMON_TURN_TOOL_CALL_CAP = 100` present at `cf6323bfb5` and unchanged at B's merge); core's adaptive cap came later (design doc dated 2026-07-17). That part is alignment, not a B regression \u2014 but per rule 5, C repairing B-caused broken behaviour makes the pair a `regression`.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.82, \"incomplete_generalization\": 0.03, \"other_defect_in_B\": 0.10, \"unrelated\": 0.05}, \"broken_behavior\": \"ACP daemon (qwen serve) sessions running a batch of more than 3 Agent tool calls (e.g. a /review fan-out of 10-15 agents). Before B: concurrent Agent batches ran at up to QWEN_CODE_MAX_TOOL_CONCURRENCY (default 10) in parallel - behaviour explicitly established by #3463 'run ACP Agent tool calls concurrently' (2026-04-24). After B, because of B's invalid-params guard inside runBounded (Math.min(configuredMaxConcurrency, DAEMON_INVALID_TOOL_PARAMS_THRESHOLD) plus a serial prefix running the first 3 calls of any batch >3 one at a time), fan-outs ran almost serially: first 3 agents one at a time, remainder 3 at a time; C measured the first fan-out wave at 85 minutes vs ~33 minutes with 1-3 agents concurrently running instead of 10.\", \"reason\": \"B (#6085, merge 6c36ac2e0ccb, 2026-07-01) was a hardening follow-up to A (#6076) that added an invalid-tool-params loop defense to the ACP daemon's concurrent-batch runner. In packages/cli/src/acp-integration/session/Session.ts, runBounded gained (a) maxConcurrency = toolLoopState ? Math.min(configuredMaxConcurrency, DAEMON_INVALID_TOOL_PARAMS_THRESHOLD) : configuredMaxConcurrency, clamping concurrent Agent batches to 3, and (b) a serial prefix that ran the first 3 calls of any concurrent batch larger than 3 strictly one at a time (input.md G+ hunk around line 3974/4005 of B's merge).\\n\\nEvidence that this broke behaviour that worked before B: git grep at cf6323bfb5 (B's first parent) shows runBounded used maxConcurrency = parsePositiveIntegerEnv('QWEN_CODE_MAX_TOOL_CONCURRENCY', 10) with no clamp and no serial prefix (git grep -n -B6 -A30 'const maxConcurrency = parsePositiveIntegerEnv' cf6323bfb5 -- .../Session.ts, lines 3928-3964). git log -S 'runBounded' shows the concurrent ACP Agent runner was introduced by d75c13aae0 'fix(cli): run ACP Agent tool calls concurrently (#2516) (#3463)' (Fri Apr 24 2026), a dedicated fix two months before B. So full-concurrency fan-outs in the daemon worked before B and were degraded by B's new guard.\\n\\nC (#8631, merge b40719a8bb53, 2026-08-07) removes exactly that clamp and serial prefix for agent-only batches and states the damage in its body: 'the runner for concurrent batches forced the first three calls of any batch larger than the invalid-params threshold to run one at a time, then clamped the remaining calls to concurrency 3', with measurements 'first fan-out wave took 85 minutes where the slowest single agent needed ~30' and 'Agents concurrently running: 1-3' before vs 10 after; its test plan pins that 'a 5-agent fan-out must reach all five execute() bodies before any result resolves (the old serial prefix deadlocks this test)'. I verified in the clone that Math.min and onStopAfterLoopDetected are absent from Session.ts at b40719a8bb53 and present at 6c36ac2e0ccb, and that shouldHaltOnTurnToolCallCap is used there. This satisfies 'worked before B, broken after B, because of B'.\\n\\nC's second change (adaptive per-turn tool-call cap mirroring core's LoopDetectionService, plus the global-duplicate detector gated on model.skipLoopDetection) is NOT attributable to B: the unconditional 100-call cap was introduced by A (#6076) - git grep at cf6323bfb5 shows DAEMON_TURN_TOOL_CALL_CAP = 100 with an unconditional check at line 262, and B's merge still had the identical unconditional check (line 266, DAEMON_TURN_TOOL_CALL_CAP); C's diff shows an intermediate PR between B and C switched it to config.getMaxToolCallsPerTurn() but still unconditionally. Core's adaptive cap is a separate later effort (docs/design/2026-07-17-adaptive-tool-call-cap.md). That part is alignment, not a B regression; but since C also repairs a behaviour B broke, rule 5 points to regression.\\n\\nRejected labels: incomplete_generalization - C does not extend B's repair to new situations; it removes/relaxes B's defense because it was misapplied to agent batches. other_defect_in_B - that label requires the broken behaviour never to have worked before B, but concurrent ACP Agent execution was explicitly fixed by #3463 in April 2026 and the pre-B code ran at configured concurrency, so it did work before B. unrelated - C directly targets and removes code B added, and C's body describes the degradation as caused by that code.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 130.0,
+ "tokens": {
+  "input": 341058,
+  "output": 3050,
+  "reasoning": 12951
+ },
+ "n_tool_calls": 13,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': 'input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': 'input.md', 'offset': 1292}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 5 6c36ac2e0ccb'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 3 b40719a8bb53'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"Math.min\" -e \"DAEMON_INVALID_TOOL_PARAMS_THRESHOLD\" 6c36ac2e0ccb -- packages/cli/src/acp-integration/session/Session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"Math.min\" -e \"DAEMON_INVALID_TOOL_PARAMS_THRESHOLD\" -e \"maxConcurrency\" cf6323bfb5 -- packages/cli/src/acp-integration/session/Ses"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 8 -S \"runBounded\" cf6323bfb5 -- packages/cli/src/acp-integration/session/Session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log -n 1 --format=\"%h %ad %s\" d75c13aae0'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 6 -A 30 -e \"const maxConcurrency = parsePositiveIntegerEnv\" cf6323bfb5 -- packages/cli/src/acp-integration/session/Session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"Math.min\" -e \"getMaxToolCallsPerTurn\" -e \"DAEMON_TURN_TOOL_CALL_CAP\" 6c36ac2e0ccb -- packages/cli/src/acp-integration/session/Sess"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 4 -A 12 -e \"calls.length > DAEMON_INVALID_TOOL_PARAMS_THRESHOLD\" 6c36ac2e0ccb -- packages/cli/src/acp-integration/session/Session.t"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"Math.min\" -e \"shouldHaltOnTurnToolCallCap\" -e \"onStopAfterLoopDetected\" b40719a8bb53 -- packages/cli/src/acp-integration/session/S"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"DAEMON_TURN_TOOL_CALL_CAP\" -e \"getMaxToolCallsPerTurn\" cf6323bfb5 -- packages/cli/src/acp-integration/session/Session.ts'}"
+  }
+ ],
+ "error": null
+}

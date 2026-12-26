@@ -1,0 +1,123 @@
+{
+ "pair": "anomalyco__opencode__B31005__PR33266",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.05,
+   "incomplete_generalization": 0.05,
+   "other_defect_in_B": 0.1,
+   "unrelated": 0.8
+  },
+  "broken_behavior": "",
+  "reason": "B (#31005, squash commit 820c984d47, merged 2026-06-05) generalized context-overflow handling: it moved the overflow regex list from packages/opencode/src/provider/error.ts into isContextOverflow/isContextOverflowFailure in packages/llm, added V2 overflow recovery in packages/core/src/session/runner/llm.ts (withholding a context-overflow provider-error event while the assistant has not started, running SessionCompaction.compactAfterOverflow, then die(continueAfterOverflowCompaction) to re-run the turn), and changed packages/core/src/session/runner/publish-llm-event.ts so the assistant step starts lazily (removed startAssistant() from the \"step-start\" case; \"step-finish\" and startToolInput now call startAssistant(); added hasAssistantStarted). C (#33266, commit 49593c1ec4, merged 2026-06-21) 'settle interrupted assistant steps' does three things: (1) in llm.ts, when a provider turn is interrupted and publisher.hasActiveAssistant() is true, publish Step.Failed('Provider turn interrupted'); (2) centralize failure publication in a new publisher.failAssistant with an assistantFailed guard and assistantActive tracking (C's own body: 'centralize V2 assistant failure publication while preserving raw provider failure behavior'); (3) in to-llm-message.ts, filter empty text/reasoning parts and omit assistant messages with no meaningful content ('omit empty projected assistant artifacts from V2 model history'). None of this repairs a behaviour B broke. Evidence: (a) B's diff of llm.ts (git show 820c984d47 -- packages/core/src/session/runner/llm.ts) does not touch the interruption-handling block at all; git grep at B's parent c814f84c87 shows the identical block at lines 269-284 ('Tool execution interrupted', Cause.hasInterrupts checks). (b) git grep -e 'Step.Failed' c814f84c87 -- packages/core/src shows Step.Failed was published from exactly two sites before B: llm.ts:261 (the llmFailure path) and publish-llm-event.ts:395 (the provider-error case); neither fires on interruption, so an interrupted assistant step was already left unsettled (Step.Started with no Step.Ended/Step.Failed) before B. (c) The test verifyPartialFlushOnInterruption, which pins this behaviour, was introduced by 76ee87ead8 (#30632, git log -S shows it reachable from c814f84c87), was not modified by B (B's session-runner.test.ts diff adds only overflow-recovery tests), and C's only change to it is ADDING the expectations 'finish: \"error\", error: {type: \"unknown\", message: \"Provider turn interrupted\"}' - i.e. the unsettled behaviour was the established pre-B behaviour and C changes it. (d) The 'Tool execution failed' block visible as context in C's diff was added between B and C by eb9a683b40 (#31171, git log -S 'Tool execution failed' 820c984d47..49593c1ec4), not by B. (e) C's inline-block refactor targets Step.Failed publication lines that existed verbatim before B (shown as context in B's diff, unchanged by it); the only B-added line there (const llmFailure = failure instanceof LLMError ? failure : undefined) is kept as context by C. (f) to-llm-message.ts was never changed by B (absent from B's --stat); empty assistant messages from content-less provider-errors (Step.Started via startAssistant then Step.Failed) existed before B, and C's own new interrupt-failure path also creates such empty messages (failAssistant starts the assistant), which the new filter then hides - so the filter addresses pre-existing plus C-internal situations. (g) B's lazy assistant start strictly reduced dangling-step risk compared with pre-B (step-start no longer started the assistant), so B did not widen the gap C closes. Rejections: regression - the behaviour C repairs (interrupted assistant steps never settled; empty artifacts projected into history) is identical before and after B, so nothing that worked before B fails after B; no B-introduced double-Step.Failed path exists either (overflow withholding publishes at most one failure; the llmFailure path is guarded by !hasProviderError). incomplete_generalization - C does not extend B's overflow recovery to any new provider, call site or error type; overflow code is untouched by C. other_defect_in_B - C fixes no defect in code B added (withholding, compactAfterOverflow, turn transitions, hasAssistantStarted, lazy start are all left intact by C); the overlaps are adjacent refactoring and new behaviour in blocks that predate B. The link to B is therefore only topical/spatial (c_trace, lines_of_B=1: C's diff overlaps a region B rewrote around), which fits 'unrelated' (coincidental same-file overlap plus refactoring).",
+  "need_review_again": true,
+  "review_note": "The 'unrelated' call rests on my git reading rather than any statement in C: I verified via B's diff and git grep at c814f84c87 that the interruption block and the two pre-B Step.Failed publish sites are unchanged by B, and that C's test update adds the new expectations. A reviewer should sanity-check the boundary with other_defect_in_B: C builds on B's new lazy-start structure (hasActiveAssistant sits on top of B's hasAssistantStarted / step-start change), so one could argue C is a follow-up refinement of B's assistant-step lifecycle; however C repairs no defect in any line B added, and the interrupted-step gap demonstrably predates B. Also worth a glance: the empty-artifact filter partly handles messages created by C's own new 'Provider turn interrupted' path, which is internal to C and not a B issue."
+ },
+ "final_text": "All evidence is gathered. Let me summarize my analysis:\n\n**B (#31005, 820c984d47)** generalized overflow detection into `@opencode-ai/llm` (`isContextOverflow`), added V2 context-overflow recovery (withholding overflow provider-errors before the assistant starts, `compactAfterOverflow`, turn transitions), and made assistant-step start lazy (removed `startAssistant()` from `\"step-start\"`).\n\n**C (#33266, 49593c1ec4)** \"settle interrupted assistant steps\": (1) publishes `Step.Failed(\"Provider turn interrupted\")` when an interrupted turn leaves an active assistant step, (2) centralizes failure publication in `publisher.failAssistant` with a double-fail guard, (3) filters empty assistant artifacts in `to-llm-message.ts`.\n\nKey verification results:\n- B's diff leaves the interruption-handling block in `runTurnAttempt` byte-identical (its hunks skip old lines 261\u2013289; grep at B's parent `c814f84c87` shows the same block at lines 269\u2013284).\n- Before B, `Step.Failed` was published from only two sites (grep at `c814f84c87`: `llm.ts:261` llmFailure path, `publish-llm-event.ts:395` provider-error case) \u2014 neither fires on interruption, so unsettled interrupted steps predate B.\n- The test `verifyPartialFlushOnInterruption` encoding that behavior was introduced by #30632 (reachable from B's parent), untouched by B, and C's only change to it is *adding* `finish: \"error\"` expectations.\n- The `settled`/\"Tool execution failed\" block visible in C's context was added by an intermediate commit `eb9a683b40` (#31171), not B.\n- `to-llm-message.ts` was never touched by B; empty assistant messages from content-less provider-errors existed before B.\n\nSo C repairs a pre-existing defect, refactors/centralizes (its own words: \"preserving raw provider failure behavior\"), and cleans up empty artifacts \u2014 nothing that worked before B is broken by B, and C fixes no defect in B's new code.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.05, \"incomplete_generalization\": 0.05, \"other_defect_in_B\": 0.1, \"unrelated\": 0.8}, \"broken_behavior\": \"\", \"reason\": \"B (#31005, squash commit 820c984d47, merged 2026-06-05) generalized context-overflow handling: it moved the overflow regex list from packages/opencode/src/provider/error.ts into isContextOverflow/isContextOverflowFailure in packages/llm, added V2 overflow recovery in packages/core/src/session/runner/llm.ts (withholding a context-overflow provider-error event while the assistant has not started, running SessionCompaction.compactAfterOverflow, then die(continueAfterOverflowCompaction) to re-run the turn), and changed packages/core/src/session/runner/publish-llm-event.ts so the assistant step starts lazily (removed startAssistant() from the \\\"step-start\\\" case; \\\"step-finish\\\" and startToolInput now call startAssistant(); added hasAssistantStarted). C (#33266, commit 49593c1ec4, merged 2026-06-21) 'settle interrupted assistant steps' does three things: (1) in llm.ts, when a provider turn is interrupted and publisher.hasActiveAssistant() is true, publish Step.Failed('Provider turn interrupted'); (2) centralize failure publication in a new publisher.failAssistant with an assistantFailed guard and assistantActive tracking (C's own body: 'centralize V2 assistant failure publication while preserving raw provider failure behavior'); (3) in to-llm-message.ts, filter empty text/reasoning parts and omit assistant messages with no meaningful content ('omit empty projected assistant artifacts from V2 model history'). None of this repairs a behaviour B broke. Evidence: (a) B's diff of llm.ts (git show 820c984d47 -- packages/core/src/session/runner/llm.ts) does not touch the interruption-handling block at all; git grep at B's parent c814f84c87 shows the identical block at lines 269-284 ('Tool execution interrupted', Cause.hasInterrupts checks). (b) git grep -e 'Step.Failed' c814f84c87 -- packages/core/src shows Step.Failed was published from exactly two sites before B: llm.ts:261 (the llmFailure path) and publish-llm-event.ts:395 (the provider-error case); neither fires on interruption, so an interrupted assistant step was already left unsettled (Step.Started with no Step.Ended/Step.Failed) before B. (c) The test verifyPartialFlushOnInterruption, which pins this behaviour, was introduced by 76ee87ead8 (#30632, git log -S shows it reachable from c814f84c87), was not modified by B (B's session-runner.test.ts diff adds only overflow-recovery tests), and C's only change to it is ADDING the expectations 'finish: \\\"error\\\", error: {type: \\\"unknown\\\", message: \\\"Provider turn interrupted\\\"}' - i.e. the unsettled behaviour was the established pre-B behaviour and C changes it. (d) The 'Tool execution failed' block visible as context in C's diff was added between B and C by eb9a683b40 (#31171, git log -S 'Tool execution failed' 820c984d47..49593c1ec4), not by B. (e) C's inline-block refactor targets Step.Failed publication lines that existed verbatim before B (shown as context in B's diff, unchanged by it); the only B-added line there (const llmFailure = failure instanceof LLMError ? failure : undefined) is kept as context by C. (f) to-llm-message.ts was never changed by B (absent from B's --stat); empty assistant messages from content-less provider-errors (Step.Started via startAssistant then Step.Failed) existed before B, and C's own new interrupt-failure path also creates such empty messages (failAssistant starts the assistant), which the new filter then hides - so the filter addresses pre-existing plus C-internal situations. (g) B's lazy assistant start strictly reduced dangling-step risk compared with pre-B (step-start no longer started the assistant), so B did not widen the gap C closes. Rejections: regression - the behaviour C repairs (interrupted assistant steps never settled; empty artifacts projected into history) is identical before and after B, so nothing that worked before B fails after B; no B-introduced double-Step.Failed path exists either (overflow withholding publishes at most one failure; the llmFailure path is guarded by !hasProviderError). incomplete_generalization - C does not extend B's overflow recovery to any new provider, call site or error type; overflow code is untouched by C. other_defect_in_B - C fixes no defect in code B added (withholding, compactAfterOverflow, turn transitions, hasAssistantStarted, lazy start are all left intact by C); the overlaps are adjacent refactoring and new behaviour in blocks that predate B. The link to B is therefore only topical/spatial (c_trace, lines_of_B=1: C's diff overlaps a region B rewrote around), which fits 'unrelated' (coincidental same-file overlap plus refactoring).\", \"need_review_again\": true, \"review_note\": \"The 'unrelated' call rests on my git reading rather than any statement in C: I verified via B's diff and git grep at c814f84c87 that the interruption block and the two pre-B Step.Failed publish sites are unchanged by B, and that C's test update adds the new expectations. A reviewer should sanity-check the boundary with other_defect_in_B: C builds on B's new lazy-start structure (hasActiveAssistant sits on top of B's hasAssistantStarted / step-start change), so one could argue C is a follow-up refinement of B's assistant-step lifecycle; however C repairs no defect in any line B added, and the interrupted-step gap demonstrably predates B. Also worth a glance: the empty-artifact filter partly handles messages created by C's own new 'Provider turn interrupted' path, which is internal to C and not a B issue.\"}",
+ "seconds": 288.4,
+ "tokens": {
+  "input": 585054,
+  "output": 3727,
+  "reasoning": 31787
+ },
+ "n_tool_calls": 19,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/anomalyco__opencode__B31005__PR33266/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -5 49593c1ec41d'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -5 820c984d475c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 820c984d47 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 820c984d47 -- packages/core/src/session/runner/publish-llm-event.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 820c984d47:packages/core/src/session/runner/publish-llm-event.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 49593c1ec4 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 49593c1ec4 -- packages/core/test/session-runner.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 49593c1ec4 -- packages/core/test/session-runner-message.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -8 49593c1ec4 -- packages/core/test/session-runner.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -S verifyPartialFlushOnInterruption 49593c1ec4 -- packages/core/test/session-runner.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 820c984d47 -- packages/core/test/session-runner.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 820c984d47 -- packages/core/src/session/runner/llm.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline 820c984d47..49593c1ec4 -- packages/core/src/session/runner/llm.ts packages/core/src/session/runner/publish-llm-event.ts packag"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"Tool execution failed\" -e \"Tool execution interrupted\" -e \"hasInterrupts\" c814f84c87 -- packages/core/src/session/runner/llm.ts'"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"Step.Failed\" c814f84c87 -- packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -S verifyPartialFlushOnInterruption c814f84c87 -- packages/core/test/session-runner.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -S \"Tool execution failed\" 820c984d47..49593c1ec4 -- packages/core/src/session/runner/llm.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 40 49593c1ec4 --grep \"recover v2 context overflow\"'}"
+  }
+ ],
+ "error": null
+}

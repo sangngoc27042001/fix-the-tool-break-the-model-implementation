@@ -1,0 +1,83 @@
+{
+ "pair": "QwenLM__qwen-code__B3735__PR4176",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.04,
+   "incomplete_generalization": 0.04,
+   "other_defect_in_B": 0.1,
+   "unrelated": 0.82
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #3735, merge 8a1ed565a6ea, 2026-05-06) generalized chat compression: it moved compaction into the chat layer so subagents auto-compact (GeminiChat.tryCompress with per-chat lastPromptTokenCount and a fail-latch, a COMPRESSED stream event, auto-compress at the start of GeminiChat.sendMessageStream), rewired GeminiClient.tryCompressChat, and rewrote ChatCompressionService (new CompressOptions-based compress signature, new findCompressSplitPoint in-flight fallback splitPointRetainingTrailingPairs, continuation-bridge injection). 'git show --stat --first-parent 8a1ed565a6ea' confirms B touched only agent-core.ts, client.ts, geminiChat.ts, turn.ts, chatCompressionService.ts and tests - no content generators.\n\nC (PR #4176, merge 6b0e75816a8f, 2026-05-21) fixes a completely different subsystem: the tool_use/tool_result invariant on stream-failure paths. Its body states the root cause: 'In anthropicContentGenerator.processStream, the functionCall chunk is yielded at content_block_stop. When the SSE drops between content_block_stop of a tool_use and the terminal message_stop... processStreamResponse's this.history.push({role:'model'}) never runs', producing history '[..., user:\"query\", user:[tool_result]]' that makes Anthropic-compatible backends 400 with 'tool_use_id ... must have a corresponding tool_use block in the previous message', wedging the session permanently. C's changes: (1) persist a partial assistant turn when the stream errors mid tool_use; (2) add repairOrphanedToolUseTurns(history) (synthesize error functionResponse for dangling model[functionCall], hoist non-adjacent real results, drop duplicates) wired into client.startChat() and chat.sendMessageStream; (3) history-based dedup in useGeminiStream.handleCompletedTools; (4) popPartialIfPushed rollback of partial pushes on retryable errors; (5) clear the partial-push marker on every history-replacement method. None of this concerns compression.\n\nWhy not regression: the behaviour C repairs worked fine (i.e., was not broken by B) - the wedge predates B entirely. Evidence: (a) C's body root-causes it to anthropicContentGenerator.processStream, a file B never touched; (b) issue #4178 (closed by C) explicitly frames the three races as holes in C-own partial-push contract: 'PR #4176 persists a partial assistant turn... This relies on a specific contract... breaks under three concrete races', and for Race A: '(This race exists pre-#4176 too: any Ctrl+Y while a normally-streamed tool is still running hits it. PR #4176 widens the trigger surface without changing the race shape.)'; (c) none of C's ~20 squashed commit messages or #4178 mention compression, #3735 or #3664; (d) the one commit that mentions compression ('clear pendingPartialAssistantTurnIndex on history replacement', noting 'Reactive compression on contextOverflow calls this.setHistory(newHistory) inside tryCompress') is C hardening C's OWN new marker field against stale indices - and I verified via 'git log -S \"Reactive compression succeeded\"' that the reactive-compression retry branch was added later by #3879 (5316edb6d8), and 'git grep \"Reactive compression\" 8a1ed565a6ea -- packages/core/src/core/geminiChat.ts' returned nothing, so that branch did not even exist in B's tree.\n\nWhy the c_trace link fired (accidental co-location): C's hunks interleave with B's added lines inside the same functions. Verified with 'git grep -n -e \"let compressionInfo\" -e \"clearPendingPartialState\" 6b0e75816a8f -- packages/core/src/core/geminiChat.ts': C's clearPendingPartialState() call sits at line 1408, immediately above B's line 'let compressionInfo: ChatCompressionInfo;' at line 1410 inside sendMessageStream. Similarly both PRs edit client.ts (B rewrote tryCompressChat; C added the startChat repair call and Retry-branch comments). Same files/functions, orthogonal concerns.\n\nRejections: regression - no statement in C or #4178 claims any behaviour that worked before B failed after B; the wedge is pre-existing in the Anthropic SSE path, and B's compression fires at send start, not mid-stream, and cannot create SSE drops. incomplete_generalization - C does not extend B's compaction repair to another provider, call site or error type; it is a different subsystem. other_defect_in_B - C fixes no defect in code B added: the marker-clearing commits protect C's own new fields (pendingPartialAssistantTurnIndex/pendingPartialAssistantRecord, both added by C) against pre-existing history-replacement methods; even the setHistory interaction is with #3879's reactive compression and concerns C's own marker, so any hypothetical defect would be in C's new code, not B's. unrelated fits: the link is same-file/same-line co-occurrence, and C's changes concern the tool_use/tool_result stream-failure invariant, not B's compression generalization.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "All evidence is in. The picture is complete and consistent:\n\n**What B did** (#3735): moved chat compaction into the chat layer so subagents auto-compact too (`GeminiChat.tryCompress`, per-chat token counter, `COMPRESSED` stream event, auto-compress at the start of `sendMessageStream`), plus the splitter rewrite in `chatCompressionService.ts`.\n\n**What C did** (#4176): fixed an unrecoverable `tool_use`/`tool_result` wedge from mid-stream SSE drops on Anthropic-compatible backends (partial assistant-turn persistence, `repairOrphanedToolUseTurns`, scheduler dedup, retry rollback). Its own issue (#4178) and commit history attribute every race to C's own partial-push feature \u2014 Race A \"exists pre-#4176 too\", and the only self-described \"regression\" inside C is a regression against C's *own* earlier commit.\n\n**Why the link fired**: C's hunks interleave with B's added lines in the same functions \u2014 verified in C's tree, `clearPendingPartialState()` (C) sits at `geminiChat.ts:1408` directly above `let compressionInfo: ChatCompressionInfo;` (B's line) at 1410. Also, the reactive-compression retry branch where C places `popPartialIfPushed()` was added by #3879 (verified via `git log -S`), not by B.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.04, \"incomplete_generalization\": 0.04, \"other_defect_in_B\": 0.10, \"unrelated\": 0.82}, \"broken_behavior\": \"\", \"reason\": \"B (PR #3735, merge 8a1ed565a6ea, 2026-05-06) generalized chat compression: it moved compaction into the chat layer so subagents auto-compact (GeminiChat.tryCompress with per-chat lastPromptTokenCount and a fail-latch, a COMPRESSED stream event, auto-compress at the start of GeminiChat.sendMessageStream), rewired GeminiClient.tryCompressChat, and rewrote ChatCompressionService (new CompressOptions-based compress signature, new findCompressSplitPoint in-flight fallback splitPointRetainingTrailingPairs, continuation-bridge injection). 'git show --stat --first-parent 8a1ed565a6ea' confirms B touched only agent-core.ts, client.ts, geminiChat.ts, turn.ts, chatCompressionService.ts and tests - no content generators.\\n\\nC (PR #4176, merge 6b0e75816a8f, 2026-05-21) fixes a completely different subsystem: the tool_use/tool_result invariant on stream-failure paths. Its body states the root cause: 'In anthropicContentGenerator.processStream, the functionCall chunk is yielded at content_block_stop. When the SSE drops between content_block_stop of a tool_use and the terminal message_stop... processStreamResponse's this.history.push({role:'model'}) never runs', producing history '[..., user:\\\"query\\\", user:[tool_result]]' that makes Anthropic-compatible backends 400 with 'tool_use_id ... must have a corresponding tool_use block in the previous message', wedging the session permanently. C's changes: (1) persist a partial assistant turn when the stream errors mid tool_use; (2) add repairOrphanedToolUseTurns(history) (synthesize error functionResponse for dangling model[functionCall], hoist non-adjacent real results, drop duplicates) wired into client.startChat() and chat.sendMessageStream; (3) history-based dedup in useGeminiStream.handleCompletedTools; (4) popPartialIfPushed rollback of partial pushes on retryable errors; (5) clear the partial-push marker on every history-replacement method. None of this concerns compression.\\n\\nWhy not regression: the behaviour C repairs worked fine (i.e., was not broken by B) - the wedge predates B entirely. Evidence: (a) C's body root-causes it to anthropicContentGenerator.processStream, a file B never touched; (b) issue #4178 (closed by C) explicitly frames the three races as holes in C-own partial-push contract: 'PR #4176 persists a partial assistant turn... This relies on a specific contract... breaks under three concrete races', and for Race A: '(This race exists pre-#4176 too: any Ctrl+Y while a normally-streamed tool is still running hits it. PR #4176 widens the trigger surface without changing the race shape.)'; (c) none of C's ~20 squashed commit messages or #4178 mention compression, #3735 or #3664; (d) the one commit that mentions compression ('clear pendingPartialAssistantTurnIndex on history replacement', noting 'Reactive compression on contextOverflow calls this.setHistory(newHistory) inside tryCompress') is C hardening C's OWN new marker field against stale indices - and I verified via 'git log -S \\\"Reactive compression succeeded\\\"' that the reactive-compression retry branch was added later by #3879 (5316edb6d8), and 'git grep \\\"Reactive compression\\\" 8a1ed565a6ea -- packages/core/src/core/geminiChat.ts' returned nothing, so that branch did not even exist in B's tree.\\n\\nWhy the c_trace link fired (accidental co-location): C's hunks interleave with B's added lines inside the same functions. Verified with 'git grep -n -e \\\"let compressionInfo\\\" -e \\\"clearPendingPartialState\\\" 6b0e75816a8f -- packages/core/src/core/geminiChat.ts': C's clearPendingPartialState() call sits at line 1408, immediately above B's line 'let compressionInfo: ChatCompressionInfo;' at line 1410 inside sendMessageStream. Similarly both PRs edit client.ts (B rewrote tryCompressChat; C added the startChat repair call and Retry-branch comments). Same files/functions, orthogonal concerns.\\n\\nRejections: regression - no statement in C or #4178 claims any behaviour that worked before B failed after B; the wedge is pre-existing in the Anthropic SSE path, and B's compression fires at send start, not mid-stream, and cannot create SSE drops. incomplete_generalization - C does not extend B's compaction repair to another provider, call site or error type; it is a different subsystem. other_defect_in_B - C fixes no defect in code B added: the marker-clearing commits protect C's own new fields (pendingPartialAssistantTurnIndex/pendingPartialAssistantRecord, both added by C) against pre-existing history-replacement methods; even the setHistory interaction is with #3879's reactive compression and concerns C's own marker, so any hypothetical defect would be in C's new code, not B's. unrelated fits: the link is same-file/same-line co-occurrence, and C's changes concern the tool_use/tool_result stream-failure invariant, not B's compression generalization.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 172.9,
+ "tokens": {
+  "input": 571023,
+  "output": 2915,
+  "reasoning": 17049
+ },
+ "n_tool_calls": 11,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B3735__PR4176/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B3735__PR4176/input.md', 'offset': 1326}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat --first-parent 8a1ed565a6ea'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat --first-parent 6b0e75816a8f'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --first-parent 8a1ed565a6ea -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"Reactive compression succeeded\" -e \"contextOverflow\" 8a1ed565a6ea^1 -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 5 6b0e75816a8f -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"Reactive compression\" -e \"tryCompress\" 8a1ed565a6ea -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 5 -S \"Reactive compression succeeded\" 6b0e75816a8f -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"let compressionInfo\" -e \"clearPendingPartialState();\" 6b0e75816a8f -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"let compressionInfo\" -e \"clearPendingPartialState\" 6b0e75816a8f -- packages/core/src/core/geminiChat.ts'}"
+  }
+ ],
+ "error": null
+}

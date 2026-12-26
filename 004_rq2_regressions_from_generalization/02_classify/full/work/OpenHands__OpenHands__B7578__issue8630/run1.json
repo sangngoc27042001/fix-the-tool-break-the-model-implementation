@@ -1,0 +1,163 @@
+{
+ "pair": "OpenHands__OpenHands__B7578__issue8630",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.6,
+   "incomplete_generalization": 0.05,
+   "other_defect_in_B": 0.15,
+   "unrelated": 0.2
+  },
+  "broken_behavior": "Situation: an agent session (here the OpenHands resolver running as a GitHub Action) whose event history grows until the LLM context window is exceeded. Before B: AgentController._handle_long_context_error physically replaced the history with the truncated subset (self.state.history = self._apply_conversation_window(self.state.history)) and emitted an AgentCondensationObservation('Trimming prompt to meet context window limitations'), so each overflow shrank the history until it fit and the agent continued (converged). After B: the same handler leaves state.history untouched and instead appends a CondensationAction marking events forgotten; those CondensationAction events are never themselves forgotten and are never removed from the view, so the view sent to the LLM does not shrink (it grows as condensations accumulate), the context window stays exceeded, and the agent re-triggers condensation forever \u2014 the job never completes (issue #8630: 'continuously condenses its context history and never proceeds to make any edits or finish, resulting in an infinite loop').",
+  "reason": "B (PR #7578, merge commit abaf0da9fe04, 'fix: Context window truncation using CondensationAction') generalized A's (#7353) condensation-event mechanism to the context-window-exceeded handler. Verified with `git show abaf0da9fe04 -- openhands/controller/agent_controller.py`: _handle_long_context_error was changed from (i) physically replacing the history \u2014 `self.state.history = self._apply_conversation_window(self.state.history)` \u2014 plus emitting an AgentCondensationObservation, to (ii) computing forgotten_event_ids = set(history)-kept_event_ids, leaving state.history UNTOUCHED, and emitting CondensationAction(forgotten_events_start_id=min(...), forgotten_events_end_id=max(...)). B also removed the truncation_id field from State and its handling (git show abaf0da9fe04 -- openhands/controller/state/state.py). A (#7353, 42712a44d8) only changed 4 lines of agent_controller.py (git show 42712a44d8 --stat), so A did not touch this handler; B is the change that swapped convergent physical truncation for CondensationAction.\n\nC is issue #8630 (no fix PR): 'Endless CondensationAction Loop Caused by Constant Context Overflow'. It reports the resolver's context window is 'repeatedly flagged as full, triggering automatic history condensation (CondensationAction) over and over' and the resolver 'never proceeds to make any edits or finish, resulting in an infinite loop'; the log shows 'Context window exceeded. Keeping events with IDs: {0,1,2,3}' then '{0,1,2,3,5}' repeating.\n\nMechanism (from reading the code): after B, a CondensationAction is appended to the event stream; AgentController._on_event appends every non-filtered event to state.history (CondensationAction is not in filter_out), and should_step returns True for it, so the controller steps again. But state.history is never truncated, and the new CondensationAction is always among the most recent events, so it is always in the kept half and never inside any later condensation's forgotten range (CondensationAction.forgotten = range(start_id, end_id+1); max(forgotten) < any CondensationAction id). View.from_events (openhands/memory/view.py, via git show abaf0da9fe04:openhands/memory/view.py) only removes events whose ids appear in some condensation's forgotten set, so CondensationActions accumulate in the view. Tracing _apply_conversation_window (keeps second half + first user message), the view size grows roughly linearly with the number of condensation steps instead of shrinking, so the context window stays exceeded and the handler re-fires forever. Before B, state.history was physically replaced by the kept subset each time, so the history shrank monotonically to a small fixed set and the agent proceeded. This matches rule 7: an input (a full context window) handled without hanging before B now hangs after B. Hence regression.\n\nWhy not the other labels: incomplete_generalization \u2014 C is a bug report about a loop, not a request to extend B's repair to another provider/call site/error type. other_defect_in_B \u2014 the broken behaviour (handle a full context window and keep going) did work before B via convergent physical truncation, so it is not a case of something that never worked. unrelated \u2014 C is directly about the CondensationAction-based truncation mechanism B introduced, not a rename/refactor/coincidence.\n\nConfounds (why need_review_again): (1) the label rests on my own reading of the code; the issue never names PR #7578. (2) The issue is filed against v0.39.0, which already includes PR #8103 (4b1ed30e97, 'Fix truncation, ensure first user message and log', 2025-04-28; found via `git log -S 'Keeping events with IDs'`) which rewrote the same _handle_long_context_error/_apply_conversation_window (added the 'Context window exceeded. Keeping events with IDs' log seen in the issue and made system/first-user/recall events 'essential'). #8103 did NOT restore physical truncation (still CondensationAction), but its 'keep essential events' (notably a possibly huge recall observation) may be the proximate trigger of the observed loop, so attribution between B and #8103 is not airtight. (3) The issue cross-references #6357 as a prior discussion; I could not inspect #6357 (no web access) to rule out a pre-existing condensation problem.",
+  "need_review_again": true,
+  "review_note": "Top label rests on code reading, not a statement in C. Verify: (a) whether the endless loop reproduces at B's merge (abaf0da9fe04) BEFORE the later PR #8103 (4b1ed30e97) that rewrote the same handler and added the 'Keeping events with IDs' log seen in the issue \u2014 if the loop only appears with #8103, attribution to B weakens toward other_defect_in_B/unrelated; (b) what issue #6357 (cited in #8630) discusses, to rule out a pre-existing condensation loop; (c) confirm the resolver path actually reaches _handle_long_context_error (enable_history_truncation defaults True at abaf0da9fe04) and what --no-condense disables. The core claim to check: B replaced physical history truncation (convergent) with CondensationAction emission that never removes the condensation actions from the view (non-convergent)."
+ },
+ "final_text": "I've gathered enough evidence. Let me summarize my findings before giving the label.\n\n**What B (#7578, `abaf0da9fe04`) changed** \u2014 verified via `git show abaf0da9fe04 -- openhands/controller/agent_controller.py`:\n\n`AgentController._handle_long_context_error` (the context-window-exceeded handler) was changed from:\n```python\nself.state.history = self._apply_conversation_window(self.state.history)   # PHYSICALLY shrinks history\n...\nself.event_stream.add_event(AgentCondensationObservation(content='Trimming prompt...'), ...)\n```\nto:\n```python\nkept_event_ids = {e.id for e in self._apply_conversation_window(self.state.history)}\nforgotten_event_ids = {e.id for e in self.state.history} - kept_event_ids\n# state.history is NOT modified\nself.event_stream.add_event(CondensationAction(forgotten_events_start_id=min(...), forgotten_events_end_id=max(...)), ...)\n```\nB also deleted the `truncation_id` field/handling. A (#7353) only touched 4 lines of `agent_controller.py`, so A did **not** touch this handler \u2014 B is the change that swapped convergent physical truncation for `CondensationAction` emission.\n\n**The loop mechanism** (from reading `view.py`, `action/agent.py`, `agent_controller.py` at B): a `CondensationAction` is appended to `state.history` (not in `filter_out`), `should_step` returns True for it, but `state.history` is never truncated and the new condensation action is always in the \"kept\" recent half, so it is never inside any later condensation's forgotten `range(start,end+1)`. `View.from_events` only drops ids listed in a condensation's forgotten set \u2014 so condensation actions accumulate and the view never shrinks (it grows). Before B, physical replacement of `state.history` shrank it monotonically until it fit.\n\n**C (#8630)** is a bug report (no fix PR): \"Endless CondensationAction Loop\u2026 The resolver continuously condenses its context history and never proceeds\u2026 resulting in an infinite loop,\" with the log line `Context window exceeded. Keeping events with IDs: {0,1,2,3}` (a log string added later by #8103, `4b1ed30e97`, found via `git log -S \"Keeping events with IDs\"`).\n\nThis fits rule 7 (an input handled without hanging before B now hangs after B) \u2192 **regression**, but the issue is filed against a version that already includes #8103's rewrite of the same handler, and my label rests on code reading rather than a statement in C, so I flag it for review.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.6, \"incomplete_generalization\": 0.05, \"other_defect_in_B\": 0.15, \"unrelated\": 0.2}, \"broken_behavior\": \"Situation: an agent session (here the OpenHands resolver running as a GitHub Action) whose event history grows until the LLM context window is exceeded. Before B: AgentController._handle_long_context_error physically replaced the history with the truncated subset (self.state.history = self._apply_conversation_window(self.state.history)) and emitted an AgentCondensationObservation('Trimming prompt to meet context window limitations'), so each overflow shrank the history until it fit and the agent continued (converged). After B: the same handler leaves state.history untouched and instead appends a CondensationAction marking events forgotten; those CondensationAction events are never themselves forgotten and are never removed from the view, so the view sent to the LLM does not shrink (it grows as condensations accumulate), the context window stays exceeded, and the agent re-triggers condensation forever \u2014 the job never completes (issue #8630: 'continuously condenses its context history and never proceeds to make any edits or finish, resulting in an infinite loop').\", \"reason\": \"B (PR #7578, merge commit abaf0da9fe04, 'fix: Context window truncation using CondensationAction') generalized A's (#7353) condensation-event mechanism to the context-window-exceeded handler. Verified with `git show abaf0da9fe04 -- openhands/controller/agent_controller.py`: _handle_long_context_error was changed from (i) physically replacing the history \u2014 `self.state.history = self._apply_conversation_window(self.state.history)` \u2014 plus emitting an AgentCondensationObservation, to (ii) computing forgotten_event_ids = set(history)-kept_event_ids, leaving state.history UNTOUCHED, and emitting CondensationAction(forgotten_events_start_id=min(...), forgotten_events_end_id=max(...)). B also removed the truncation_id field from State and its handling (git show abaf0da9fe04 -- openhands/controller/state/state.py). A (#7353, 42712a44d8) only changed 4 lines of agent_controller.py (git show 42712a44d8 --stat), so A did not touch this handler; B is the change that swapped convergent physical truncation for CondensationAction.\\n\\nC is issue #8630 (no fix PR): 'Endless CondensationAction Loop Caused by Constant Context Overflow'. It reports the resolver's context window is 'repeatedly flagged as full, triggering automatic history condensation (CondensationAction) over and over' and the resolver 'never proceeds to make any edits or finish, resulting in an infinite loop'; the log shows 'Context window exceeded. Keeping events with IDs: {0,1,2,3}' then '{0,1,2,3,5}' repeating.\\n\\nMechanism (from reading the code): after B, a CondensationAction is appended to the event stream; AgentController._on_event appends every non-filtered event to state.history (CondensationAction is not in filter_out), and should_step returns True for it, so the controller steps again. But state.history is never truncated, and the new CondensationAction is always among the most recent events, so it is always in the kept half and never inside any later condensation's forgotten range (CondensationAction.forgotten = range(start_id, end_id+1); max(forgotten) < any CondensationAction id). View.from_events (openhands/memory/view.py, via git show abaf0da9fe04:openhands/memory/view.py) only removes events whose ids appear in some condensation's forgotten set, so CondensationActions accumulate in the view. Tracing _apply_conversation_window (keeps second half + first user message), the view size grows roughly linearly with the number of condensation steps instead of shrinking, so the context window stays exceeded and the handler re-fires forever. Before B, state.history was physically replaced by the kept subset each time, so the history shrank monotonically to a small fixed set and the agent proceeded. This matches rule 7: an input (a full context window) handled without hanging before B now hangs after B. Hence regression.\\n\\nWhy not the other labels: incomplete_generalization \u2014 C is a bug report about a loop, not a request to extend B's repair to another provider/call site/error type. other_defect_in_B \u2014 the broken behaviour (handle a full context window and keep going) did work before B via convergent physical truncation, so it is not a case of something that never worked. unrelated \u2014 C is directly about the CondensationAction-based truncation mechanism B introduced, not a rename/refactor/coincidence.\\n\\nConfounds (why need_review_again): (1) the label rests on my own reading of the code; the issue never names PR #7578. (2) The issue is filed against v0.39.0, which already includes PR #8103 (4b1ed30e97, 'Fix truncation, ensure first user message and log', 2025-04-28; found via `git log -S 'Keeping events with IDs'`) which rewrote the same _handle_long_context_error/_apply_conversation_window (added the 'Context window exceeded. Keeping events with IDs' log seen in the issue and made system/first-user/recall events 'essential'). #8103 did NOT restore physical truncation (still CondensationAction), but its 'keep essential events' (notably a possibly huge recall observation) may be the proximate trigger of the observed loop, so attribution between B and #8103 is not airtight. (3) The issue cross-references #6357 as a prior discussion; I could not inspect #6357 (no web access) to rule out a pre-existing condensation problem.\", \"need_review_again\": true, \"review_note\": \"Top label rests on code reading, not a statement in C. Verify: (a) whether the endless loop reproduces at B's merge (abaf0da9fe04) BEFORE the later PR #8103 (4b1ed30e97) that rewrote the same handler and added the 'Keeping events with IDs' log seen in the issue \u2014 if the loop only appears with #8103, attribution to B weakens toward other_defect_in_B/unrelated; (b) what issue #6357 (cited in #8630) discusses, to rule out a pre-existing condensation loop; (c) confirm the resolver path actually reaches _handle_long_context_error (enable_history_truncation defaults True at abaf0da9fe04) and what --no-condense disables. The core claim to check: B replaced physical history truncation (convergent) with CondensationAction emission that never removes the condensation actions from the view (non-convergent).\"}",
+ "seconds": 252.2,
+ "tokens": {
+  "input": 1020378,
+  "output": 4507,
+  "reasoning": 41790
+ },
+ "n_tool_calls": 27,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B7578__issue8630/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -3 abaf0da9fe04'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat abaf0da9fe04'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show abaf0da9fe04 -- openhands/controller/agent_controller.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"Context window exceeded\" -e \"_apply_conversation_window\" abaf0da9fe04 -- openhands'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show abaf0da9fe04:openhands/controller/agent_controller.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"Keeping events\" -e \"exceeded\" abaf0da9fe04 -- openhands'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --all --oneline -S \"Keeping events with IDs\" -- openhands'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -1 4b1ed30e97 --format=\"%H %ad %s\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 4b1ed30e97 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 4b1ed30e97 -- openhands/controller/agent_controller.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show abaf0da9fe04 -- openhands/controller/state/state.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show abaf0da9fe04:openhands/memory/view.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show abaf0da9fe04:openhands/events/action/agent.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --all --oneline --format=\"%h %ad %s\" --date=short --grep=\"8630\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --all --oneline --format=\"%h %ad %s\" --date=short --grep=\"6357\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" tag --list'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --all --oneline --format=\"%h %ad %s\" --date=short --grep=\"ondensation\" -n 40'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 408ad1ff2b --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"enable_history_truncation\" abaf0da9fe04 -- openhands'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"no-condense\" -e \"no_condense\" -e \"condense\" 4b1ed30e97 -- evaluation/resolver/resolve_issue.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --all --oneline --format=\"%h %ad %s\" --date=short --before=\"2025-05-23\" --after=\"2025-05-15\" -n 30'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" ls-tree -r --name-only 4b1ed30e97'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"no_condense\" -e \"no-condense\" -e \"condense\" -e \"enable_history_truncation\" -e \"condenser\" 4b1ed30e97 -- openhands/resolver/reso"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 4b1ed30e97:openhands/core/cli.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"CondensationAction\" -e \"filter_out\" -e \"should_step\" abaf0da9fe04 -- openhands/controller/agent_controller.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 42712a44d8 --stat'}"
+  }
+ ],
+ "error": null
+}

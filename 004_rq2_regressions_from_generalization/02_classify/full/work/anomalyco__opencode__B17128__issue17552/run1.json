@@ -1,0 +1,183 @@
+{
+ "pair": "anomalyco__opencode__B17128__issue17552",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "incomplete_generalization",
+  "p": {
+   "regression": 0.15,
+   "incomplete_generalization": 0.6,
+   "other_defect_in_B": 0.2,
+   "unrelated": 0.05
+  },
+  "broken_behavior": "",
+  "reason": "B = PR #17128 (squash-merged as a776a3ee12d3, 2026-03-12, single file packages/opencode/src/provider/provider.ts), titled 'fix: non openai azure models that use completions endpoints'. Verified via `git show a776a3ee12d3 -- packages/opencode/src/provider/provider.ts` and `git show a776a3ee12d3^1:packages/opencode/src/provider/provider.ts`: for the azure and azure-cognitive-services custom loaders B only prepended `if (useLanguageModel(sdk)) return sdk.languageModel(modelID)` to getModel (useLanguageModel = sdk.responses === undefined && sdk.chat === undefined) and added an AZURE_RESOURCE_NAME vars-loader used to substitute ${AZURE_RESOURCE_NAME} in baseURL. The default routing was NOT changed: without the user-set `useCompletionUrls` option, getModel still returns sdk.responses(modelID). `git grep useCompletionUrls` at B and at B^1 shows the flag is only ever read in provider.ts and never set anywhere in the repo (it was introduced by #2528/d0519be0d0 in Oct 2025, where azure previously always used responses). C = issue #17552 (opened 2026-03-15, CLOSED, no fix PR; `git log --all --grep 17552` finds no commit): non-OpenAI Azure models (deepseek-r1, mistral-large-2411, phi-4, llama-4-scout, kimi-k2.5, cohere-command-a) hang because the azure loader 'always end up[s] calling sdk.responses(modelID)': useLanguageModel() is false because @ai-sdk/azure exposes both .responses and .chat, and no Azure model sets useCompletionUrls; non-OpenAI models don't support the Responses API. The reporter asks for copilot-like behavior (default to sdk.chat, use responses only for GPT-5+) and explicitly frames the report relative to B: 'Related: #17128 fixed the case where sdk.responses is undefined, but here it exists - the model just doesn't support it.' Regression test: for the reported scenario the code path is identical before and after B (no useCompletionUrls -> sdk.responses(modelID) in both versions; the else-branch predates B, dating to #2528 and earlier), so the hang existed before B and B broke nothing that worked; the issue claims no behaviour changed at B's merge. Rejected 'other_defect_in_B': the defective routing (`else return sdk.responses(modelID)`) is code B did not add or change - B's added guard is inert for the bundled azure SDK - so the defect is not in B's new/changed code; residual ambiguity is that B's PR body was not collected, so if its title is read as claiming to fix exactly #17552's scenario, one could argue 'B's own repair not working as intended for its target', but the diff shows B's actual azure changes were the useLanguageModel guard and config-based AZURE_RESOURCE_NAME resolution, which #17552 does not touch. Rejected 'unrelated': C is directly about the azure loader in the same file/function B modified and explicitly discusses #17128's behaviour. Later history supports a durable gap rather than a regression: v1 kept gating on useCompletionUrls (selectAzureLanguageModel, #25721/c1f607d206) until packages/opencode was removed (44b6938b2a), and the real fix 'route completions-shaped Azure catalog models to chat' (#53395/0c11c8fc2f, Oct 2026) landed in the v2 codebase.",
+  "need_review_again": true,
+  "review_note": "Two points are uncertain. (1) B's PR #17128 body was not collected; its exact intended target is inferred from the title ('non openai azure models that use completions endpoints') and the diff. If the maintainer's intent was specifically to make non-OpenAI Azure models work without useCompletionUrls, then #17552 could be read as 'B's repair not working as intended for its target' (other_defect_in_B) instead of an uncovered situation (incomplete_generalization). A reviewer should check the PR discussion. (2) The conclusion that nothing regressed rests on my reading that the pre-B and post-B routing for non-OpenAI Azure models is identical (verified via git show of the commit diff and of provider.ts at a776a3ee12d3^1); a reviewer should confirm no intermediate change between 2026-03-12 and the issue date altered azure routing, and that the reporter's setup did not involve a config-only resourceName (B's new AZURE_RESOURCE_NAME substitution could in principle turn an immediate bad-URL error into a reached-endpoint hang for such users, though the issue attributes the hang to the responses-vs-chat routing and says nothing about resourceName)."
+ },
+ "final_text": "I have gathered enough evidence. Let me summarize my verification steps before giving the label.\n\n**What I verified with git:**\n\n1. **B's full diff** (`git show a776a3ee12d3 -- packages/opencode/src/provider/provider.ts`, single squash-merged commit, 1 file): For the `azure` and `azure-cognitive-services` custom loaders, B only **prepended** `if (useLanguageModel(sdk)) return sdk.languageModel(modelID)` to `getModel`, and added an `AZURE_RESOURCE_NAME` vars-loader for `${VAR}` substitution in baseURL. The routing core was untouched:\n   - Before B: `if (options?.[\"useCompletionUrls\"]) return sdk.chat(modelID) else return sdk.responses(modelID)`\n   - After B: same branch, plus a guard that is **false** for the bundled `@ai-sdk/azure` (it exposes both `.responses` and `.chat`).\n\n2. **Pre-B state** (`git show a776a3ee12d3^1:packages/opencode/src/provider/provider.ts`): identical `else \u2192 sdk.responses(modelID)` branch; `getLanguage` passes `provider.options` into `getModel`; `useCompletionUrls` is only ever read, never set anywhere in the repo (`git grep useCompletionUrls a776a3ee12d3` \u2192 only the two reads in provider.ts; it was introduced by #2528 `d0519be0d0` in Oct 2025, where azure previously *always* used responses).\n\n3. **C**: issue #17552 has no closing PR and no commit references it (`git log --all --grep 17552` empty). The reporter's own diagnosis quotes the post-B code and says: *\"Related: #17128 fixed the case where `sdk.responses` is undefined, but here it exists \u2014 the model just doesn't support it\"* \u2014 explicitly framing the report as a situation B did **not** cover, not a break B caused. Later history confirms the gap persisted (v1 still gated on `useCompletionUrls` via `selectAzureLanguageModel` from #25721 until the package was removed; the real fix, \"route completions-shaped Azure catalog models to chat\", is #53395 in the v2 codebase, months later).\n\n**Conclusion:** For the reported scenario (Azure + deepseek/mistral/etc., no `useCompletionUrls`), the code path is byte-for-byte the same before and after B \u2014 `sdk.responses(modelID)` \u2014 so the hang predates B. B broke nothing that worked; C reports a situation B's Azure generalization did not cover (SDK exposes `.responses`, but the model doesn't support the Responses API; the fix would default to chat by model capability, like the copilot loader). Main residual ambiguity: B's PR body was not collected, so its exact intended target is inferred from title/diff; a reading of the title as targeting exactly this scenario would suggest `other_defect_in_B` instead.\n\n{\"label\": \"incomplete_generalization\", \"p\": {\"regression\": 0.15, \"incomplete_generalization\": 0.6, \"other_defect_in_B\": 0.2, \"unrelated\": 0.05}, \"broken_behavior\": \"\", \"reason\": \"B = PR #17128 (squash-merged as a776a3ee12d3, 2026-03-12, single file packages/opencode/src/provider/provider.ts), titled 'fix: non openai azure models that use completions endpoints'. Verified via `git show a776a3ee12d3 -- packages/opencode/src/provider/provider.ts` and `git show a776a3ee12d3^1:packages/opencode/src/provider/provider.ts`: for the azure and azure-cognitive-services custom loaders B only prepended `if (useLanguageModel(sdk)) return sdk.languageModel(modelID)` to getModel (useLanguageModel = sdk.responses === undefined && sdk.chat === undefined) and added an AZURE_RESOURCE_NAME vars-loader used to substitute ${AZURE_RESOURCE_NAME} in baseURL. The default routing was NOT changed: without the user-set `useCompletionUrls` option, getModel still returns sdk.responses(modelID). `git grep useCompletionUrls` at B and at B^1 shows the flag is only ever read in provider.ts and never set anywhere in the repo (it was introduced by #2528/d0519be0d0 in Oct 2025, where azure previously always used responses). C = issue #17552 (opened 2026-03-15, CLOSED, no fix PR; `git log --all --grep 17552` finds no commit): non-OpenAI Azure models (deepseek-r1, mistral-large-2411, phi-4, llama-4-scout, kimi-k2.5, cohere-command-a) hang because the azure loader 'always end up[s] calling sdk.responses(modelID)': useLanguageModel() is false because @ai-sdk/azure exposes both .responses and .chat, and no Azure model sets useCompletionUrls; non-OpenAI models don't support the Responses API. The reporter asks for copilot-like behavior (default to sdk.chat, use responses only for GPT-5+) and explicitly frames the report relative to B: 'Related: #17128 fixed the case where sdk.responses is undefined, but here it exists - the model just doesn't support it.' Regression test: for the reported scenario the code path is identical before and after B (no useCompletionUrls -> sdk.responses(modelID) in both versions; the else-branch predates B, dating to #2528 and earlier), so the hang existed before B and B broke nothing that worked; the issue claims no behaviour changed at B's merge. Rejected 'other_defect_in_B': the defective routing (`else return sdk.responses(modelID)`) is code B did not add or change - B's added guard is inert for the bundled azure SDK - so the defect is not in B's new/changed code; residual ambiguity is that B's PR body was not collected, so if its title is read as claiming to fix exactly #17552's scenario, one could argue 'B's own repair not working as intended for its target', but the diff shows B's actual azure changes were the useLanguageModel guard and config-based AZURE_RESOURCE_NAME resolution, which #17552 does not touch. Rejected 'unrelated': C is directly about the azure loader in the same file/function B modified and explicitly discusses #17128's behaviour. Later history supports a durable gap rather than a regression: v1 kept gating on useCompletionUrls (selectAzureLanguageModel, #25721/c1f607d206) until packages/opencode was removed (44b6938b2a), and the real fix 'route completions-shaped Azure catalog models to chat' (#53395/0c11c8fc2f, Oct 2026) landed in the v2 codebase.\", \"need_review_again\": true, \"review_note\": \"Two points are uncertain. (1) B's PR #17128 body was not collected; its exact intended target is inferred from the title ('non openai azure models that use completions endpoints') and the diff. If the maintainer's intent was specifically to make non-OpenAI Azure models work without useCompletionUrls, then #17552 could be read as 'B's repair not working as intended for its target' (other_defect_in_B) instead of an uncovered situation (incomplete_generalization). A reviewer should check the PR discussion. (2) The conclusion that nothing regressed rests on my reading that the pre-B and post-B routing for non-OpenAI Azure models is identical (verified via git show of the commit diff and of provider.ts at a776a3ee12d3^1); a reviewer should confirm no intermediate change between 2026-03-12 and the issue date altered azure routing, and that the reporter's setup did not involve a config-only resourceName (B's new AZURE_RESOURCE_NAME substitution could in principle turn an immediate bad-URL error into a reached-endpoint hang for such users, though the issue attributes the hang to the responses-vs-chat routing and says nothing about resourceName).\"}",
+ "seconds": 266.4,
+ "tokens": {
+  "input": 1120927,
+  "output": 4541,
+  "reasoning": 28414
+ },
+ "n_tool_calls": 31,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/anomalyco__opencode__B17128__issue17552/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show a776a3ee12d3 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline --grep 17552'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show a776a3ee12d3 -- packages/opencode/src/provider/provider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e useCompletionUrls a776a3ee12d3 -- packages/opencode/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e useCompletionUrls a776a3ee12d3^1 -- packages/opencode/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline -S useCompletionUrls -- packages/opencode/src/provider/provider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e modelLoaders a776a3ee12d3 -- packages/opencode/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show d0519be0d0 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show d0519be0d0 -- packages/opencode/src/provider/provider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline -S useLanguageModel -- packages/opencode/src/provider/provider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log -1 --oneline --all'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline -i --grep=azure -n 30'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show c1f607d206 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e useCompletionUrls -e useLanguageModel 047feabfee -- packages/opencode/src/provider'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e useLanguageModel 047feabfee'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"azure-cognitive-services\" 047feabfee'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e AZURE_RESOURCE_NAME a776a3ee12d3 -- packages/opencode/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e AZURE_RESOURCE_NAME a776a3ee12d3^1 -- packages/opencode/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline -n 40 a776a3ee12d3..047feabfee -- packages/opencode/src/provider/provider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 0c11c8fc2f --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" cat-file -p a776a3ee12d3'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"useCompletionUrls\" -e \"responses(\" 047feabfee -- packages/core/src/plugin/provider/azure.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"openai.azure.com\" -e \"services.ai.azure.com\" a776a3ee12d3 -- packages/opencode'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 047feabfee:packages/core/src/plugin/provider/azure.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e useCompletionUrls a776a3ee12d3'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline -i --grep=\"non.openai\" -n 20'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"azure: async\" -e \"useCompletionUrls\" -e \"useLanguageModel\" 44b6938b2a^1 -- packages/opencode/src/provider/provider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"selectAzureLanguageModel\" -e \"function \" 44b6938b2a^1 -- packages/opencode/src/provider/provider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" blame -L 150,170 44b6938b2a^1 -- packages/opencode/src/provider/provider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show a776a3ee12d3^1:packages/opencode/src/provider/provider.ts'}"
+  }
+ ],
+ "error": null
+}

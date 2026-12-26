@@ -1,0 +1,83 @@
+{
+ "pair": "google-gemini__gemini-cli__B28566__issue28909",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "other_defect_in_B",
+  "p": {
+   "regression": 0.05,
+   "incomplete_generalization": 0.05,
+   "other_defect_in_B": 0.85,
+   "unrelated": 0.05
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #28566, merge commit f47d6c6f7a13) generalized A's InvalidStreamError handling by adding a new recovery mechanism in packages/core/src/core/geminiChat.ts: on a mid-stream retry after InvalidStreamError of type THINKING_ONLY_RESPONSE or NO_RESPONSE_TEXT, B appends a '[System: ...]' nudge message to config.systemInstruction ('Apply Context-Aware Retries (On-Retry Nudging) to guide the model out of silent loops'), made NO_RESPONSE_TEXT retryable for the first time (isRetryableContentError changed from 'isContentError && error.type !== NO_RESPONSE_TEXT' to 'isContentError'), and added new error types (THINKING_ONLY_RESPONSE, MAX_TOKENS_EXCEEDED, SAFETY_BLOCKED, RECITATION_BLOCKED, OTHER_BLOCKED). Evidence from 'git show f47d6c6f7a13^1:packages/core/src/core/geminiChat.ts': before B there was NO nudge/recovery code at all, NO_RESPONSE_TEXT was explicitly excluded from retries, and 'git grep InvalidStream f47d6c6f7a13^1 -- packages/core/src/core/turn.ts' shows an InvalidStreamError was simply yielded as an InvalidStream event (surfaced to the UI, handled gracefully per A #26218) with no recovery attempt. C (issue #28909) reports that this nudge mechanism \u2014 which C itself states was 'introduced in PR #28566' \u2014 fails: because systemInstruction is evaluated at the very beginning of the prompt, the nudge is placed at the absolute start of the context window and 'is completely drowned out', so the model 'remains stuck' in the empty-response loop; additionally, modifying systemInstruction breaks the prefix cache (observed cache hit dropping from ~98k to ~37k tokens on retry). C requests the nudge be injected at the END of the contents array. The follow-up commit 812f7a2bc (PR #28934, '(FIX) history rollback and retry nudge optimizations') implements exactly C's request: it removes the systemInstruction mutation and adds applyRetryNudge() which appends the nudge to the last user turn / end of contents, with the comment 'This preserves the prefix cache and ensures the nudge is directly observed by the model at the end of the context window.' Classification: the behaviour C says is broken \u2014 recovery from an empty-response loop via a nudge \u2014 never worked before B, because the mechanism did not exist before B (verified in code). The empty-response loop itself is model-side behaviour; before B the CLI simply surfaced the error without retrying. So nothing that worked before B is broken by B; instead, B's own newly added repair does not work as intended for the situation it targeted, which is the definition of other_defect_in_B. Rejected alternatives: regression \u2014 no pre-B behaviour is broken (pre-B NO_RESPONSE_TEXT was never retried, so no previously-working retry/cache behaviour regressed; the retries and cache loss C observes occur only on the new post-B retry paths); incomplete_generalization \u2014 C does not extend B's repair to new providers/call sites/situations, it reports B's repair failing in its own target situation; unrelated \u2014 C is explicitly and directly about B's new nudge code, citing PR #28566 by name. Git commands run: git diff f47d6c6f7a13^1 f47d6c6f7a13 -- packages/core/src/core/geminiChat.ts (B's changes incl. nudge block); git show f47d6c6f7a13^1:packages/core/src/core/geminiChat.ts (pre-B code: no nudge, NO_RESPONSE_TEXT excluded from retry); git grep -n -i nudge f47d6c6f7a13 (located nudge code at geminiChat.ts:806-819); git log --all --oneline --grep=nudge -i (found follow-up 812f7a2bc); git show 812f7a2bc -- packages/core/src/core/geminiChat.ts (applyRetryNudge at end of contents, matching C's request); git grep InvalidStream f47d6c6f7a13^1 -- turn.ts/useGeminiStream.ts/legacy-agent-session.ts (pre-B: error only yielded as event, no recovery).",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I now have complete evidence. Let me summarize my analysis:\n\n## Analysis\n\n**What B (#28566, merge `f47d6c6f7a13`) changed** \u2014 verified via `git diff f47d6c6f7a13^1 f47d6c6f7a13 -- packages/core/src/core/geminiChat.ts`:\n1. Added \"Context-Aware Retries (On-Retry Nudging)\": on a retry after `THINKING_ONLY_RESPONSE` or `NO_RESPONSE_TEXT`, it appends a `[System: ...]` nudge message to `config.systemInstruction`.\n2. Made `NO_RESPONSE_TEXT` retryable for the first time (`isRetryableContentError` changed from `isContentError && error.type !== 'NO_RESPONSE_TEXT'` to `isContentError`).\n3. Added new error types (`THINKING_ONLY_RESPONSE`, `MAX_TOKENS_EXCEEDED`, `SAFETY_BLOCKED`, etc.).\n\n**What existed before B** \u2014 verified via `git show f47d6c6f7a13^1:packages/core/src/core/geminiChat.ts` and a grep of pre-B `turn.ts`/`useGeminiStream.ts`: there was **no nudge or recovery mechanism at all**. `NO_RESPONSE_TEXT` was explicitly excluded from retries and surfaced as an error (handled gracefully per A #26218); `turn.ts` simply yielded an `InvalidStream` event. An empty-response loop had no recovery before B.\n\n**What C (#28909) reports**: the nudge mechanism \u2014 which C itself states was \"introduced in PR #28566\" \u2014 fails: the nudge lands at the absolute start of the context (system prompt), gets drowned out, and the model stays stuck; modifying `systemInstruction` also breaks the prefix cache (cache hit dropped ~98k \u2192 ~37k tokens). C asks for the nudge to be injected at the **end** of the contents array.\n\n**Confirmation**: follow-up commit `812f7a2bc` (PR #28934) implements exactly C's request \u2014 `applyRetryNudge()` appends the nudge to the end of contents, with the comment \"This preserves the prefix cache and ensures the nudge is directly observed by the model at the end of the context window.\"\n\n**Verdict**: The broken behaviour (nudge-based recovery failing to break the empty-response loop) never worked before B \u2014 the mechanism did not exist. This is B's own repair not working as intended for the situation it targeted \u2192 `other_defect_in_B`. Not a regression (nothing that worked before B is broken; the empty-response loop is model-side behaviour, and pre-B the CLI simply surfaced the error without retrying). Not `incomplete_generalization` (C doesn't extend B to new situations; it reports B's fix failing in its own target situation). Not `unrelated` (C is explicitly about B's new code).\n\n{\"label\": \"other_defect_in_B\", \"p\": {\"regression\": 0.05, \"incomplete_generalization\": 0.05, \"other_defect_in_B\": 0.85, \"unrelated\": 0.05}, \"broken_behavior\": \"\", \"reason\": \"B (PR #28566, merge commit f47d6c6f7a13) generalized A's InvalidStreamError handling by adding a new recovery mechanism in packages/core/src/core/geminiChat.ts: on a mid-stream retry after InvalidStreamError of type THINKING_ONLY_RESPONSE or NO_RESPONSE_TEXT, B appends a '[System: ...]' nudge message to config.systemInstruction ('Apply Context-Aware Retries (On-Retry Nudging) to guide the model out of silent loops'), made NO_RESPONSE_TEXT retryable for the first time (isRetryableContentError changed from 'isContentError && error.type !== NO_RESPONSE_TEXT' to 'isContentError'), and added new error types (THINKING_ONLY_RESPONSE, MAX_TOKENS_EXCEEDED, SAFETY_BLOCKED, RECITATION_BLOCKED, OTHER_BLOCKED). Evidence from 'git show f47d6c6f7a13^1:packages/core/src/core/geminiChat.ts': before B there was NO nudge/recovery code at all, NO_RESPONSE_TEXT was explicitly excluded from retries, and 'git grep InvalidStream f47d6c6f7a13^1 -- packages/core/src/core/turn.ts' shows an InvalidStreamError was simply yielded as an InvalidStream event (surfaced to the UI, handled gracefully per A #26218) with no recovery attempt. C (issue #28909) reports that this nudge mechanism \u2014 which C itself states was 'introduced in PR #28566' \u2014 fails: because systemInstruction is evaluated at the very beginning of the prompt, the nudge is placed at the absolute start of the context window and 'is completely drowned out', so the model 'remains stuck' in the empty-response loop; additionally, modifying systemInstruction breaks the prefix cache (observed cache hit dropping from ~98k to ~37k tokens on retry). C requests the nudge be injected at the END of the contents array. The follow-up commit 812f7a2bc (PR #28934, '(FIX) history rollback and retry nudge optimizations') implements exactly C's request: it removes the systemInstruction mutation and adds applyRetryNudge() which appends the nudge to the last user turn / end of contents, with the comment 'This preserves the prefix cache and ensures the nudge is directly observed by the model at the end of the context window.' Classification: the behaviour C says is broken \u2014 recovery from an empty-response loop via a nudge \u2014 never worked before B, because the mechanism did not exist before B (verified in code). The empty-response loop itself is model-side behaviour; before B the CLI simply surfaced the error without retrying. So nothing that worked before B is broken by B; instead, B's own newly added repair does not work as intended for the situation it targeted, which is the definition of other_defect_in_B. Rejected alternatives: regression \u2014 no pre-B behaviour is broken (pre-B NO_RESPONSE_TEXT was never retried, so no previously-working retry/cache behaviour regressed; the retries and cache loss C observes occur only on the new post-B retry paths); incomplete_generalization \u2014 C does not extend B's repair to new providers/call sites/situations, it reports B's repair failing in its own target situation; unrelated \u2014 C is explicitly and directly about B's new nudge code, citing PR #28566 by name. Git commands run: git diff f47d6c6f7a13^1 f47d6c6f7a13 -- packages/core/src/core/geminiChat.ts (B's changes incl. nudge block); git show f47d6c6f7a13^1:packages/core/src/core/geminiChat.ts (pre-B code: no nudge, NO_RESPONSE_TEXT excluded from retry); git grep -n -i nudge f47d6c6f7a13 (located nudge code at geminiChat.ts:806-819); git log --all --oneline --grep=nudge -i (found follow-up 812f7a2bc); git show 812f7a2bc -- packages/core/src/core/geminiChat.ts (applyRetryNudge at end of contents, matching C's request); git grep InvalidStream f47d6c6f7a13^1 -- turn.ts/useGeminiStream.ts/legacy-agent-session.ts (pre-B: error only yielded as event, no recovery).\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 113.7,
+ "tokens": {
+  "input": 427835,
+  "output": 3164,
+  "reasoning": 11474
+ },
+ "n_tool_calls": 11,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B28566__issue28909/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -i -e \"nudge\" f47d6c6f7a13 -- packages/core/src packages/cli/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -5 f47d6c6f7a13 -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"systemInstruction +=\" -e \"nudgeMessage\" -e \"InvalidStreamError\" f47d6c6f7a13 -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" diff f47d6c6f7a13^1 f47d6c6f7a13 -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show f47d6c6f7a13^1:packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --all --oneline --grep=\"28909\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --all --oneline --grep=\"nudge\" -i'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 812f7a2bc --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 812f7a2bc -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"InvalidStream\" f47d6c6f7a13^1 -- packages/cli/src/ui/hooks/useGeminiStream.ts packages/core/src/agent/legacy-agent-session"
+  }
+ ],
+ "error": null
+}

@@ -1,0 +1,128 @@
+{
+ "pair": "google-gemini__gemini-cli__B19991__PR26163",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.02,
+   "incomplete_generalization": 0.08,
+   "other_defect_in_B": 0.08,
+   "unrelated": 0.82
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #19991, merge commit aa9163da60e6, 2026-02-23) changed only packages/core/src/availability/policyCatalog.ts and policyHelpers.ts plus tests (verified with `git diff aa9163da60e6^1 aa9163da60e6 --stat`: exactly 4 files). Its entire behavioral change: `getModelPolicyChain` now builds the preview chain as [resolveModel(PREVIEW_GEMINI_MODEL, useGemini31, useCustomToolModel), PREVIEW_GEMINI_FLASH_MODEL (lastResort)] instead of a static PREVIEW_CHAIN, and `resolvePolicyChain` computes useGemini31/useCustomToolModel and passes them through. This fixed issue #19988: before B, users with Gemini 3.1 launched got resolvedModel='gemini-3.1-pro-preview', which was not found in the static [gemini-3-pro-preview, gemini-3-flash-preview] chain, so they fell into the single-model no-fallback branch; after B the chain starts with the actual 3.1 model and falls back to Flash. B touched nothing about retry counts, actions, or state transitions.\n\nC (PR #26163, merge commit 3aedbbc0674d, 2026-04-29) fixes: (1) explicit Gemini 3 selections being forced into auto-routing semantics \u2014 limited attempts and sticky/silent fallback \u2014 per its description: \"Previously, the routing logic forced any explicit selection of a Gemini 3 model into the auto-routing chains, limiting it to 3 attempts and silently downgrading to Flash on failure\"; (2) a static maxAttempts resolution bug where a fallback model inherits the first model's attempt limit. It introduces isAutoSelection, AUTO_ROUTING_OVERRIDES (maxAttempts 3, silent, sticky_retry), new 'auto-preview'/'auto-default' chains in defaultModelConfigs.ts, per-policy maxAttempts (ModelPolicy gains `maxAttempts?: number` in C's diff \u2014 the field did not exist before C), 10-attempt prompt-based explicit chains, and dynamic maxAttempts resolution in retry.ts/baseLlmClient.ts.\n\nEvidence that none of this was caused by B: (a) `git show aa9163da60e6:packages/core/src/availability/policyCatalog.ts` shows at B's merge DEFAULT_ACTIONS = all 'prompt' and DEFAULT_STATE = all 'terminal' (transient: 'terminal'), and definePolicy had no maxAttempts \u2014 so at B's time explicit selections were never sticky-retried, never silently downgraded, and had no 3-attempt cap; the defective behaviors C repairs did not exist and could not have been caused by B. (b) `git log --oneline aa9163da60e6..3aedbbc0674d -- policyCatalog.ts` shows the machinery was built by other PRs after B: 3ada29fb5 (#23794, 3.1 flash-lite), 050c30330 (#25317, silent Plan Mode fallback), 54b758610 (#26066), then C. (c) `git show 54b758610` (#26066, \"Update policy so transient errors are not marked terminal\", 2026-04-28 \u2014 one day before C) flipped DEFAULT_STATE.transient and all defaultModelConfigs chains from 'terminal' to 'sticky_retry'; this is the change that gave explicit Gemini 3 selections the sticky_retry behavior C removes for them. (d) C's own test diff (`git show 3aedbbc0674d -- packages/core/src/availability/policyCatalog.test.ts`) renames #26066's test \"marks preview transients as sticky retries\" to \"...when auto-selected\", proving C scopes #26066's blanket default to auto-routing only. (e) `git log -S maxAttempts aa9163da60e6..3aedbbc0674d` shows attempt-limiting work happened in other PRs (#21989 mid-stream 3 retries, #22027, etc.), never in B. (f) The static-maxAttempts pattern in geminiChat.ts (applyModelSelection -> availabilityMaxAttempts) predates B and was not touched by B (B changed only the two availability files); the specific 3-vs-10 inheritance bug C describes only becomes possible once per-policy maxAttempts exists, which C itself introduces. C even preserves B's repair: its getModelPolicyChain still uses resolveModel(PREVIEW_GEMINI_MODEL, useGemini31, useGemini31FlashLite, useCustomToolModel) as the chain head (the useGemini31FlashLite parameter came from #23794, not B).\n\nLabel rejection: regression \u2014 rejected because nothing that worked before B is broken by B; the behaviors C repairs were created by #26066/#25317/#22914-era changes after B, and C's \"Previously\" refers to the immediate pre-C state. incomplete_generalization \u2014 rejected because C does not extend B's repair (3.1-aware chain head) to more models/call sites/error types; it adds an orthogonal auto-vs-explicit retry-semantics concern and never mentions Gemini 3.1. other_defect_in_B \u2014 rejected because the defects C fixes are not in code B added or changed: B's resolveModel-based chain construction is correct and kept by C, and the defective sticky_retry default line was written by #26066, not B; reverting B would leave every defect C fixes fully intact. unrelated \u2014 chosen because C is an independent fix/refinement of the fallback/retry subsystem (a follow-up to #26066) that merely edits the same functions/lines B touched, which is why the c_trace link fired; the connection to B's change is incidental.",
+  "need_review_again": true,
+  "review_note": "The conclusion rests on my git-history reconstruction rather than any statement in C (C's description says only \"Previously...\" without attributing anything to B). A reviewer should verify: (1) `git show aa9163da60e6:packages/core/src/availability/policyCatalog.ts` shows DEFAULT_STATE transient:'terminal', DEFAULT_ACTIONS transient:'prompt', and no maxAttempts field at B's merge, i.e., the behaviors C repairs did not exist at B's time; (2) `git show 54b758610` (#26066, merged 2026-04-28, one day before C) introduced the global sticky_retry default that C scopes down to auto-routing; (3) C's test rename to \"...when auto-selected\" shows C narrows #26066. The main judgment call is unrelated vs other_defect_in_B/incomplete_generalization: C does rewrite B's lines in getModelPolicyChain/resolvePolicyChain, but those lines contain no defect C repairs, and C's purpose (auto vs explicit retry semantics) is independent of B's purpose (Gemini 3.1 chain-head support)."
+ },
+ "final_text": "I have all the evidence needed. Let me summarize my analysis:\n\n**What B did** (merged 2026-02-23, `aa9163da60e6`): B changed only `policyCatalog.ts` and `policyHelpers.ts` (+ tests, confirmed via `git diff aa9163da60e6^1 aa9163da60e6 --stat`). It made the preview policy chain start with the correctly resolved model (`resolveModel(PREVIEW_GEMINI_MODEL, useGemini31, useCustomToolModel)` \u2192 Gemini 3.1 standard/custom-tools variant) instead of the static `PREVIEW_CHAIN`, so 3.1 users get a chain with Flash fallback instead of a single-model chain. At B's merge, the file shows `DEFAULT_ACTIONS` all `'prompt'`, `DEFAULT_STATE` all `'terminal'`, and **no `maxAttempts` concept anywhere in policies** \u2014 none of the machinery C repairs existed in the code B touched.\n\n**What C did** (merged 2026-04-29, `3aedbbc0674d`): C introduced the auto-vs-explicit distinction (`isAutoSelection`, `auto-preview`/`auto-default` chains, per-policy `maxAttempts` 3-vs-10, silent sticky retries for auto only) and dynamic `maxAttempts` resolution in `retry.ts`/`baseLlmClient.ts`. The defective behavior C repairs (explicit Gemini 3 selections forced into sticky_retry/auto-routing semantics) was introduced **between** B and C by other PRs \u2014 decisively #26066 (`54b758610`, \"Update policy so transient errors are not marked terminal\", merged 2026-04-28, one day before C), which flipped `DEFAULT_STATE.transient` from `'terminal'` to `'sticky_retry'` globally. C's own test change renames #26066's test to \"marks preview transients as sticky retries **when auto-selected**\", proving C narrows #26066's blanket default, not B's change. C's \"previously\" in its description refers to the pre-C state, not the pre-B state.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.02, \"incomplete_generalization\": 0.08, \"other_defect_in_B\": 0.08, \"unrelated\": 0.82}, \"broken_behavior\": \"\", \"reason\": \"B (PR #19991, merge commit aa9163da60e6, 2026-02-23) changed only packages/core/src/availability/policyCatalog.ts and policyHelpers.ts plus tests (verified with `git diff aa9163da60e6^1 aa9163da60e6 --stat`: exactly 4 files). Its entire behavioral change: `getModelPolicyChain` now builds the preview chain as [resolveModel(PREVIEW_GEMINI_MODEL, useGemini31, useCustomToolModel), PREVIEW_GEMINI_FLASH_MODEL (lastResort)] instead of a static PREVIEW_CHAIN, and `resolvePolicyChain` computes useGemini31/useCustomToolModel and passes them through. This fixed issue #19988: before B, users with Gemini 3.1 launched got resolvedModel='gemini-3.1-pro-preview', which was not found in the static [gemini-3-pro-preview, gemini-3-flash-preview] chain, so they fell into the single-model no-fallback branch; after B the chain starts with the actual 3.1 model and falls back to Flash. B touched nothing about retry counts, actions, or state transitions.\\n\\nC (PR #26163, merge commit 3aedbbc0674d, 2026-04-29) fixes: (1) explicit Gemini 3 selections being forced into auto-routing semantics \u2014 limited attempts and sticky/silent fallback \u2014 per its description: \\\"Previously, the routing logic forced any explicit selection of a Gemini 3 model into the auto-routing chains, limiting it to 3 attempts and silently downgrading to Flash on failure\\\"; (2) a static maxAttempts resolution bug where a fallback model inherits the first model's attempt limit. It introduces isAutoSelection, AUTO_ROUTING_OVERRIDES (maxAttempts 3, silent, sticky_retry), new 'auto-preview'/'auto-default' chains in defaultModelConfigs.ts, per-policy maxAttempts (ModelPolicy gains `maxAttempts?: number` in C's diff \u2014 the field did not exist before C), 10-attempt prompt-based explicit chains, and dynamic maxAttempts resolution in retry.ts/baseLlmClient.ts.\\n\\nEvidence that none of this was caused by B: (a) `git show aa9163da60e6:packages/core/src/availability/policyCatalog.ts` shows at B's merge DEFAULT_ACTIONS = all 'prompt' and DEFAULT_STATE = all 'terminal' (transient: 'terminal'), and definePolicy had no maxAttempts \u2014 so at B's time explicit selections were never sticky-retried, never silently downgraded, and had no 3-attempt cap; the defective behaviors C repairs did not exist and could not have been caused by B. (b) `git log --oneline aa9163da60e6..3aedbbc0674d -- policyCatalog.ts` shows the machinery was built by other PRs after B: 3ada29fb5 (#23794, 3.1 flash-lite), 050c30330 (#25317, silent Plan Mode fallback), 54b758610 (#26066), then C. (c) `git show 54b758610` (#26066, \\\"Update policy so transient errors are not marked terminal\\\", 2026-04-28 \u2014 one day before C) flipped DEFAULT_STATE.transient and all defaultModelConfigs chains from 'terminal' to 'sticky_retry'; this is the change that gave explicit Gemini 3 selections the sticky_retry behavior C removes for them. (d) C's own test diff (`git show 3aedbbc0674d -- packages/core/src/availability/policyCatalog.test.ts`) renames #26066's test \\\"marks preview transients as sticky retries\\\" to \\\"...when auto-selected\\\", proving C scopes #26066's blanket default to auto-routing only. (e) `git log -S maxAttempts aa9163da60e6..3aedbbc0674d` shows attempt-limiting work happened in other PRs (#21989 mid-stream 3 retries, #22027, etc.), never in B. (f) The static-maxAttempts pattern in geminiChat.ts (applyModelSelection -> availabilityMaxAttempts) predates B and was not touched by B (B changed only the two availability files); the specific 3-vs-10 inheritance bug C describes only becomes possible once per-policy maxAttempts exists, which C itself introduces. C even preserves B's repair: its getModelPolicyChain still uses resolveModel(PREVIEW_GEMINI_MODEL, useGemini31, useGemini31FlashLite, useCustomToolModel) as the chain head (the useGemini31FlashLite parameter came from #23794, not B).\\n\\nLabel rejection: regression \u2014 rejected because nothing that worked before B is broken by B; the behaviors C repairs were created by #26066/#25317/#22914-era changes after B, and C's \\\"Previously\\\" refers to the immediate pre-C state. incomplete_generalization \u2014 rejected because C does not extend B's repair (3.1-aware chain head) to more models/call sites/error types; it adds an orthogonal auto-vs-explicit retry-semantics concern and never mentions Gemini 3.1. other_defect_in_B \u2014 rejected because the defects C fixes are not in code B added or changed: B's resolveModel-based chain construction is correct and kept by C, and the defective sticky_retry default line was written by #26066, not B; reverting B would leave every defect C fixes fully intact. unrelated \u2014 chosen because C is an independent fix/refinement of the fallback/retry subsystem (a follow-up to #26066) that merely edits the same functions/lines B touched, which is why the c_trace link fired; the connection to B's change is incidental.\", \"need_review_again\": true, \"review_note\": \"The conclusion rests on my git-history reconstruction rather than any statement in C (C's description says only \\\"Previously...\\\" without attributing anything to B). A reviewer should verify: (1) `git show aa9163da60e6:packages/core/src/availability/policyCatalog.ts` shows DEFAULT_STATE transient:'terminal', DEFAULT_ACTIONS transient:'prompt', and no maxAttempts field at B's merge, i.e., the behaviors C repairs did not exist at B's time; (2) `git show 54b758610` (#26066, merged 2026-04-28, one day before C) introduced the global sticky_retry default that C scopes down to auto-routing; (3) C's test rename to \\\"...when auto-selected\\\" shows C narrows #26066. The main judgment call is unrelated vs other_defect_in_B/incomplete_generalization: C does rewrite B's lines in getModelPolicyChain/resolvePolicyChain, but those lines contain no defect C repairs, and C's purpose (auto vs explicit retry semantics) is independent of B's purpose (Gemini 3.1 chain-head support).\"}",
+ "seconds": 270.3,
+ "tokens": {
+  "input": 841249,
+  "output": 4559,
+  "reasoning": 29387
+ },
+ "n_tool_calls": 20,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B19991__PR26163/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline aa9163da60e6..3aedbbc0674d -- packages/core/src/availability/policyCatalog.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show aa9163da60e6:packages/core/src/availability/policyCatalog.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 54b758610'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -S maxAttempts aa9163da60e6..3aedbbc0674d -- packages/core/src/availability packages/core/src/core packages/core/src/uti"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline aa9163da60e6..3aedbbc0674d -- packages/core/src/availability/policyHelpers.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 775bcbf3a --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 775bcbf3a -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"maxAttempts: 3\" -e \"MAX_ATTEMPTS\" 3aedbbc0674d^ -- packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n maxAttempts 3aedbbc0674d^ -- packages/core/src/core/geminiChat.ts packages/core/src/core/baseLlmClient.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 3aedbbc0674d^:packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 3aedbbc0674d^:packages/core/src/availability/policyHelpers.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"applyModelSelection\" -e \"maxAttempts\" -e \"AvailabilityService\" aa9163da60e6 -- packages/core/src/availability/policyHelper"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --diff-filter=A --follow -- packages/core/src/availability/modelAvailabilityService.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -A 40 \"export function resolveModel\" aa9163da60e6 -- packages/core/src/config/models.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" diff aa9163da60e6^1 aa9163da60e6 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"maxAttempts\" -e \"sticky\" -e \"silent\" 3aedbbc0674d^ -- packages/core/src/fallback/handler.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 3aedbbc0674d -- packages/core/src/availability/policyCatalog.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 3aedbbc0674d^:packages/core/src/utils/retry.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"markRetryOncePerTurn\" -e \"sticky_retry\" aa9163da60e6 -- packages/core/src/availability'}"
+  }
+ ],
+ "error": null
+}

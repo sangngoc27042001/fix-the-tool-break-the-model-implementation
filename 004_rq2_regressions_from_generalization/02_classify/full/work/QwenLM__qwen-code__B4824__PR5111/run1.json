@@ -1,0 +1,73 @@
+{
+ "pair": "QwenLM__qwen-code__B4824__PR5111",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "incomplete_generalization",
+  "p": {
+   "regression": 0.04,
+   "incomplete_generalization": 0.88,
+   "other_defect_in_B": 0.03,
+   "unrelated": 0.05
+  },
+  "broken_behavior": "",
+  "reason": "B (#4824, merge d8464aff850e, 2026-06-08/09) generalized A's (#3006) idle-based microcompaction: A had called microcompactHistory only for UserQuery/Cron messages, with the pre-B code comment 'Runs on user and cron messages (not tool result submissions or retries/hooks) so that model latency during a tool-call loop doesn't count as user idle time' (quoted in input.md's G- diff). B added Hook messages to the trigger (goal-mode loops), added a compact_history step to memory-pressure cleanup, and added UI-history compaction, but explicitly kept ToolResult turns excluded \u2014 B's merge commit message includes 'fix(core): restrict microcompactHistory to UserQuery/Cron/Hook, skip ToolResult to avoid O(history) per tool call'. I verified with `git -C <clone> grep -n -e shouldCompact -e SendMessageType.Hook d8464aff850e -- packages/core/src/core/client.ts` that the guard at B's merge was UserQuery || Cron || Hook, and `git show d8464aff850e:package.json` showed version 0.17.1 (the version in issue #5101).\n\nC (#5111, merge 57a90f730211, 2026-06-15) fixes issue #5101: 'A deterministic local provider repeatedly asks Qwen Code to execute a command that emits large output. Qwen Code sends repeated large tool-result records back through provider history until the request context becomes too large' (4,265,848 bytes across 167 records, ending in 'Context is too large to send safely after automatic compression'). C's own body states the gap: 'per-result truncation and per-batch budgeting do not prevent sequential tool-result turns from growing provider history across many rounds'. C's fix adds a cumulative size trigger \u2014 new setting context.clearContextOnIdle.toolResultsTotalCharsThreshold (default 500,000 chars), new MicrocompactOptions {force, sizeOnly, pendingContent}, triggerReason 'force'|'idle'|'size', planSizeBasedClearing() in microcompact.ts \u2014 and a size-only checkpoint for ToolResult turns. I verified in `git show 57a90f730211:packages/core/src/core/client.ts` that `await this.microcompactHistoryBeforeSend(null, { sizeOnly: true, pendingContent: createUserContent(requestToSend) })` is inside the `if (messageType === SendMessageType.ToolResult)` block, and `git grep` at C's parent (57a90f730211^) confirmed no sizeOnly path existed before C and that the Hook-checkpoint restructuring (microcompactIdleHistory, lastHookMicrocompactionTimestamp) came from an intermediate PR, not from C.\n\nWhy incomplete_generalization: C extends the same repair action B generalized (microcompaction of tool results, same microcompactHistory function and client.ts call sites) to situations B did not cover: ToolResult turns and a cumulative character-size trigger instead of the idle-time trigger. The failing behaviour in #5101 (ToolResult turns never compacted, history grows until context-too-large) existed identically before B, because ToolResult turns were excluded from microcompaction by A's original design and B preserved that exclusion. So nothing that worked before B is broken by B, and C repairs no B-introduced breakage.\n\nWhy not regression: no evidence any behaviour worked before B and failed after B. The issue and C describe a pre-existing design gap ('per-result truncation and per-batch budgeting do not prevent...'), never attribute it to a recent change, and the ToolResult exclusion predates B (A's comment, B's commit message, and the shouldCompact guard at d8464aff850e all confirm it). B's changes only added compaction triggers; they could not have increased ToolResult-turn accumulation.\n\nWhy not other_defect_in_B: C does not fix B's Hook path, B's compact_history step, or B's UI compaction; those are untouched (C's diff only renames microcompactIdleHistory to microcompactHistoryBeforeSend and adds the size path). The `changed = m.tokensSaved > 0` guard in C is a no-op for the pre-existing paths (old code returned no meta when tokensSaved === 0) and exists to accommodate the new size trigger.\n\nWhy not unrelated: C is not coincidental overlap \u2014 it directly extends the microcompaction machinery (packages/core/src/services/microcompaction/microcompact.ts and client.ts call sites) that B generalized, under the same repair family; the c_trace link is substantive.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I've gathered enough evidence. Let me summarize my analysis:\n\n**B (#4824, merged 2026-06-08/09, merge `d8464aff850e`, version 0.17.1 at merge):** Generalized A's (#3006) idle-triggered microcompaction. A had gated `microcompactHistory` behind `UserQuery || Cron` with the explicit comment \"Runs on user and cron messages (not tool result submissions or retries/hooks)\". B extended the gate to also include `Hook` messages (goal-mode loops) and added memory-pressure/UI-history compaction, but deliberately kept ToolResult turns excluded \u2014 B's own commit log says \"restrict microcompactHistory to UserQuery/Cron/Hook, skip ToolResult to avoid O(history) per tool call\". I verified via `git grep` that at `d8464aff850e` the guard in `client.ts` was exactly `UserQuery || Cron || Hook`.\n\n**C (#5111, merged 2026-06-15, `57a90f730211`):** Fixes #5101 \u2014 a mock provider repeatedly demands commands with large output; sequential **ToolResult turns** grow provider history unboundedly (4.2 MB / 167 records) until \"Context is too large to send safely after automatic compression\". C adds a cumulative **size** trigger (`toolResultsTotalCharsThreshold`, default 500k chars, new trigger reasons `force|idle|size`) and a size-only checkpoint on ToolResult turns \u2014 I verified in `git show 57a90f730211:.../client.ts` that the new `microcompactHistoryBeforeSend(null, { sizeOnly: true, pendingContent: ... })` call sits inside the `messageType === SendMessageType.ToolResult` block.\n\n**Verdict:** The reported failure (tool-result accumulation on ToolResult turns) existed identically before B \u2014 ToolResult turns were excluded from microcompaction since A's design, and B changed nothing about that exclusion (it only *added* triggers). C extends B's repair action to a situation B never covered (ToolResult turns, cumulative-size triggering). Nothing that worked before B is broken; C's changes to the UserQuery/Cron/Hook paths are behavior-preserving renames (`microcompactIdleHistory` \u2192 `microcompactHistoryBeforeSend`). The issue frames the gap as a general design limitation, not a breakage introduced by a recent change.\n\n{\"label\": \"incomplete_generalization\", \"p\": {\"regression\": 0.04, \"incomplete_generalization\": 0.88, \"other_defect_in_B\": 0.03, \"unrelated\": 0.05}, \"broken_behavior\": \"\", \"reason\": \"B (#4824, merge d8464aff850e, 2026-06-08/09) generalized A's (#3006) idle-based microcompaction: A had called microcompactHistory only for UserQuery/Cron messages, with the pre-B code comment 'Runs on user and cron messages (not tool result submissions or retries/hooks) so that model latency during a tool-call loop doesn't count as user idle time' (quoted in input.md's G- diff). B added Hook messages to the trigger (goal-mode loops), added a compact_history step to memory-pressure cleanup, and added UI-history compaction, but explicitly kept ToolResult turns excluded \u2014 B's merge commit message includes 'fix(core): restrict microcompactHistory to UserQuery/Cron/Hook, skip ToolResult to avoid O(history) per tool call'. I verified with `git -C <clone> grep -n -e shouldCompact -e SendMessageType.Hook d8464aff850e -- packages/core/src/core/client.ts` that the guard at B's merge was UserQuery || Cron || Hook, and `git show d8464aff850e:package.json` showed version 0.17.1 (the version in issue #5101).\\n\\nC (#5111, merge 57a90f730211, 2026-06-15) fixes issue #5101: 'A deterministic local provider repeatedly asks Qwen Code to execute a command that emits large output. Qwen Code sends repeated large tool-result records back through provider history until the request context becomes too large' (4,265,848 bytes across 167 records, ending in 'Context is too large to send safely after automatic compression'). C's own body states the gap: 'per-result truncation and per-batch budgeting do not prevent sequential tool-result turns from growing provider history across many rounds'. C's fix adds a cumulative size trigger \u2014 new setting context.clearContextOnIdle.toolResultsTotalCharsThreshold (default 500,000 chars), new MicrocompactOptions {force, sizeOnly, pendingContent}, triggerReason 'force'|'idle'|'size', planSizeBasedClearing() in microcompact.ts \u2014 and a size-only checkpoint for ToolResult turns. I verified in `git show 57a90f730211:packages/core/src/core/client.ts` that `await this.microcompactHistoryBeforeSend(null, { sizeOnly: true, pendingContent: createUserContent(requestToSend) })` is inside the `if (messageType === SendMessageType.ToolResult)` block, and `git grep` at C's parent (57a90f730211^) confirmed no sizeOnly path existed before C and that the Hook-checkpoint restructuring (microcompactIdleHistory, lastHookMicrocompactionTimestamp) came from an intermediate PR, not from C.\\n\\nWhy incomplete_generalization: C extends the same repair action B generalized (microcompaction of tool results, same microcompactHistory function and client.ts call sites) to situations B did not cover: ToolResult turns and a cumulative character-size trigger instead of the idle-time trigger. The failing behaviour in #5101 (ToolResult turns never compacted, history grows until context-too-large) existed identically before B, because ToolResult turns were excluded from microcompaction by A's original design and B preserved that exclusion. So nothing that worked before B is broken by B, and C repairs no B-introduced breakage.\\n\\nWhy not regression: no evidence any behaviour worked before B and failed after B. The issue and C describe a pre-existing design gap ('per-result truncation and per-batch budgeting do not prevent...'), never attribute it to a recent change, and the ToolResult exclusion predates B (A's comment, B's commit message, and the shouldCompact guard at d8464aff850e all confirm it). B's changes only added compaction triggers; they could not have increased ToolResult-turn accumulation.\\n\\nWhy not other_defect_in_B: C does not fix B's Hook path, B's compact_history step, or B's UI compaction; those are untouched (C's diff only renames microcompactIdleHistory to microcompactHistoryBeforeSend and adds the size path). The `changed = m.tokensSaved > 0` guard in C is a no-op for the pre-existing paths (old code returned no meta when tokensSaved === 0) and exists to accommodate the new size trigger.\\n\\nWhy not unrelated: C is not coincidental overlap \u2014 it directly extends the microcompaction machinery (packages/core/src/services/microcompaction/microcompact.ts and client.ts call sites) that B generalized, under the same repair family; the c_trace link is substantive.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 109.8,
+ "tokens": {
+  "input": 302757,
+  "output": 2477,
+  "reasoning": 9779
+ },
+ "n_tool_calls": 9,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B4824__PR5111/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B4824__PR5111/input.md', 'offset': 1241}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -5 d8464aff850e'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat d8464aff850e'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"shouldCompact\" -e \"SendMessageType.Hook\" d8464aff850e -- packages/core/src/core/client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 57a90f730211'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"microcompactIdleHistory\" -e \"lastHookMicrocompactionTimestamp\" -e \"sizeOnly\" 57a90f730211^ -- packages/core/src/core/client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \\'\"version\"\\' d8464aff850e -- package.json'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 57a90f730211:packages/core/src/core/client.ts --stat'}"
+  }
+ ],
+ "error": null
+}

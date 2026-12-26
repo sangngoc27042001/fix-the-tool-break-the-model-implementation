@@ -1,0 +1,113 @@
+{
+ "pair": "QwenLM__qwen-code__B10427__PR12949",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "incomplete_generalization",
+  "p": {
+   "regression": 0.02,
+   "incomplete_generalization": 0.66,
+   "other_defect_in_B": 0.14,
+   "unrelated": 0.18
+  },
+  "broken_behavior": "",
+  "reason": "B (#10427, merge 1db18fefdbf9, 'fix(hooks): close four trust-boundary holes in hook execution') made four trust fixes; the one relevant to subagents is a purely additive registration-time gate in packages/core/src/subagents/subagent-manager.ts: 'if (config.level === 'project' && !runtimeContext.isTrustedFolder()) { warn; ignore its hooks } else if (hookRegistry) { hookRegistry.addAgentHooks(...) }' (verified with `git diff 1db18fefdbf9~1 1db18fefdbf9 -- packages/core/src/subagents/subagent-manager.ts`, a 10-line change). B's other hook changes were: trustGated session-hook filtering in hookEventHandler.ts (project-skill hooks skipped at fire time when the folder is untrusted), trustGated permission rules in permission-manager.ts, secret-substitution gating (isInternalSecretEnvVar in envInterpolator/envVarResolver/channel config-utils), and WORKSPACE_NON_OVERRIDING_SETTINGS for allowedHttpHookUrls (full stat via `git diff --stat 1db18fefdbf9~1 1db18fefdbf9`; hole list from `git log -1 --format=%B 1db18fefdbf9`). C (#12949, merge 31f6047e9d54, 'fix(core): isolate declarative subagent hooks by invocation') scopes declarative agent hooks to their owning runtime/session/invocation via a new hook-execution-context.ts (owner capture/assert/runWith; new in C \u2014 `git ls-tree 1db18fefdbf9 -- packages/core/src/hooks/hook-execution-context.ts` is empty and `git log --oneline -n 3 31f6047e9d54 -- <that file>` shows only C's merge), adds owner/isSourceTrusted to HookRegistry entries, and propagates ownership through queued/approval/delayed delivery paths (ACP Session.ts, agent-core/headless/interactive, config.ts). Why not regression: the behaviour C repairs \u2014 'Agent frontmatter hooks were registered in a shared registry and executed for every matching event while the agent remained alive. With overlapping agents, a hook intended to inspect or block one agent's tool could affect the parent or a sibling' (C body) \u2014 existed and was explicitly documented BEFORE B: at 1db18fefdbf9~1 hookRegistry.ts's addAgentHooks carried the comment 'v1 scope limitation: entries added here fire for every event of their declared type ... regardless of which agent is currently active' and docs/users/features/sub-agents.md:445-452 carried the matching user-facing note (verified via `git grep -n -e 'v1 limitation' 1db18fefdbf9~1 -- ...` and `git grep -n -A 8 -e 'v1 limitation' 1db18fefdbf9~1 -- docs/users/features/sub-agents.md`). Per-agent registration was introduced by #4996 (e25d7eec04), long before B (`git log -S 'addAgentHooks' --oneline 1db18fefdbf9~1 -- packages/core/src/subagents/subagent-manager.ts`). C's own docs diff replaces that v1-limitation note, confirming it closes a pre-existing documented limitation, not something B broke. B's subagent change only added a security gate and C preserves its intent (same warn-and-skip for untrusted project agents). Why incomplete_generalization: C extends B's trust-boundary repair to a situation B did not cover \u2014 B gated project-agent hooks only at registration time, while C moves registration after AgentHeadless.create (to capture subagent.getCore().subagentId) and passes 'isSourceTrusted = config.level === 'project' ? () => this.config.isTrustedFolder() : undefined' into the registry so trust is rechecked before every event (C body: 'rechecks project-agent source trust before execution'; C docs text: 'Project-agent hooks are skipped in an untrusted workspace and recheck their source workspace's trust before each event'). This mirrors the live-recheck pattern B itself built for project-skill hooks ('an IDE trust notification flips it live' \u2014 B commit message) but had not applied to agent hooks. Nothing that worked before B is broken by B. Why not other_defect_in_B: C reports no malfunction of B's code; B's registration-time gate worked as such, and before B there was no gate at all, so 'trust revocation stops agent hooks' never worked before B either; the ownership machinery is entirely new in C. Why not unrelated: C literally removes and restructures B's added block (B's comment text appears verbatim in the code C deletes) and extends B's trust concern, so the c_trace overlap is substantive, not coincidental.",
+  "need_review_again": true,
+  "review_note": "Top probability is 0.66 (<0.7) and the decisive fact \u2014 that the cross-agent hook leakage predates B \u2014 rests on my git reading of hookRegistry.ts comments and docs/users/features/sub-agents.md at 1db18fefdbf9~1 (though C's own body calls it a 'documented scope limitation' and its docs diff removes that note). A reviewer should check: (1) whether they judge C's live trust-recheck of agent hooks as extending B's hole-#4 repair (incomplete_generalization) versus 'B's own repair not working as intended for its target situations' (other_defect_in_B) \u2014 B gave skill hooks live rechecks but left agent hooks registration-time-only; (2) a minor source change C makes: B's gate read runtimeContext.isTrustedFolder() while C's isSourceTrusted reads this.config.isTrustedFolder() (subagent-manager.ts:1211 at 31f6047e9d54) \u2014 confirm whether those are the same trust source, since a difference would be a subtle behaviour change in C rather than a regression of B."
+ },
+ "final_text": "## Summary of investigation\n\n**B (#10427, merge `1db18fefdbf9`, 2026-09-01)** \u2014 \"close four trust-boundary holes in hook execution\". From its full commit message and diff stat (42 files), the holes were: (1) HTTP-hook redirect/whitelist-replacement via `WORKSPACE_NON_OVERRIDING_SETTINGS`; (2) internal-secret `$VAR` substitution gating (`isInternalSecretEnvVar`, extended denylist); (3) project-**skill** side effects trust-gated with *live* re-evaluation (re-apply on mid-session trust grant, skip trust-gated session hooks at fire time in `hookEventHandler.ts`, exclude trust-gated permission rules in `permission-manager.ts`); (4) project-**agent** frontmatter hooks gated \u2014 in `subagent-manager.ts` this was a tiny, purely additive change: `if (config.level === 'project' && !runtimeContext.isTrustedFolder()) { warn; ignore hooks } else if (hookRegistry) { addAgentHooks(...) }`.\n\n**Key git findings:**\n- `git log -S \"addAgentHooks\"` shows per-agent hook registration was introduced long before B by #4996 (`e25d7eec04`, \"port declarative-agent mcpServers + hooks\").\n- At `1db18fefdbf9~1` (before B), the cross-agent hook leakage C fixes was already documented as a **v1 limitation** in `hookRegistry.ts` (\"entries added here fire for every event of their declared type \u2026 regardless of which agent is currently active\") and in `docs/users/features/sub-agents.md:445-452`. So the broken behaviour predates B; B never introduced or changed it.\n- B's `hookEventHandler.ts`/`hookSystem.ts` changes only added the `trustGated` session-hook filter; C keeps them and layers ownership on top.\n- **C (#12949, `31f6047e9d54`)** removes exactly B's gate block (B's comment text appears verbatim in the removed code), re-adds registration after `AgentHeadless.create` to capture the `subagentId`, and turns the one-shot trust check into a live `isSourceTrusted = () => this.config.isTrustedFolder()` callback rechecked at every event \u2014 extending B's hole-#3/#4 trust pattern (which B had built live for *skills* but left registration-time-only for *agents*) to agent hooks. It also adds entirely new ownership machinery (`hook-execution-context.ts`, new in C per `ls-tree`/`log`), propagating owner through queued/approved/delayed paths.\n\n**Verdict:** C repairs a behaviour (hook leakage across agents) that existed and was documented *before* B, and extends B's trust-gate repair to a situation B did not cover (mid-session trust revocation, per-invocation scoping). Nothing that worked before B was broken by B \u2014 B's subagent change only added a security gate, and C preserves it. Not a regression; not \"defect in B\" (no malfunction of B's code is claimed; the pre-B state had no gate at all); not unrelated (C restructures and extends B's exact block).\n\n{\"label\": \"incomplete_generalization\", \"p\": {\"regression\": 0.02, \"incomplete_generalization\": 0.66, \"other_defect_in_B\": 0.14, \"unrelated\": 0.18}, \"broken_behavior\": \"\", \"reason\": \"B (#10427, merge 1db18fefdbf9, 'fix(hooks): close four trust-boundary holes in hook execution') made four trust fixes; the one relevant to subagents is a purely additive registration-time gate in packages/core/src/subagents/subagent-manager.ts: 'if (config.level === 'project' && !runtimeContext.isTrustedFolder()) { warn; ignore its hooks } else if (hookRegistry) { hookRegistry.addAgentHooks(...) }' (verified with `git diff 1db18fefdbf9~1 1db18fefdbf9 -- packages/core/src/subagents/subagent-manager.ts`, a 10-line change). B's other hook changes were: trustGated session-hook filtering in hookEventHandler.ts (project-skill hooks skipped at fire time when the folder is untrusted), trustGated permission rules in permission-manager.ts, secret-substitution gating (isInternalSecretEnvVar in envInterpolator/envVarResolver/channel config-utils), and WORKSPACE_NON_OVERRIDING_SETTINGS for allowedHttpHookUrls (full stat via `git diff --stat 1db18fefdbf9~1 1db18fefdbf9`; hole list from `git log -1 --format=%B 1db18fefdbf9`). C (#12949, merge 31f6047e9d54, 'fix(core): isolate declarative subagent hooks by invocation') scopes declarative agent hooks to their owning runtime/session/invocation via a new hook-execution-context.ts (owner capture/assert/runWith; new in C \u2014 `git ls-tree 1db18fefdbf9 -- packages/core/src/hooks/hook-execution-context.ts` is empty and `git log --oneline -n 3 31f6047e9d54 -- <that file>` shows only C's merge), adds owner/isSourceTrusted to HookRegistry entries, and propagates ownership through queued/approval/delayed delivery paths (ACP Session.ts, agent-core/headless/interactive, config.ts). Why not regression: the behaviour C repairs \u2014 'Agent frontmatter hooks were registered in a shared registry and executed for every matching event while the agent remained alive. With overlapping agents, a hook intended to inspect or block one agent's tool could affect the parent or a sibling' (C body) \u2014 existed and was explicitly documented BEFORE B: at 1db18fefdbf9~1 hookRegistry.ts's addAgentHooks carried the comment 'v1 scope limitation: entries added here fire for every event of their declared type ... regardless of which agent is currently active' and docs/users/features/sub-agents.md:445-452 carried the matching user-facing note (verified via `git grep -n -e 'v1 limitation' 1db18fefdbf9~1 -- ...` and `git grep -n -A 8 -e 'v1 limitation' 1db18fefdbf9~1 -- docs/users/features/sub-agents.md`). Per-agent registration was introduced by #4996 (e25d7eec04), long before B (`git log -S 'addAgentHooks' --oneline 1db18fefdbf9~1 -- packages/core/src/subagents/subagent-manager.ts`). C's own docs diff replaces that v1-limitation note, confirming it closes a pre-existing documented limitation, not something B broke. B's subagent change only added a security gate and C preserves its intent (same warn-and-skip for untrusted project agents). Why incomplete_generalization: C extends B's trust-boundary repair to a situation B did not cover \u2014 B gated project-agent hooks only at registration time, while C moves registration after AgentHeadless.create (to capture subagent.getCore().subagentId) and passes 'isSourceTrusted = config.level === 'project' ? () => this.config.isTrustedFolder() : undefined' into the registry so trust is rechecked before every event (C body: 'rechecks project-agent source trust before execution'; C docs text: 'Project-agent hooks are skipped in an untrusted workspace and recheck their source workspace's trust before each event'). This mirrors the live-recheck pattern B itself built for project-skill hooks ('an IDE trust notification flips it live' \u2014 B commit message) but had not applied to agent hooks. Nothing that worked before B is broken by B. Why not other_defect_in_B: C reports no malfunction of B's code; B's registration-time gate worked as such, and before B there was no gate at all, so 'trust revocation stops agent hooks' never worked before B either; the ownership machinery is entirely new in C. Why not unrelated: C literally removes and restructures B's added block (B's comment text appears verbatim in the code C deletes) and extends B's trust concern, so the c_trace overlap is substantive, not coincidental.\", \"need_review_again\": true, \"review_note\": \"Top probability is 0.66 (<0.7) and the decisive fact \u2014 that the cross-agent hook leakage predates B \u2014 rests on my git reading of hookRegistry.ts comments and docs/users/features/sub-agents.md at 1db18fefdbf9~1 (though C's own body calls it a 'documented scope limitation' and its docs diff removes that note). A reviewer should check: (1) whether they judge C's live trust-recheck of agent hooks as extending B's hole-#4 repair (incomplete_generalization) versus 'B's own repair not working as intended for its target situations' (other_defect_in_B) \u2014 B gave skill hooks live rechecks but left agent hooks registration-time-only; (2) a minor source change C makes: B's gate read runtimeContext.isTrustedFolder() while C's isSourceTrusted reads this.config.isTrustedFolder() (subagent-manager.ts:1211 at 31f6047e9d54) \u2014 confirm whether those are the same trust source, since a difference would be a subtle behaviour change in C rather than a regression of B.\"}",
+ "seconds": 198.2,
+ "tokens": {
+  "input": 505724,
+  "output": 3755,
+  "reasoning": 21847
+ },
+ "n_tool_calls": 17,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B10427__PR12949/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B10427__PR12949/input.md', 'offset': 1129}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"v1 limitation\" -e \"addAgentHooks\" 1db18fefdbf9~1 -- packages/core/src/subagents/subagent-manager.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff 1db18fefdbf9~1 1db18fefdbf9 -- packages/core/src/subagents/subagent-manager.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 15 1db18fefdbf9 -- packages/core/src/subagents/subagent-manager.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff 1db18fefdbf9~1 1db18fefdbf9 -- packages/core/src/hooks/hookEventHandler.ts packages/core/src/hooks/hookSystem.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff --stat 1db18fefdbf9~1 1db18fefdbf9'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff 31f6047e9d54~1 31f6047e9d54 -- packages/core/src/hooks/hookRegistry.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -i -e \"limitation\" -e \"leak\" 1db18fefdbf9~1 -- docs/users/features/hooks.md docs/users/features/sub-agents.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log -S \"addAgentHooks\" --oneline 1db18fefdbf9~1 -- packages/core/src/subagents/subagent-manager.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -A 8 -e \"v1 limitation\" 1db18fefdbf9~1 -- docs/users/features/sub-agents.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff 31f6047e9d54~1 31f6047e9d54 -- docs/users/features/sub-agents.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"isTrustedFolder\" -e \"private readonly config\" -e \"constructor(\" 31f6047e9d54 -- packages/core/src/subagents/subagent-manager.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log -1 --format=%B 1db18fefdbf9'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 4 -A 6 -e \"isTrustedFolder\" 31f6047e9d54 -- packages/core/src/subagents/subagent-manager.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" ls-tree 1db18fefdbf9 -- packages/core/src/hooks/hook-execution-context.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 3 31f6047e9d54 -- packages/core/src/hooks/hook-execution-context.ts'}"
+  }
+ ],
+ "error": null
+}

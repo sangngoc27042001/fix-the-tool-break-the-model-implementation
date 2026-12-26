@@ -1,0 +1,123 @@
+{
+ "pair": "Kilo-Org__kilocode__B10952__PR11896",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.72,
+   "incomplete_generalization": 0.18,
+   "other_defect_in_B": 0.07,
+   "unrelated": 0.03
+  },
+  "broken_behavior": "Finalizing a plan in Plan mode: before B, plan_exit always reported the plan file the agent actually wrote and the 'implement in a new session?' follow-up prompt appeared, because the reminder, plan_exit and the follow-up all pinned the exact Session.plan() path. After B, the reminder lets the agent choose its own descriptive filename, but plan_exit and the follow-up still fall back to Session.plan()'s timestamp+random-slug path whenever the model omits the new optional `path` argument (the only call form that existed before B), so plan_exit reports a file that was never written ('Plan is ready at X' with an entirely incorrect name) and the follow-up reads an empty file and silently skips the prompt, leaving the session hanging.",
+  "reason": "WHAT B CHANGED (verified in the bare clone): B = PR #10952 'fix: support custom plan exit paths', merge commit be5f42f158ee (2026-06-06). `git show --stat be5f42f158ee` shows it created packages/opencode/src/kilocode/plan-file.ts and packages/opencode/src/kilocode/tool/plan.ts and rewrote the plan reminders. (1) `git show be5f42f158ee -- packages/opencode/src/kilocode/tool/plan.ts packages/opencode/src/tool/plan-exit.txt` shows the OLD plan_exit (src/tool/plan.ts, deleted by B) took NO parameters and always reported `path.relative(instance.worktree, Session.plan(info, instance))`; B's new tool adds an optional `path` param and computes `const file = PlanFile.resolve(params.path, instance) ?? Session.plan(info, instance)`. (2) `git show be5f42f158ee:packages/opencode/src/kilocode/session/prompt.ts` shows B's insertPlanReminders now tells the plan agent: 'If none is specified, create a plan in .kilo/plans/ using a concise kebab-case filename based on the plan details' and 'When finalizing, call plan_exit with the path of the plan file you wrote' \u2014 i.e., B moved from pinning the exact Session.plan() path (pre-B text: 'No plan file exists yet. You should create your plan at ${plan} using the write tool' / 'This is the ONLY file you are allowed to write to or edit', visible in input.md's G- hunk and in B's diff of the old file) to agent-chosen descriptive filenames. (3) B's diff of plan-followup.ts changed resolvePlan's fallback from `Bun.file(Session.plan(session, Instance.current))` to `PlanFile.resolve(PlanFile.latest(input.messages), Instance.current) ?? Session.plan(session, Instance.current)`. So after B, whenever the model omits the optional `path`, plan_exit and the follow-up both point at Session.plan() \u2014 `git show be5f42f158ee:packages/opencode/src/session/session.ts` line 350 confirms Session.plan() returns `<base>/<time.created>-<slug>.md`, the 'randomly-slugged path' C describes \u2014 a file the agent was no longer instructed to write.\n\nWHAT WORKED BEFORE B: the pinned-path design made the whole finalize flow self-consistent (reminder pins Session.plan() path; plan_exit reports Session.plan(); follow-up reads Session.plan()), and issue #11859 states 'everything works without any issues in version 7.3.33'. Version timeline: `git log -n 8 be5f42f158ee -- packages/opencode/package.json` shows the last release commit reachable from B is f018b8ffa9 'release: v7.3.39', and B's changeset (.changeset/plan-exit-custom-path.md) is a patch bump, so B shipped in ~v7.3.40; the reporter's broken versions 7.3.54/7.3.63 postdate it.\n\nWHAT C CHANGES: C = PR #11896 'fix(cli): resolve plan_exit to the plan file actually saved' (c36c293f3c9a, 2026-07-03), fixes #11859. It adds PlanFile.locate() with recovery tiers (exact target -> newest `<session-created>-*.md` sibling -> last .md written by a planning agent), makes PlanFile.resolve reject existing non-files, makes plan_exit fail with 'Plan file not found at ... Write the plan file first, or call plan_exit with the exact path' instead of silently succeeding with a nonexistent path, hardens Filesystem.stat against ENOTDIR/EACCES, and routes the follow-up through a new locatePlan(). C's own description: 'plan_exit reported a filename that didn't match what was actually written, and the \"implement in new session?\" follow-up prompt would silently fail to appear... The follow-up flow read a plan file at that same wrong path, got an empty read, and silently skipped the prompt'. Issue #11859 reports exactly the broken behaviour: 'it attempts to read a plan file that does not exist... it suddenly references an entirely incorrect name' and 'After executing plan_exit, the extension very frequently fails to prompt whether a new session should be started, leaving the state hanging' (Kilo 7.3.54/7.3.63, Windows 11).\n\nWHY REGRESSION AND NOT SOMETHING ELSE: The test 'worked before B, broken after B, because of B' is met. The same call shape that existed before B (plan_exit with no arguments) worked then and fails after B; the end-to-end finalize flow (correct 'Plan is ready at X' + follow-up prompt) is the behaviour that regressed. The cause is inside B's diff: B both (a) let the agent write to a self-chosen filename and (b) left the `?? Session.plan()` fallback in plan_exit and the follow-up. C's body attributes the root cause to '#11170 moved to agent-chosen descriptive filenames without updating the fallback', but git contradicts that attribution: `git log --all --grep 11170` finds 38459184f2 (2026-06-15), whose diff only replaced the inline reminder with native-plan-prompt.txt (same agent-chosen kebab-case naming plus repo-root plans/ support) \u2014 and `git log c36c293f3c9a -- packages/opencode/src/kilocode/tool/plan.ts` shows that file was created by B and untouched until C, so the stale fallback is B's. Intermediate PRs #11245 (046b03a19d, timestamp-prefixed `<session-created>-<suffix>.md` names) and #11505 refined the naming but not the fallback. incomplete_generalization is rejected because its definition requires 'nothing that worked before B is broken' \u2014 here the pinned-path finalize flow demonstrably worked before B and broke; C also extends B (locate() covers generated-name patterns, repo-root plans, custom architect slugs), and per rule 5 a change that both extends and repairs broken behaviour is labelled regression. other_defect_in_B is rejected because the broken behaviour is not a never-working brand-new feature: the finalize flow worked via the old pinned design; B's generalization broke the default/omitted-path case of it. unrelated is rejected because C directly repairs the exact code B introduced (plan-file.ts, tool/plan.ts, plan-followup.ts fallbacks).",
+  "need_review_again": true,
+  "review_note": "Two uncertainties. (1) C's description explicitly names PR #11170 as the change that 'moved to agent-chosen descriptive filenames without updating the fallback', whereas my git reading shows B (#10952) already contained the agent-chosen-filename reminder and the stale `?? Session.plan()` fallback (tool/plan.ts was created by B and untouched until C). A reviewer should confirm that B's reminder really did stop pinning the exact Session.plan() path (see `git show be5f42f158ee:packages/opencode/src/kilocode/session/prompt.ts`, insertPlanReminders, plan-agent branch) before accepting the regression-of-B label over a regression-of-#11170 reading. (2) There is no direct user report between B's release (~v7.3.40) and v7.3.53 proving the bug manifested right after B; the claim rests on code analysis plus the issue's 7.3.33-vs-7.3.54/7.3.63 contrast. Also note C bundles genuine extensions (locate() tiers for generated-name patterns, repo-root plans, custom architect slugs, Filesystem.stat hardening) alongside the repair; if the study counts only the repair, regression still applies, but the boundary with incomplete_generalization deserves a second look."
+ },
+ "final_text": "I've gathered all the evidence needed. Let me verify one final detail \u2014 the pre-B plan_exit implementation and follow-up behavior are confirmed from B's diff, and the version timeline is established. Now I'll compose the label.\n\n**Summary of findings:**\n\n**Before B (\u2264 v7.3.33):** The plan-mode finalize flow was fully pinned to one path. `insertPlanReminders` told the plan agent the exact file (`Session.plan(...)` path: \"You should create your plan at ${plan}\u2026 This is the ONLY file you are allowed to write to or edit\"); the old `plan_exit` tool (in `src/tool/plan.ts`, no parameters) reported `Session.plan(info, instance)`; and `plan-followup.ts` read `Session.plan(session, \u2026)`. All three agreed, so the flow always worked \u2014 issue #11859 confirms: \"everything works without any issues in version 7.3.33.\"\n\n**B (#10952, be5f42f158ee, merged 2026-06-06, shipped after v7.3.39 \u2192 \u2265 v7.3.40):** B changed the plan-agent reminder to agent-chosen descriptive filenames (\"If none is specified, create a plan in .kilo/plans/ using a concise kebab-case filename based on the plan details\"), created a new `plan_exit` (`src/kilocode/tool/plan.ts`) with an *optional* `path` param but kept the fallback `PlanFile.resolve(params.path, instance) ?? Session.plan(info, instance)`, and made the follow-up fall back the same way. When the model omits `path`, `plan_exit` reports the `Session.plan()` timestamp+random-slug file (`session.ts:350`) that was never written, and the follow-up reads an empty file and silently skips the prompt.\n\n**#11170 (38459184f2, 2026-06-15):** only replaced the inline reminder with `native-plan-prompt.txt` (same agent-chosen naming) \u2014 it never touched `tool/plan.ts` (git log shows only B and C ever touched that file). So C's body attribution of the root cause to #11170 is imprecise; the mismatch existed from B's merge.\n\n**C (#11896):** adds `PlanFile.locate()` recovery tiers, makes `plan_exit` fail with an actionable error, hardens `Filesystem.stat`, and fixes the follow-up \u2014 repairing the broken finalize behavior (and extending it to generated-name patterns, repo-root plans, custom architect slugs).\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.72, \"incomplete_generalization\": 0.18, \"other_defect_in_B\": 0.07, \"unrelated\": 0.03}, \"broken_behavior\": \"Finalizing a plan in Plan mode: before B, plan_exit always reported the plan file the agent actually wrote and the 'implement in a new session?' follow-up prompt appeared, because the reminder, plan_exit and the follow-up all pinned the exact Session.plan() path. After B, the reminder lets the agent choose its own descriptive filename, but plan_exit and the follow-up still fall back to Session.plan()'s timestamp+random-slug path whenever the model omits the new optional `path` argument (the only call form that existed before B), so plan_exit reports a file that was never written ('Plan is ready at X' with an entirely incorrect name) and the follow-up reads an empty file and silently skips the prompt, leaving the session hanging.\", \"reason\": \"WHAT B CHANGED (verified in the bare clone): B = PR #10952 'fix: support custom plan exit paths', merge commit be5f42f158ee (2026-06-06). `git show --stat be5f42f158ee` shows it created packages/opencode/src/kilocode/plan-file.ts and packages/opencode/src/kilocode/tool/plan.ts and rewrote the plan reminders. (1) `git show be5f42f158ee -- packages/opencode/src/kilocode/tool/plan.ts packages/opencode/src/tool/plan-exit.txt` shows the OLD plan_exit (src/tool/plan.ts, deleted by B) took NO parameters and always reported `path.relative(instance.worktree, Session.plan(info, instance))`; B's new tool adds an optional `path` param and computes `const file = PlanFile.resolve(params.path, instance) ?? Session.plan(info, instance)`. (2) `git show be5f42f158ee:packages/opencode/src/kilocode/session/prompt.ts` shows B's insertPlanReminders now tells the plan agent: 'If none is specified, create a plan in .kilo/plans/ using a concise kebab-case filename based on the plan details' and 'When finalizing, call plan_exit with the path of the plan file you wrote' \u2014 i.e., B moved from pinning the exact Session.plan() path (pre-B text: 'No plan file exists yet. You should create your plan at ${plan} using the write tool' / 'This is the ONLY file you are allowed to write to or edit', visible in input.md's G- hunk and in B's diff of the old file) to agent-chosen descriptive filenames. (3) B's diff of plan-followup.ts changed resolvePlan's fallback from `Bun.file(Session.plan(session, Instance.current))` to `PlanFile.resolve(PlanFile.latest(input.messages), Instance.current) ?? Session.plan(session, Instance.current)`. So after B, whenever the model omits the optional `path`, plan_exit and the follow-up both point at Session.plan() \u2014 `git show be5f42f158ee:packages/opencode/src/session/session.ts` line 350 confirms Session.plan() returns `<base>/<time.created>-<slug>.md`, the 'randomly-slugged path' C describes \u2014 a file the agent was no longer instructed to write.\\n\\nWHAT WORKED BEFORE B: the pinned-path design made the whole finalize flow self-consistent (reminder pins Session.plan() path; plan_exit reports Session.plan(); follow-up reads Session.plan()), and issue #11859 states 'everything works without any issues in version 7.3.33'. Version timeline: `git log -n 8 be5f42f158ee -- packages/opencode/package.json` shows the last release commit reachable from B is f018b8ffa9 'release: v7.3.39', and B's changeset (.changeset/plan-exit-custom-path.md) is a patch bump, so B shipped in ~v7.3.40; the reporter's broken versions 7.3.54/7.3.63 postdate it.\\n\\nWHAT C CHANGES: C = PR #11896 'fix(cli): resolve plan_exit to the plan file actually saved' (c36c293f3c9a, 2026-07-03), fixes #11859. It adds PlanFile.locate() with recovery tiers (exact target -> newest `<session-created>-*.md` sibling -> last .md written by a planning agent), makes PlanFile.resolve reject existing non-files, makes plan_exit fail with 'Plan file not found at ... Write the plan file first, or call plan_exit with the exact path' instead of silently succeeding with a nonexistent path, hardens Filesystem.stat against ENOTDIR/EACCES, and routes the follow-up through a new locatePlan(). C's own description: 'plan_exit reported a filename that didn't match what was actually written, and the \\\"implement in new session?\\\" follow-up prompt would silently fail to appear... The follow-up flow read a plan file at that same wrong path, got an empty read, and silently skipped the prompt'. Issue #11859 reports exactly the broken behaviour: 'it attempts to read a plan file that does not exist... it suddenly references an entirely incorrect name' and 'After executing plan_exit, the extension very frequently fails to prompt whether a new session should be started, leaving the state hanging' (Kilo 7.3.54/7.3.63, Windows 11).\\n\\nWHY REGRESSION AND NOT SOMETHING ELSE: The test 'worked before B, broken after B, because of B' is met. The same call shape that existed before B (plan_exit with no arguments) worked then and fails after B; the end-to-end finalize flow (correct 'Plan is ready at X' + follow-up prompt) is the behaviour that regressed. The cause is inside B's diff: B both (a) let the agent write to a self-chosen filename and (b) left the `?? Session.plan()` fallback in plan_exit and the follow-up. C's body attributes the root cause to '#11170 moved to agent-chosen descriptive filenames without updating the fallback', but git contradicts that attribution: `git log --all --grep 11170` finds 38459184f2 (2026-06-15), whose diff only replaced the inline reminder with native-plan-prompt.txt (same agent-chosen kebab-case naming plus repo-root plans/ support) \u2014 and `git log c36c293f3c9a -- packages/opencode/src/kilocode/tool/plan.ts` shows that file was created by B and untouched until C, so the stale fallback is B's. Intermediate PRs #11245 (046b03a19d, timestamp-prefixed `<session-created>-<suffix>.md` names) and #11505 refined the naming but not the fallback. incomplete_generalization is rejected because its definition requires 'nothing that worked before B is broken' \u2014 here the pinned-path finalize flow demonstrably worked before B and broke; C also extends B (locate() covers generated-name patterns, repo-root plans, custom architect slugs), and per rule 5 a change that both extends and repairs broken behaviour is labelled regression. other_defect_in_B is rejected because the broken behaviour is not a never-working brand-new feature: the finalize flow worked via the old pinned design; B's generalization broke the default/omitted-path case of it. unrelated is rejected because C directly repairs the exact code B introduced (plan-file.ts, tool/plan.ts, plan-followup.ts fallbacks).\", \"need_review_again\": true, \"review_note\": \"Two uncertainties. (1) C's description explicitly names PR #11170 as the change that 'moved to agent-chosen descriptive filenames without updating the fallback', whereas my git reading shows B (#10952) already contained the agent-chosen-filename reminder and the stale `?? Session.plan()` fallback (tool/plan.ts was created by B and untouched until C). A reviewer should confirm that B's reminder really did stop pinning the exact Session.plan() path (see `git show be5f42f158ee:packages/opencode/src/kilocode/session/prompt.ts`, insertPlanReminders, plan-agent branch) before accepting the regression-of-B label over a regression-of-#11170 reading. (2) There is no direct user report between B's release (~v7.3.40) and v7.3.53 proving the bug manifested right after B; the claim rests on code analysis plus the issue's 7.3.33-vs-7.3.54/7.3.63 contrast. Also note C bundles genuine extensions (locate() tiers for generated-name patterns, repo-root plans, custom architect slugs, Filesystem.stat hardening) alongside the repair; if the study counts only the repair, regression still applies, but the boundary with incomplete_generalization deserves a second look.\"}",
+ "seconds": 120.7,
+ "tokens": {
+  "input": 726149,
+  "output": 4381,
+  "reasoning": 20300
+ },
+ "n_tool_calls": 19,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/Kilo-Org__kilocode__B10952__PR11896/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/Kilo-Org__kilocode__B10952__PR11896/input.md', 'offset': 1117}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show --stat be5f42f158ee'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show be5f42f158ee -- packages/opencode/src/kilocode/tool/plan.ts packages/opencode/src/tool/plan-exit.txt'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show be5f42f158ee -- packages/opencode/src/tool/plan.ts packages/opencode/src/kilocode/plan-followup.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" log --oneline -n 15 c36c293f3c9a'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" log --all --oneline --grep 11170 -n 10'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show --stat 38459184f2'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show 38459184f2 -- packages/opencode/src/kilocode/session/prompt.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show 38459184f2:packages/opencode/src/kilocode/session/native-plan-prompt.txt'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show be5f42f158ee:.changeset/plan-exit-custom-path.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" log --oneline -n 8 be5f42f158ee -- packages/opencode/package.json'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show be5f42f158ee:packages/opencode/src/kilocode/session/prompt.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" log --oneline -n 6 be5f42f158ee..c36c293f3c9a -- packages/opencode/src/kilocode/plan-followup.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" log --oneline -n 10 c36c293f3c9a -- packages/opencode/src/kilocode/tool/plan.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" log --oneline -n 10 be5f42f158ee..c36c293f3c9a -- packages/opencode/src/kilocode/session/prompt.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show 046b03a19d -- packages/opencode/src/kilocode/session/prompt.ts packages/opencode/src/kilocode/session/native-plan-prompt.txt'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" grep -n -e \"export function plan\" -e \"function plan(\" be5f42f158ee -- packages/opencode/src/session/session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/Kilo-Org_kilocode.git\" show be5f42f158ee:packages/opencode/src/session/session.ts'}"
+  }
+ ],
+ "error": null
+}

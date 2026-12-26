@@ -1,0 +1,68 @@
+{
+ "pair": "OpenHands__OpenHands__B2998__PR4108",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "other_defect_in_B",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.15,
+   "other_defect_in_B": 0.8,
+   "unrelated": 0.02
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #2998, merge commit cf910dfa9ddc, merged 2024-07-18, titled 'Fix: evaluation leaks api_key in metadata; fix `llm_config` argument in run infer') generalized A's (#1943) masking of sensitive LLMConfig fields: it added LLM_SENSITIVE_FIELDS and to_safe_dict() in opendevin/core/config.py, changed LLM(llm_config=...) to LLM(config=...) across evaluation run_infer scripts, and added a brand-new EvalMetadata.model_dump_json override in evaluation/utils/shared.py that sanitizes llm_config via to_safe_dict() before returning. Verified via `git show cf910dfa9ddc -- evaluation/utils/shared.py`: B's new method placed `logger.debug(f'Dumped metadata: {dumped_dict}')` BEFORE the line `dumped_dict['llm_config'] = self.llm_config.to_safe_dict()`, so the new debug log emitted the unsanitized metadata including the raw api_key. Before B (verified via `git show cf910dfa9ddc^:evaluation/utils/shared.py`): EvalMetadata had no model_dump_json override and no such debug log at all; however make_metadata already logged `logger.info(f'Metadata: {metadata_json}')` using pydantic's default serialization (raw api_key) and wrote it to metadata.json \u2014 i.e., the api_key was already leaking into logs/files before B; that pre-existing leak was exactly the defect B set out to fix. C (PR #4108, merge commit c3bbe604eb37, merged 2024-09-28, '(fix) Fix logging in shared eval file to prevent key disclosure') is a one-line change (verified via `git show --stat c3bbe604eb37` and `git show c3bbe604eb37 -- evaluation/utils/shared.py`): it moves `logger.debug(f'Dumped metadata: {dumped_dict}')` to AFTER the to_safe_dict sanitization. C's body states: 'Fixed in `shared.py` the logging of the metadata to happen _after_ the call to `to_safe_dict` or the API key might be disclosed.' Why other_defect_in_B: the leaking debug log is entirely new code added by B; the behaviour C repairs (a metadata debug log that does not disclose the key) never existed before B, so nothing that worked before B is broken. B's own repair ('evaluation leaks api_key in metadata') did not fully achieve its goal because B's own debug line kept leaking the key at DEBUG level \u2014 this matches the taxonomy examples 'a bug in a brand-new path' and 'B's own repair not working as intended for the situations it targeted'. Why not regression: before B the api_key was already leaking via make_metadata's logger.info (pre-B file confirmed), so 'keys do not leak into eval logs' was not working before B either; after B that path is fixed while B's new debug path leaks. The behaviour C fixes never worked before B, and no hang/crash/failure on previously-handled inputs is involved (rule 7 inapplicable). Why not incomplete_generalization (the main alternative): C does not extend B's sanitization to another pre-existing call site, provider or error type that B missed; it fixes the ordering inside the very method B added, repairing a defect in B's new code. It is not a rename/refactor (it changes when the key appears in logs, a security-relevant behaviour change), and it touches the exact line B added (link signal c_trace, lines_of_B=1), so 'unrelated' is rejected. Git commands run: `git show --stat c3bbe604eb37`; `git show c3bbe604eb37 -- evaluation/utils/shared.py`; `git show cf910dfa9ddc -- evaluation/utils/shared.py`; `git show cf910dfa9ddc^:evaluation/utils/shared.py`; `git grep -n -e model_dump_json -e 'Dumped metadata' c3bbe604eb37 -- evaluation`.",
+  "need_review_again": true,
+  "review_note": "The label rests on my own git-history reading rather than on an explicit statement in C: C's description says only that the logging must happen after to_safe_dict, and never states that the debug line was introduced by B or what the pre-B behaviour was. A reviewer should confirm two verified facts: (1) `git show cf910dfa9ddc -- evaluation/utils/shared.py` shows B added the logger.debug line before the sanitization line (so the leak lives in B's brand-new code); (2) `git show cf910dfa9ddc^:evaluation/utils/shared.py` shows that before B the api_key was already leaking via make_metadata's `logger.info(f'Metadata: {metadata_json}')`, so no previously-working behaviour was broken (which rules out 'regression'). Also judge whether one prefers incomplete_generalization (reading C as extending sanitization to the debug-log path B created) over other_defect_in_B; I lean the latter because the debug line is B's own new code and B's stated fix goal was not fully achieved."
+ },
+ "final_text": "I now have all the evidence needed. Let me summarize the analysis before giving the label.\n\n**What B did (#2998, `cf910dfa9ddc`, 2024-07-18):** generalized A's secret-masking to more paths \u2014 added `LLM_SENSITIVE_FIELDS` + `to_safe_dict()` in `opendevin/core/config.py`, renamed `LLM(llm_config=...)` \u2192 `LLM(config=...)` in eval scripts, and added a new `EvalMetadata.model_dump_json` override in `evaluation/utils/shared.py` that replaces `llm_config` with `to_safe_dict()`. Crucially, B's diff shows the new method contained `logger.debug(f'Dumped metadata: {dumped_dict}')` **before** the sanitization line \u2014 so B's own new debug log emitted the raw API key.\n\n**State before B (`cf910dfa9ddc^`):** no `model_dump_json` override and no debug log existed; but `make_metadata` already did `logger.info(f'Metadata: {metadata_json}')` with pydantic's default (raw-key) serialization \u2014 the api_key was *already leaking* into logs/metadata.json before B. That was the original defect B targeted.\n\n**What C did (#4108, `c3bbe604eb37`, 2024-09-28):** a one-line move \u2014 `logger.debug` moved to *after* `dumped_dict['llm_config'] = self.llm_config.to_safe_dict()`. C's body: \"Fixed in `shared.py` the logging of the metadata to happen _after_ the call to `to_safe_dict` or the API key might be disclosed.\"\n\nSo C repairs a leak that exists only inside code B newly added; the behavior C fixes (sanitized metadata debug log) never existed before B, and the key was already leaking pre-B via a different path. This is a defect in B's new code / B's own repair not fully achieving its goal \u2014 `other_defect_in_B`, not a regression.\n\n{\"label\": \"other_defect_in_B\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.15, \"other_defect_in_B\": 0.80, \"unrelated\": 0.02}, \"broken_behavior\": \"\", \"reason\": \"B (PR #2998, merge commit cf910dfa9ddc, merged 2024-07-18, titled 'Fix: evaluation leaks api_key in metadata; fix `llm_config` argument in run infer') generalized A's (#1943) masking of sensitive LLMConfig fields: it added LLM_SENSITIVE_FIELDS and to_safe_dict() in opendevin/core/config.py, changed LLM(llm_config=...) to LLM(config=...) across evaluation run_infer scripts, and added a brand-new EvalMetadata.model_dump_json override in evaluation/utils/shared.py that sanitizes llm_config via to_safe_dict() before returning. Verified via `git show cf910dfa9ddc -- evaluation/utils/shared.py`: B's new method placed `logger.debug(f'Dumped metadata: {dumped_dict}')` BEFORE the line `dumped_dict['llm_config'] = self.llm_config.to_safe_dict()`, so the new debug log emitted the unsanitized metadata including the raw api_key. Before B (verified via `git show cf910dfa9ddc^:evaluation/utils/shared.py`): EvalMetadata had no model_dump_json override and no such debug log at all; however make_metadata already logged `logger.info(f'Metadata: {metadata_json}')` using pydantic's default serialization (raw api_key) and wrote it to metadata.json \u2014 i.e., the api_key was already leaking into logs/files before B; that pre-existing leak was exactly the defect B set out to fix. C (PR #4108, merge commit c3bbe604eb37, merged 2024-09-28, '(fix) Fix logging in shared eval file to prevent key disclosure') is a one-line change (verified via `git show --stat c3bbe604eb37` and `git show c3bbe604eb37 -- evaluation/utils/shared.py`): it moves `logger.debug(f'Dumped metadata: {dumped_dict}')` to AFTER the to_safe_dict sanitization. C's body states: 'Fixed in `shared.py` the logging of the metadata to happen _after_ the call to `to_safe_dict` or the API key might be disclosed.' Why other_defect_in_B: the leaking debug log is entirely new code added by B; the behaviour C repairs (a metadata debug log that does not disclose the key) never existed before B, so nothing that worked before B is broken. B's own repair ('evaluation leaks api_key in metadata') did not fully achieve its goal because B's own debug line kept leaking the key at DEBUG level \u2014 this matches the taxonomy examples 'a bug in a brand-new path' and 'B's own repair not working as intended for the situations it targeted'. Why not regression: before B the api_key was already leaking via make_metadata's logger.info (pre-B file confirmed), so 'keys do not leak into eval logs' was not working before B either; after B that path is fixed while B's new debug path leaks. The behaviour C fixes never worked before B, and no hang/crash/failure on previously-handled inputs is involved (rule 7 inapplicable). Why not incomplete_generalization (the main alternative): C does not extend B's sanitization to another pre-existing call site, provider or error type that B missed; it fixes the ordering inside the very method B added, repairing a defect in B's new code. It is not a rename/refactor (it changes when the key appears in logs, a security-relevant behaviour change), and it touches the exact line B added (link signal c_trace, lines_of_B=1), so 'unrelated' is rejected. Git commands run: `git show --stat c3bbe604eb37`; `git show c3bbe604eb37 -- evaluation/utils/shared.py`; `git show cf910dfa9ddc -- evaluation/utils/shared.py`; `git show cf910dfa9ddc^:evaluation/utils/shared.py`; `git grep -n -e model_dump_json -e 'Dumped metadata' c3bbe604eb37 -- evaluation`.\", \"need_review_again\": true, \"review_note\": \"The label rests on my own git-history reading rather than on an explicit statement in C: C's description says only that the logging must happen after to_safe_dict, and never states that the debug line was introduced by B or what the pre-B behaviour was. A reviewer should confirm two verified facts: (1) `git show cf910dfa9ddc -- evaluation/utils/shared.py` shows B added the logger.debug line before the sanitization line (so the leak lives in B's brand-new code); (2) `git show cf910dfa9ddc^:evaluation/utils/shared.py` shows that before B the api_key was already leaking via make_metadata's `logger.info(f'Metadata: {metadata_json}')`, so no previously-working behaviour was broken (which rules out 'regression'). Also judge whether one prefers incomplete_generalization (reading C as extending sanitization to the debug-log path B created) over other_defect_in_B; I lean the latter because the debug line is B's own new code and B's stated fix goal was not fully achieved.\"}",
+ "seconds": 79.2,
+ "tokens": {
+  "input": 208444,
+  "output": 2416,
+  "reasoning": 10322
+ },
+ "n_tool_calls": 8,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B2998__PR4108/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B2998__PR4108/input.md', 'offset': 1010}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat c3bbe604eb37'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show c3bbe604eb37 -- evaluation/utils/shared.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show cf910dfa9ddc -- evaluation/utils/shared.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show cf910dfa9ddc^:evaluation/utils/shared.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e model_dump_json -e \"Dumped metadata\" c3bbe604eb37 -- evaluation'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show c3bbe604eb37:evaluation/utils/shared.py'}"
+  }
+ ],
+ "error": null
+}

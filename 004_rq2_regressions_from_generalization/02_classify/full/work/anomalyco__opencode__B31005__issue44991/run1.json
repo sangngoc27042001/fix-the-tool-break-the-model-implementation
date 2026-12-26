@@ -1,0 +1,123 @@
+{
+ "pair": "anomalyco__opencode__B31005__issue44991",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.68,
+   "incomplete_generalization": 0.02,
+   "other_defect_in_B": 0.27,
+   "unrelated": 0.03
+  },
+  "broken_behavior": "Situation: V2 session configured with {\"compaction\": {\"auto\": false}} and the provider returns an error classified as context-overflow before any assistant output. Before B (#31005): the provider error surfaced as the failed attempt \u2014 no summary request, no compaction event, no rebuilt step \u2014 because the only compaction path was gated by config.auto and no overflow-recovery path existed. After B: the runner's new overflow-recovery path (compactAfterOverflow, wired without a config.auto check) performs an automatic, lossy summary model call and restarts the step, ignoring the explicit opt-out.",
+  "reason": "WHAT B CHANGED: PR #31005 (merge commit 820c984d475c, 'fix(core): recover v2 context overflow', 2026-06-05) generalized overflow detection (moving patterns into @opencode-ai/llm as isContextOverflow/isContextOverflowFailure, replacing the local isOverflow/OVERFLOW_PATTERNS in packages/opencode/src/provider/error.ts, which is where A's '/exceeded model token limit/i' line was removed/changed) and added V2 overflow recovery: packages/core/src/session/compaction.ts gained compactAfterOverflow (an ungated sibling of the config.auto-gated compactIfNeeded) and packages/core/src/session/runner/llm.ts now catches provider errors classified as context-overflow before assistant output, holds them back, calls the recovery compaction, and dies with ContinueAfterOverflowCompaction to rebuild the turn. EVIDENCE OF THE UNGATED PATH: `git grep -n -e config.auto -e compactAfterOverflow -e compactIfNeeded 820c984d475c -- packages/core/src/session/compaction.ts` shows only line 224 ('if (!config.auto) return false', inside compactIfNeeded); compactAfterOverflow (line 170) has no auto check. `git grep -n ... 820c984d475c -- packages/core/src/session/runner/llm.ts` shows runTurnAttempt is invoked with compaction.compactAfterOverflow passed unconditionally (line 349). PRE-B STATE: `git grep -n -e config.auto -e compactAfterOverflow '820c984d475c^' -- packages/core/src/session/compaction.ts packages/core/src/session/runner/llm.ts` returns exactly one hit \u2014 compaction.ts:170 'if (!config.auto || context === undefined || context <= 0) return false' \u2014 i.e., before B the single compaction path was fully gated by config.auto and no overflow-triggered recovery existed anywhere in the V2 runner. Hence with auto:false, a provider context-overflow error before B surfaced as the attempt's failure with no automatic model call; that contract worked. WHAT C IS: issue #44991 ('compaction.auto: false does not disable V2 overflow recovery', opened 2026-08-25, CLOSED, no closing PR found) reports that with auto:false the runner 'still generates a compaction summary and retries the step' \u2014 'another automatic, lossy model call' the user opted out of. It explicitly attributes the behavior to B: 'PR #31005 made this intentional, stating that overflow recovery bypasses: compaction.auto: false, because this path recovers an otherwise terminal provider failure' and 'This is a separate V2 issue because #31005 later introduced the opposite behavior in packages/core' (contrasted with the legacy runtime, issue #16882 fixed by #30749 to honor the opt-out). Its expected behavior ('auto: false: surface the original overflow without a summary request, compaction event, or rebuilt attempt') is precisely the pre-B behavior. VERIFICATION AT THE ISSUE'S COMMIT: 5963a30621421af36567c6851001df75b092f6a1 exists in the clone (2026-08-25). `git blame -L 500,520 5963a30621421af36567c6851001df75b092f6a1 -- packages/core/src/session/runner/llm.ts` shows lines 509-510 and 514 attributed to 820c984d475: 'if (recoverOverflow && !publisher.record().outputStarted && isContextOverflowFailure(overflowFailure ?? streamFailure) && (yield* restore(compaction.compact(compactionInput))).status === \"completed\") return CallOutcome.Restart({ step: currentStep, recoveredOverflow: true })' \u2014 no config.auto check. `git blame -L 340,395 5963a306... -- packages/core/src/session/compaction.ts` shows compact (340-354) ungated while the auto gate ('if (!config.auto) return false', line 357) sits only in 'required', the preflight pressure check \u2014 exactly matching the issue's description. `git log --oneline --grep=44991` returned nothing, consistent with 'no closing PR found'. WHY REGRESSION: a nameable behavior worked before B and fails after B because of B: with auto:false plus a provider context-overflow, before B the error surfaced and no automatic compaction happened; after B an automatic summary call and step rebuild happen. This matches the typical regression form 'B's handling breaks an environment/provider that used to work' \u2014 here a user configuration that was fully honored before B is broken by B's new ungated path. The issue itself frames #31005 as having 'introduced the opposite behavior', i.e., a change away from previously-working behavior. Rejected labels: incomplete_generalization \u2014 C does not extend B's repair to more situations; it reports B's path ignoring an existing user setting. unrelated \u2014 C is entirely about B's change and names it as the cause; not coincidence or refactoring. other_defect_in_B \u2014 the closest alternative: one could frame the broken behavior as 'V2 overflow recovery that respects auto:false', which never existed before B because the recovery path is brand-new in B, and the issue notes B made the bypass intentional. However, the behavior C reports as broken is the honoring of the pre-existing compaction.auto:false contract, which worked before B (trivially: no automatic compaction of any kind was possible) and fails after B; B's own repair works as intended for its target (it does recover overflow), so this is not 'B's repair not working for the situations it targeted'. The residual uncertainty is exactly this framing judgment, which is why need_review_again is set.",
+  "need_review_again": true,
+  "review_note": "The factual chain is fully verified in code (pre-B: sole compaction path gated by config.auto, no overflow recovery; post-B and at the issue's commit: ungated recovery path bypasses the flag; issue explicitly names #31005 as introducing it). The uncertainty is purely taxonomic: regression vs other_defect_in_B. A reviewer should judge whether breaking a pre-existing user-configuration contract (auto:false honored before B, ignored after B) counts as a regression even though the offending code path is brand-new in B and its author documented the bypass as intentional (the issue quotes PR #31005: overflow recovery 'bypasses compaction.auto: false, because this path recovers an otherwise terminal provider failure'). If the study treats 'new feature ignoring an old setting' as a defect in B's new code rather than a regression of previously-working behavior, the label would flip to other_defect_in_B. Also note C is an issue with no found closing PR (closed 2026-08-25 era; `git log --grep=44991` finds no referencing commit), so the 'repair' side is the issue report itself, which the rubric permits."
+ },
+ "final_text": "I have all the evidence needed. Let me summarize my analysis.\n\n## Summary of findings\n\n**B (PR #31005, merge `820c984d475c`, \"fix(core): recover v2 context overflow\")** added a V2 overflow-recovery path: `SessionCompaction.compactAfterOverflow` plus runner wiring that catches provider errors classified as `context-overflow` before assistant output, holds them back, runs a compaction summary call, and restarts the step. Verified with `git grep` at `820c984d475c`: only `compactIfNeeded` checks `if (!config.auto) return false` (compaction.ts:224); `compactAfterOverflow` (line 170) has no `auto` check, and the runner passes it unconditionally (llm.ts:349).\n\n**Before B** (`820c984d475c^`): the *only* compaction path was gated by `config.auto` (`if (!config.auto || context === undefined || context <= 0) return false`), and no overflow-triggered recovery existed at all. So `compaction.auto: false` was fully honored \u2014 a provider context-overflow error simply surfaced as the failed attempt.\n\n**C (issue #44991)** reports that with `{\"compaction\": {\"auto\": false}}`, a provider `context-overflow` error before output still triggers \"a summary request and rebuilds the logical step\", explicitly naming B: \"PR #31005 made this intentional\" and \"#31005 later introduced the opposite behavior in `packages/core`\". Verified at the issue's reference commit `5963a30621421af36567c6851001df75b092f6a1`: runner llm.ts:509\u2013515 (blame attributes to `820c984d475`) calls `compaction.compact(...)` and returns `CallOutcome.Restart({... recoveredOverflow: true})` with no `auto` gate, while the `auto` gate (compaction.ts:357) only guards the preflight `required` check \u2014 exactly the issue's claim. No commit references #44991 (`git log --grep=44991` empty), consistent with \"no closing PR found\".\n\nThe behavior \"auto: false \u21d2 no automatic compaction; provider overflow error surfaces\" worked before B and fails after B because of B's new ungated path \u2014 a regression of a previously-working configuration contract. The main residual judgment is regression vs. other_defect_in_B (the recovery path is brand-new in B and the bypass was documented as intentional), so I flag for review.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.68, \"incomplete_generalization\": 0.02, \"other_defect_in_B\": 0.27, \"unrelated\": 0.03}, \"broken_behavior\": \"Situation: V2 session configured with {\\\"compaction\\\": {\\\"auto\\\": false}} and the provider returns an error classified as context-overflow before any assistant output. Before B (#31005): the provider error surfaced as the failed attempt \u2014 no summary request, no compaction event, no rebuilt step \u2014 because the only compaction path was gated by config.auto and no overflow-recovery path existed. After B: the runner's new overflow-recovery path (compactAfterOverflow, wired without a config.auto check) performs an automatic, lossy summary model call and restarts the step, ignoring the explicit opt-out.\", \"reason\": \"WHAT B CHANGED: PR #31005 (merge commit 820c984d475c, 'fix(core): recover v2 context overflow', 2026-06-05) generalized overflow detection (moving patterns into @opencode-ai/llm as isContextOverflow/isContextOverflowFailure, replacing the local isOverflow/OVERFLOW_PATTERNS in packages/opencode/src/provider/error.ts, which is where A's '/exceeded model token limit/i' line was removed/changed) and added V2 overflow recovery: packages/core/src/session/compaction.ts gained compactAfterOverflow (an ungated sibling of the config.auto-gated compactIfNeeded) and packages/core/src/session/runner/llm.ts now catches provider errors classified as context-overflow before assistant output, holds them back, calls the recovery compaction, and dies with ContinueAfterOverflowCompaction to rebuild the turn. EVIDENCE OF THE UNGATED PATH: `git grep -n -e config.auto -e compactAfterOverflow -e compactIfNeeded 820c984d475c -- packages/core/src/session/compaction.ts` shows only line 224 ('if (!config.auto) return false', inside compactIfNeeded); compactAfterOverflow (line 170) has no auto check. `git grep -n ... 820c984d475c -- packages/core/src/session/runner/llm.ts` shows runTurnAttempt is invoked with compaction.compactAfterOverflow passed unconditionally (line 349). PRE-B STATE: `git grep -n -e config.auto -e compactAfterOverflow '820c984d475c^' -- packages/core/src/session/compaction.ts packages/core/src/session/runner/llm.ts` returns exactly one hit \u2014 compaction.ts:170 'if (!config.auto || context === undefined || context <= 0) return false' \u2014 i.e., before B the single compaction path was fully gated by config.auto and no overflow-triggered recovery existed anywhere in the V2 runner. Hence with auto:false, a provider context-overflow error before B surfaced as the attempt's failure with no automatic model call; that contract worked. WHAT C IS: issue #44991 ('compaction.auto: false does not disable V2 overflow recovery', opened 2026-08-25, CLOSED, no closing PR found) reports that with auto:false the runner 'still generates a compaction summary and retries the step' \u2014 'another automatic, lossy model call' the user opted out of. It explicitly attributes the behavior to B: 'PR #31005 made this intentional, stating that overflow recovery bypasses: compaction.auto: false, because this path recovers an otherwise terminal provider failure' and 'This is a separate V2 issue because #31005 later introduced the opposite behavior in packages/core' (contrasted with the legacy runtime, issue #16882 fixed by #30749 to honor the opt-out). Its expected behavior ('auto: false: surface the original overflow without a summary request, compaction event, or rebuilt attempt') is precisely the pre-B behavior. VERIFICATION AT THE ISSUE'S COMMIT: 5963a30621421af36567c6851001df75b092f6a1 exists in the clone (2026-08-25). `git blame -L 500,520 5963a30621421af36567c6851001df75b092f6a1 -- packages/core/src/session/runner/llm.ts` shows lines 509-510 and 514 attributed to 820c984d475: 'if (recoverOverflow && !publisher.record().outputStarted && isContextOverflowFailure(overflowFailure ?? streamFailure) && (yield* restore(compaction.compact(compactionInput))).status === \\\"completed\\\") return CallOutcome.Restart({ step: currentStep, recoveredOverflow: true })' \u2014 no config.auto check. `git blame -L 340,395 5963a306... -- packages/core/src/session/compaction.ts` shows compact (340-354) ungated while the auto gate ('if (!config.auto) return false', line 357) sits only in 'required', the preflight pressure check \u2014 exactly matching the issue's description. `git log --oneline --grep=44991` returned nothing, consistent with 'no closing PR found'. WHY REGRESSION: a nameable behavior worked before B and fails after B because of B: with auto:false plus a provider context-overflow, before B the error surfaced and no automatic compaction happened; after B an automatic summary call and step rebuild happen. This matches the typical regression form 'B's handling breaks an environment/provider that used to work' \u2014 here a user configuration that was fully honored before B is broken by B's new ungated path. The issue itself frames #31005 as having 'introduced the opposite behavior', i.e., a change away from previously-working behavior. Rejected labels: incomplete_generalization \u2014 C does not extend B's repair to more situations; it reports B's path ignoring an existing user setting. unrelated \u2014 C is entirely about B's change and names it as the cause; not coincidence or refactoring. other_defect_in_B \u2014 the closest alternative: one could frame the broken behavior as 'V2 overflow recovery that respects auto:false', which never existed before B because the recovery path is brand-new in B, and the issue notes B made the bypass intentional. However, the behavior C reports as broken is the honoring of the pre-existing compaction.auto:false contract, which worked before B (trivially: no automatic compaction of any kind was possible) and fails after B; B's own repair works as intended for its target (it does recover overflow), so this is not 'B's repair not working for the situations it targeted'. The residual uncertainty is exactly this framing judgment, which is why need_review_again is set.\", \"need_review_again\": true, \"review_note\": \"The factual chain is fully verified in code (pre-B: sole compaction path gated by config.auto, no overflow recovery; post-B and at the issue's commit: ungated recovery path bypasses the flag; issue explicitly names #31005 as introducing it). The uncertainty is purely taxonomic: regression vs other_defect_in_B. A reviewer should judge whether breaking a pre-existing user-configuration contract (auto:false honored before B, ignored after B) counts as a regression even though the offending code path is brand-new in B and its author documented the bypass as intentional (the issue quotes PR #31005: overflow recovery 'bypasses compaction.auto: false, because this path recovers an otherwise terminal provider failure'). If the study treats 'new feature ignoring an old setting' as a defect in B's new code rather than a regression of previously-working behavior, the label would flip to other_defect_in_B. Also note C is an issue with no found closing PR (closed 2026-08-25 era; `git log --grep=44991` finds no referencing commit), so the 'repair' side is the issue report itself, which the rubric permits.\"}",
+ "seconds": 162.5,
+ "tokens": {
+  "input": 318512,
+  "output": 4564,
+  "reasoning": 15847
+ },
+ "n_tool_calls": 19,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/anomalyco__opencode__B31005__issue44991/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 820c984d475c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"compactAfterOverflow\" -e \"recoverOverflow\" -e \"compactIfNeeded\" 820c984d475c -- packages/core/src/session/runner/llm.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"config.auto\" -e \"compactAfterOverflow\" -e \"compactIfNeeded\" 820c984d475c -- packages/core/src/session/compaction.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"config.auto\" -e \"compactAfterOverflow\" \"820c984d475c^\" -- packages/core/src/session/compaction.ts packages/core/src/session/runn"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 5963a30621421af36567c6851001df75b092f6a1'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline --grep=44991'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"config.auto\" -e \"compactAfterOverflow\" 5963a30621421af36567c6851001df75b092f6a1 -- packages/core/src/session/compaction.ts packa"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show -s --format=%B 820c984d475c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 15 820c984d475c..HEAD -- packages/core/src/session/compaction.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -i -e \"overflow\" 5963a30621421af36567c6851001df75b092f6a1 -- packages/core/src/session/compaction.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -i -e \"overflow\" 5963a30621421af36567c6851001df75b092f6a1 -- packages/core/src/session/runner/llm.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 20 -S compactAfterOverflow'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" blame -L 340,395 5963a30621421af36567c6851001df75b092f6a1 -- packages/core/src/session/compaction.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show -s --format=\"%h %ad %s\" --date=short 2db7ccb453 cf5e0adf02 cd0b274856 f7034a35a8'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" blame -L 500,520 5963a30621421af36567c6851001df75b092f6a1 -- packages/core/src/session/runner/llm.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"recoveredOverflow\" -e \"recoverOverflow\" HEAD -- packages/core/src/session/runner/llm.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log -n 1 --oneline HEAD'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" blame -L 360,395 HEAD -- packages/core/src/session/runner/llm.ts'}"
+  }
+ ],
+ "error": null
+}

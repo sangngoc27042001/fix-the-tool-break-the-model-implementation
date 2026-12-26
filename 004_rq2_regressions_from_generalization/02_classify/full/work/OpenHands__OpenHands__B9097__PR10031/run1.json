@@ -1,0 +1,78 @@
+{
+ "pair": "OpenHands__OpenHands__B9097__PR10031",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.95,
+   "incomplete_generalization": 0.02,
+   "other_defect_in_B": 0.02,
+   "unrelated": 0.01
+  },
+  "broken_behavior": "An agent running with the default configuration (enable_history_truncation=True, default condenser) hits an LLM context-window-exceeded error. Before B (with A's fix #4977), AgentController._handle_long_context_error truncated the history inline and added a CondensationAction, so the agent recovered and continued regardless of condenser configuration. After B (#9097), the controller instead only emits a CondensationRequestAction into the event stream; since the default AgentConfig.condenser was left as NoOpCondenserConfig (which never handles unhandled condensation requests), the request is never processed and the agent cannot recover from the error.",
+  "reason": "B (PR #9097, merge commit 04a15b146775, 'Condensation request signal in event stream') generalized A (PR #4977, 'Context Window Exceeded fix'). A's fix worked inside openhands/controller/agent_controller.py: _handle_long_context_error() computed the kept events via _apply_conversation_window() and directly added a CondensationAction to the event stream, so recovery from context-window-exceeded errors happened inline and did not depend on any condenser configuration (enable_history_truncation defaulted to True). B moved this logic into a new ConversationWindowCondenser (openhands/memory/condenser/impl/conversation_window_condenser.py, whose should_condense returns view.unhandled_condensation_request) and replaced the inline handling in the controller's error path with self.event_stream.add_event(CondensationRequestAction(), EventSource.AGENT) (visible in input.md's G+ diff of agent_controller.py). Crucially, B did not change the default condenser configuration: I verified with 'git show 04a15b146775^1:openhands/core/config/agent_config.py' that AgentConfig.condenser already defaulted to NoOpCondenserConfig(type='noop') before B and still did after B. I verified with 'git show 04a15b146775^1:openhands/memory/condenser/impl/no_op_condenser.py' that NoOpCondenser.condense simply returns the view unchanged, and with 'git show 04a15b146775:openhands/memory/condenser/condenser.py' that Condenser.condensed_history(state) just calls self.condense(state.view) \u2014 so with the default NoOp condenser, the CondensationRequestAction is never turned into a CondensationAction and the request stays unhandled; the agent retries the same over-long prompt and cannot recover. C (PR #10031, merge commit 39fff41dd4c0, 'Set default condenser to ConversationWindowCondenser') fixes exactly this: it changes AgentConfig.condenser's default_factory to ConversationWindowCondenserConfig() and updates openhands/cli/settings.py (memory-condensation pipeline of ConversationWindow + LLMSummarizing condensers, else ConversationWindowCondenser). C's description states the regression explicitly and attributes it to B: 'The default agent condenser was previously a NoOpCondenser... But with the changes in #9097 we moved the logic that handles context window exceeded errors from the agent loop to a separate ConversationWindowCondenser, so an agent with the default configuration will not be able to recover from such an error. This PR updates the default condenser so that the agent's default behavior will be to recover from context window exceeded errors.' C links issue #10030. C's added code comment in agent_config.py confirms the mechanism: 'if we use NoOp and the conversation hits the LLM context length limit, the agent will generate a condensation request which will never be handled.' This matches the regression template 'B's new path drops a step the old path did': recovery from context-window-exceeded errors with default settings worked before B (A's inline truncation) and fails after B (unhandled condensation request under the default NoOp condenser). Rejected labels: incomplete_generalization \u2014 C does not extend B's repair to new providers/call sites without breaking anything; C's own text frames the change as repairing a break caused by #9097 for the default configuration. other_defect_in_B \u2014 that label requires the broken behaviour to have never worked before B; here default-config recovery demonstrably worked before B via A's fix, so the failure is a regression introduced by B's refactor, not a defect in a brand-new path. unrelated \u2014 C's diff is precisely the fix for the gap B left (default condenser), not a coincidence, refactor or doc/test-only change (C changes behaviour in agent_config.py and cli/settings.py, plus tests).",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I have all the evidence needed. Let me summarize the analysis:\n\n**What B (PR #9097, \"Condensation request signal in event stream\") changed:**\n- Moved A's context-window-exceeded recovery out of `AgentController._handle_long_context_error()` (which truncated history inline and added a `CondensationAction`) into a new `ConversationWindowCondenser` (`openhands/memory/condenser/impl/conversation_window_condenser.py`).\n- The controller's error handler now only adds a `CondensationRequestAction()` to the event stream, which must be handled by the configured condenser.\n\n**The gap B left (verified with git):**\n- `git show 04a15b146775^1:openhands/core/config/agent_config.py` shows the default `AgentConfig.condenser` was already `NoOpCondenserConfig(type='noop')` before B, and B did not change it.\n- `NoOpCondenser.condense()` returns the view unchanged; `Condenser.condensed_history()` (condenser.py at B's merge) just calls `self.condense(state.view)`. Only `ConversationWindowCondenser.should_condense` reacts to `view.unhandled_condensation_request`.\n- So after B, with default config, a context-window-exceeded error produces a `CondensationRequestAction` that is never handled \u2014 the agent cannot recover, whereas before B (A's fix) it recovered inline regardless of condenser config (`enable_history_truncation` defaulted to True).\n\n**What C (PR #10031) does:** changes the default condenser to `ConversationWindowCondenserConfig` (and updates CLI settings), with C's body explicitly stating: \"with the changes in #9097 we moved the logic that handles `context window exceeded` errors from the agent loop to a separate `ConversationWindowCondenser`, so an agent with the default configuration will not be able to recover from such an error,\" linked to issue #10030. C's own code comment confirms: \"if we use NoOp ... the agent will generate a condensation request which will never be handled.\"\n\nThis is a textbook regression \u2014 \"B's new path drops a step the old path did\": default-config recovery from context-window-exceeded errors worked before B (via A's inline truncation) and failed after B (request never handled under the default NoOp condenser).\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.95, \"incomplete_generalization\": 0.02, \"other_defect_in_B\": 0.02, \"unrelated\": 0.01}, \"broken_behavior\": \"An agent running with the default configuration (enable_history_truncation=True, default condenser) hits an LLM context-window-exceeded error. Before B (with A's fix #4977), AgentController._handle_long_context_error truncated the history inline and added a CondensationAction, so the agent recovered and continued regardless of condenser configuration. After B (#9097), the controller instead only emits a CondensationRequestAction into the event stream; since the default AgentConfig.condenser was left as NoOpCondenserConfig (which never handles unhandled condensation requests), the request is never processed and the agent cannot recover from the error.\", \"reason\": \"B (PR #9097, merge commit 04a15b146775, 'Condensation request signal in event stream') generalized A (PR #4977, 'Context Window Exceeded fix'). A's fix worked inside openhands/controller/agent_controller.py: _handle_long_context_error() computed the kept events via _apply_conversation_window() and directly added a CondensationAction to the event stream, so recovery from context-window-exceeded errors happened inline and did not depend on any condenser configuration (enable_history_truncation defaulted to True). B moved this logic into a new ConversationWindowCondenser (openhands/memory/condenser/impl/conversation_window_condenser.py, whose should_condense returns view.unhandled_condensation_request) and replaced the inline handling in the controller's error path with self.event_stream.add_event(CondensationRequestAction(), EventSource.AGENT) (visible in input.md's G+ diff of agent_controller.py). Crucially, B did not change the default condenser configuration: I verified with 'git show 04a15b146775^1:openhands/core/config/agent_config.py' that AgentConfig.condenser already defaulted to NoOpCondenserConfig(type='noop') before B and still did after B. I verified with 'git show 04a15b146775^1:openhands/memory/condenser/impl/no_op_condenser.py' that NoOpCondenser.condense simply returns the view unchanged, and with 'git show 04a15b146775:openhands/memory/condenser/condenser.py' that Condenser.condensed_history(state) just calls self.condense(state.view) \u2014 so with the default NoOp condenser, the CondensationRequestAction is never turned into a CondensationAction and the request stays unhandled; the agent retries the same over-long prompt and cannot recover. C (PR #10031, merge commit 39fff41dd4c0, 'Set default condenser to ConversationWindowCondenser') fixes exactly this: it changes AgentConfig.condenser's default_factory to ConversationWindowCondenserConfig() and updates openhands/cli/settings.py (memory-condensation pipeline of ConversationWindow + LLMSummarizing condensers, else ConversationWindowCondenser). C's description states the regression explicitly and attributes it to B: 'The default agent condenser was previously a NoOpCondenser... But with the changes in #9097 we moved the logic that handles context window exceeded errors from the agent loop to a separate ConversationWindowCondenser, so an agent with the default configuration will not be able to recover from such an error. This PR updates the default condenser so that the agent's default behavior will be to recover from context window exceeded errors.' C links issue #10030. C's added code comment in agent_config.py confirms the mechanism: 'if we use NoOp and the conversation hits the LLM context length limit, the agent will generate a condensation request which will never be handled.' This matches the regression template 'B's new path drops a step the old path did': recovery from context-window-exceeded errors with default settings worked before B (A's inline truncation) and fails after B (unhandled condensation request under the default NoOp condenser). Rejected labels: incomplete_generalization \u2014 C does not extend B's repair to new providers/call sites without breaking anything; C's own text frames the change as repairing a break caused by #9097 for the default configuration. other_defect_in_B \u2014 that label requires the broken behaviour to have never worked before B; here default-config recovery demonstrably worked before B via A's fix, so the failure is a regression introduced by B's refactor, not a defect in a brand-new path. unrelated \u2014 C's diff is precisely the fix for the gap B left (default condenser), not a coincidence, refactor or doc/test-only change (C changes behaviour in agent_config.py and cli/settings.py, plus tests).\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 44.8,
+ "tokens": {
+  "input": 240621,
+  "output": 2561,
+  "reasoning": 4668
+ },
+ "n_tool_calls": 10,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B9097__PR10031/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 04a15b146775^1:openhands/core/config/agent_config.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat 04a15b146775'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" ls-tree 04a15b146775^1 openhands/memory/condenser/impl/'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat 39fff41dd4c0'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 04a15b146775^1:openhands/memory/condenser/impl/no_op_condenser.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 04a15b146775:openhands/memory/view.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e condenser -e should_step 04a15b146775 -- openhands/agenthub/codeact_agent/codeact_agent.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 04a15b146775:openhands/agenthub/codeact_agent/codeact_agent.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 04a15b146775:openhands/memory/condenser/condenser.py'}"
+  }
+ ],
+ "error": null
+}

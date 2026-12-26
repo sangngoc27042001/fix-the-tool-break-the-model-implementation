@@ -1,0 +1,138 @@
+{
+ "pair": "google-gemini__gemini-cli__B7118__PR12746",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.04,
+   "incomplete_generalization": 0.02,
+   "other_defect_in_B": 0.14,
+   "unrelated": 0.8
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #7118, merge 5e1651954d39, 2025-09-02) generalized kitty keyboard-protocol parsing in packages/cli/src/ui/contexts/KeypressContext.tsx: it replaced parseKittySequence with a peel-and-continue parseKittyPrefix, added reverse-tab, parameterized functional keys (ESC[1;NmX), legacy arrows, tilde-coded keys, modifier bit constants, and raised MAX_KITTY_SEQUENCE_LENGTH 12->32. C (PR #12746, merge 9e4ae214a8c5, 2025-11-09) is a wholesale rewrite titled 'Revamp KeypressContext' ('Refactor and simplify KeypressContext to eliminate duplicate work and remove use of readline'), replacing readline-based parsing plus the buffered kitty parser (including B's parseKittyPrefix, which C's diff deletes) with a readline-style state machine (emitKeys generator) that parses ANSI escapes directly, with explicit SGR-mouse ('<') and X11-mouse ('M') branches and a nonKeyboardEventFilter that drops mouse/focus events. C fixes issue #12613: 'In alternate buffer mode, ESC + mouse-scrolling leads to garbage input characters. It should just scroll without inputting characters.'\n\nThis is NOT a regression of B. The reported behaviour requires the terminal to send SGR mouse scroll sequences (ESC[<64;col;rowM), which requires mouse tracking enabled and alternate-buffer mode. Both were introduced only by PR #12471 'alternate buffer support' (commit 4fc9b1cde, merged 2025-11-03, six days before C): git show 4fc9b1cde -- packages/cli/src/gemini.tsx shows it added enableMouseEvents()/disableMouseEvents(), MouseProvider and ink's alternateBuffer option; packages/cli/src/ui/utils/mouse.ts (added by #12471) contains enableMouseEvents() writing '\\u001b[?1002h\\u001b[?1006h' and the SGR/X11 mouse parsers. I verified that at B's merge none of this existed: 'git grep -n -i -e mouse 5e1651954d39 -- packages/cli/src/ui/contexts/KeypressContext.tsx' returned nothing, and 'git grep -n -e 1002h -e 1006h -e 1049h -e enableMouseEvents 5e1651954d39 -- packages/cli/src' returned nothing; 'git log --all -S \"1002h\"' matches only #12471 (4fc9b1cde/fc6e84019) and later cherry-picks. 'git show --stat 5e1651954d39' confirms B touched only KeypressContext.tsx, platformConstants.ts and tests. So before B the app never requested mouse reporting, the terminal never sent mouse scroll sequences, and the garbage-input situation could not arise; there is no input that worked before B and fails after B.\n\nNot other_defect_in_B either: the defect is not in code B added or changed. The garbage-producing machinery in the pre-C file (git show 9e4ae214a8c5^1:...KeypressContext.tsx) \u2014 couldBeKittySequence with couldBeMouseSequence, the parseMouseEvent skip, isIncompleteMouseSequence, the 'not a valid sequence, flush as regular input' text-flush path, and the input-buffer timeouts \u2014 was added by #12471 on top of the readline pipeline (which predates B). B's parseKittyPrefix never matched mouse sequences (returns null for ESC[<...), and B's version dropped unparsed buffer content on overflow instead of flushing it as text characters. B's parser was a substrate that #12471 built upon, not the cause of #12613.\n\nNot incomplete_generalization: C does not extend B's repair to more situations; it replaces the entire parsing approach.\n\nHence 'unrelated': C is a refactor/rewrite of the same file, and its link to B (signal c_trace) is coincidental \u2014 C's diff deletes B's lines only because the rewrite removes the old parser. The behaviour C changes (mouse garbage fix, removed kitty-overflow telemetry) does not concern B's change. Rule 3 applies in spirit: C rewrites B's lines; the behaviour change it makes is about a post-B feature, not about B's change.",
+  "need_review_again": true,
+  "review_note": "The label rests partly on my own git-history reading rather than on a statement in C or its issue. A reviewer should verify: (1) that PR #12471 'alternate buffer support' (commit 4fc9b1cde, 2025-11-03) introduced mouse tracking (enableMouseEvents with ?1002h/?1006h), MouseContext and the mouse-parsing/buffer-flush logic in KeypressContext.tsx, and that none of it existed at B's merge 5e1651954d39; (2) that issue #12613 was filed after #12471 (issue number 12613 > 12471, consistent with this); (3) that the garbage-input path (flushing unrecognised ESC[ fragments as text characters) originates in #12471's code, not B's parseKittyPrefix. The main alternative considered was other_defect_in_B, on the theory that C removes B's parseKittyPrefix because B's buffered parsing design caused the garbage; I rejected it because B's parser never handled mouse sequences and B's version never flushed unparsed sequences as text, but a reviewer who disagrees with that attribution should re-examine the pre-C buffer loop (git show 9e4ae214a8c5^1:packages/cli/src/ui/contexts/KeypressContext.tsx) against B's original diff."
+ },
+ "final_text": "All evidence is gathered. Let me summarize the analysis:\n\n**Key findings:**\n\n1. **B (#7118, merged 2025-09-02)** generalized kitty keyboard-protocol parsing in `KeypressContext.tsx`: new `parseKittyPrefix` peel-and-continue parser, reverse tab, parameterized functional keys, tilde-coded keys, modifier constants, `MAX_KITTY_SEQUENCE_LENGTH` 12\u219232. At B's merge, **no mouse support existed anywhere in the CLI** (`git grep` for mouse/`1002h`/`1006h`/`1049h` at `5e1651954d39` returned nothing; B only touched `KeypressContext.tsx` + `platformConstants.ts`).\n\n2. **The bug C fixes (#12613)** \u2014 \"In alternate buffer mode, ESC + mouse-scrolling leads to garbage input characters\" \u2014 requires the terminal to send SGR mouse sequences (`ESC[<64;col;rowM`), which requires mouse tracking enabled and alternate-buffer mode. All of that was introduced by **PR #12471 \"alternate buffer support\" (4fc9b1cde, merged 2025-11-03, six days before C)**: `enableMouseEvents()` writing `\\x1b[?1002h\\x1b[?1006h`, `MouseContext`, `mouse.ts` parsers, and mouse handling added to `KeypressContext` (`parseMouseEvent`, `isIncompleteMouseSequence`, `couldBeKittySequence`, flush-as-text paths). Verified with `git log --all -S \"1002h\"` (only #12471 and later cherry-picks) and `git show 4fc9b1cde`.\n\n3. **C (#12746)** is a wholesale rewrite (\"Revamp KeypressContext\u2026 eliminate duplicate work and remove use of readline\") replacing readline + the buffered kitty/mouse parser \u2014 including B's `parseKittyPrefix` \u2014 with a state machine that parses ANSI escapes directly (explicit SGR/X11 mouse branches) and filters mouse/focus events. The garbage bug lives in #12471's mouse machinery, not in B's code: B's parser never handled mouse sequences and B's version dropped unparsed sequences rather than flushing them as text.\n\nSo the broken behavior never worked before B (the triggering situation didn't exist), the defect is not in code B added/changed, and C does not extend B's repair. The link to B is coincidental (c_trace: C's diff deletes B's lines as part of the rewrite).\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.04, \"incomplete_generalization\": 0.02, \"other_defect_in_B\": 0.14, \"unrelated\": 0.80}, \"broken_behavior\": \"\", \"reason\": \"B (PR #7118, merge 5e1651954d39, 2025-09-02) generalized kitty keyboard-protocol parsing in packages/cli/src/ui/contexts/KeypressContext.tsx: it replaced parseKittySequence with a peel-and-continue parseKittyPrefix, added reverse-tab, parameterized functional keys (ESC[1;NmX), legacy arrows, tilde-coded keys, modifier bit constants, and raised MAX_KITTY_SEQUENCE_LENGTH 12->32. C (PR #12746, merge 9e4ae214a8c5, 2025-11-09) is a wholesale rewrite titled 'Revamp KeypressContext' ('Refactor and simplify KeypressContext to eliminate duplicate work and remove use of readline'), replacing readline-based parsing plus the buffered kitty parser (including B's parseKittyPrefix, which C's diff deletes) with a readline-style state machine (emitKeys generator) that parses ANSI escapes directly, with explicit SGR-mouse ('<') and X11-mouse ('M') branches and a nonKeyboardEventFilter that drops mouse/focus events. C fixes issue #12613: 'In alternate buffer mode, ESC + mouse-scrolling leads to garbage input characters. It should just scroll without inputting characters.'\\n\\nThis is NOT a regression of B. The reported behaviour requires the terminal to send SGR mouse scroll sequences (ESC[<64;col;rowM), which requires mouse tracking enabled and alternate-buffer mode. Both were introduced only by PR #12471 'alternate buffer support' (commit 4fc9b1cde, merged 2025-11-03, six days before C): git show 4fc9b1cde -- packages/cli/src/gemini.tsx shows it added enableMouseEvents()/disableMouseEvents(), MouseProvider and ink's alternateBuffer option; packages/cli/src/ui/utils/mouse.ts (added by #12471) contains enableMouseEvents() writing '\\\\u001b[?1002h\\\\u001b[?1006h' and the SGR/X11 mouse parsers. I verified that at B's merge none of this existed: 'git grep -n -i -e mouse 5e1651954d39 -- packages/cli/src/ui/contexts/KeypressContext.tsx' returned nothing, and 'git grep -n -e 1002h -e 1006h -e 1049h -e enableMouseEvents 5e1651954d39 -- packages/cli/src' returned nothing; 'git log --all -S \\\"1002h\\\"' matches only #12471 (4fc9b1cde/fc6e84019) and later cherry-picks. 'git show --stat 5e1651954d39' confirms B touched only KeypressContext.tsx, platformConstants.ts and tests. So before B the app never requested mouse reporting, the terminal never sent mouse scroll sequences, and the garbage-input situation could not arise; there is no input that worked before B and fails after B.\\n\\nNot other_defect_in_B either: the defect is not in code B added or changed. The garbage-producing machinery in the pre-C file (git show 9e4ae214a8c5^1:...KeypressContext.tsx) \u2014 couldBeKittySequence with couldBeMouseSequence, the parseMouseEvent skip, isIncompleteMouseSequence, the 'not a valid sequence, flush as regular input' text-flush path, and the input-buffer timeouts \u2014 was added by #12471 on top of the readline pipeline (which predates B). B's parseKittyPrefix never matched mouse sequences (returns null for ESC[<...), and B's version dropped unparsed buffer content on overflow instead of flushing it as text characters. B's parser was a substrate that #12471 built upon, not the cause of #12613.\\n\\nNot incomplete_generalization: C does not extend B's repair to more situations; it replaces the entire parsing approach.\\n\\nHence 'unrelated': C is a refactor/rewrite of the same file, and its link to B (signal c_trace) is coincidental \u2014 C's diff deletes B's lines only because the rewrite removes the old parser. The behaviour C changes (mouse garbage fix, removed kitty-overflow telemetry) does not concern B's change. Rule 3 applies in spirit: C rewrites B's lines; the behaviour change it makes is about a post-B feature, not about B's change.\", \"need_review_again\": true, \"review_note\": \"The label rests partly on my own git-history reading rather than on a statement in C or its issue. A reviewer should verify: (1) that PR #12471 'alternate buffer support' (commit 4fc9b1cde, 2025-11-03) introduced mouse tracking (enableMouseEvents with ?1002h/?1006h), MouseContext and the mouse-parsing/buffer-flush logic in KeypressContext.tsx, and that none of it existed at B's merge 5e1651954d39; (2) that issue #12613 was filed after #12471 (issue number 12613 > 12471, consistent with this); (3) that the garbage-input path (flushing unrecognised ESC[ fragments as text characters) originates in #12471's code, not B's parseKittyPrefix. The main alternative considered was other_defect_in_B, on the theory that C removes B's parseKittyPrefix because B's buffered parsing design caused the garbage; I rejected it because B's parser never handled mouse sequences and B's version never flushed unparsed sequences as text, but a reviewer who disagrees with that attribution should re-examine the pre-C buffer loop (git show 9e4ae214a8c5^1:packages/cli/src/ui/contexts/KeypressContext.tsx) against B's original diff.\"}",
+ "seconds": 222.1,
+ "tokens": {
+  "input": 818732,
+  "output": 4338,
+  "reasoning": 22069
+ },
+ "n_tool_calls": 22,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B7118__PR12746/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B7118__PR12746/input.md', 'offset': 1601, 'limit': 2000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -12 9e4ae214a8c5 -- packages/cli/src/ui/contexts/KeypressContext.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 9e4ae214a8c5'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --all -- packages/cli/src/ui/utils/mouse.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --all -S \"parseMouseEvent\" -- packages/cli/src/ui/contexts/KeypressContext.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -i -e mouse 5e1651954d39 -- packages/cli/src/ui/contexts/KeypressContext.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --all -S \"1002h\" -- packages/cli/src/ui/terminalSetup.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 4fc9b1cde'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --all -S \"1002h\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -i -e mouse -e \"1002\" 9e4ae214a8c5^1 -- packages/cli/src/ui/contexts/KeypressContext.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -3 9e4ae214a8c5^1'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -3 \"9e4ae214a8c5^1\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -2 9e4ae214a8c5'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'sleep 10', 'timeout': 30000}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -2 9e4ae214a8c5'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 9e4ae214a8c5^1:packages/cli/src/ui/contexts/KeypressContext.tsx', 'timeout': 60000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 4fc9b1cde -- packages/cli/src/gemini.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -i -e \"1049\" -e \"1002\" -e \"1003\" -e \"mouse\" 5e1651954d39 -- packages/cli/src/gemini.tsx packages/cli/src/ui/terminalSetup.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 4fc9b1cde:packages/cli/src/ui/utils/mouse.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 5e1651954d39'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"1002h\" -e \"1006h\" -e \"1049h\" -e \"enableMouseEvents\" 5e1651954d39 -- packages/cli/src'}"
+  }
+ ],
+ "error": null
+}

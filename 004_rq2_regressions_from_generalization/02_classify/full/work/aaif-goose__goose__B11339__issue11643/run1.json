@@ -1,0 +1,163 @@
+{
+ "pair": "aaif-goose__goose__B11339__issue11643",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.02,
+   "incomplete_generalization": 0.05,
+   "other_defect_in_B": 0.2,
+   "unrelated": 0.73
+  },
+  "broken_behavior": "",
+  "reason": "B (#11339, merge commit b832501b6f70, merged 2026-08-20) changed goose's ACP extension handling so that client-supplied MCP servers are MERGED with configured extensions instead of replacing them. Before B, crates/goose/src/acp/server.rs's method initial_session_extensions had an 'else if mcp_servers.is_empty()' branch: when an ACP client passed a non-empty mcpServers in session/new, the session got only builtins + the client MCPs and the configured extensions were dropped. B replaced that with a free function initial_session_extensions whose else-branch always does get_enabled_extensions_with_config(config) + enabled_plugin_mcp_servers + add_mcp_servers, made prepare_session_for_activation merge client MCPs into stored extension data via add_mcp_servers, and introduced AcpBuiltinSelection::from_requested so 'goose acp' with no --builtins flag now defaults to the 'developer' builtin (previously, at parent commit 81578789e, run() built AcpBuiltinSelection { explicit: builtins, ..Default::default() }, i.e. NO builtins by default). B's description says exactly this: 'Preserve enabled Goose extensions when ACP clients provide MCP servers. New sessions merge configured extensions with client MCPs, while loaded sessions merge MCPs into stored extensions... Fixes #11012'. B also added tests new_session_mcp_is_additive_to_enabled_config_extensions and acp_mcp_is_additive_to_stored_extensions asserting the merged behavior.\n\nC (issue #11643, opened 2026-08-27, CLOSED, no closing PR, no diff) reports: 'When an ACP client (e.g. JetBrains WebStorm) passes a non-empty mcpServers array in session/new, goose freezes its extension set to exactly those entries, dropping the configured platform extensions (skills, developer, todo, analyze, etc.)', with repro 'mcpServers: [] -> all 9 skills listed; mcpServers: [webstorm] -> only webstorm in extension_data.enabled_extensions, no skills'. This is verbatim the PRE-B behavior, i.e. the bug B was created to fix.\n\nThree pieces of evidence show C's report was made against pre-B code, so it does not implicate B: (1) Code fingerprint: the empty-vs-non-empty mcpServers divergence C observed exists ONLY in the pre-B 'else if mcp_servers.is_empty()' branch. Post-B (verified via 'git show b832501b6f70 -- crates/goose/src/acp/server.rs' and reading new_session.rs: handle_new_session -> configure_new_session -> build_enabled_extensions_data -> initial_session_extensions), both the empty and non-empty cases take the same merge branch, so 'only webstorm, no skills' with non-empty mcpServers is unreachable post-B for a plain mcpServers-only request (the only post-B way to drop configured extensions is if the client also sends _meta.enabledExtensions or a recipe, which would produce builtins+those extensions, not 'only webstorm', and C's contrast is explicitly about mcpServers alone). (2) The reported result contains no 'developer' entry: pre-B 'goose acp' had no default builtins (verified with 'git grep -n -A4 \"builtins: AcpBuiltinSelection\" 81578789e -- crates/goose/src/acp/server.rs' showing 'explicit: builtins, ..Default::default()'), while post-B from_requested(vec![]) defaults to developer; C's 'only webstorm' matches the pre-B shape. (3) Release timeline: 'git log -1 v1.47.0' shows release/1.47.0 opened 2026-08-18 (pre-B); 'git tag --contains b832501b6f70' shows v1.48.0 is the first release containing B, and the decoration log shows v1.48.0 was tagged 2026-08-27 - the same day C was filed. C's reporter probed 'the exact ACP binary goose ships', which on 2026-08-27 could only have been v1.47.x or earlier (pre-B). Also 'git log --all --grep=11643' finds no commit referencing the issue, and the issue was closed without a closing PR, consistent with a duplicate/stale close (B already 'Fixes #11012', the same symptom).\n\nLabel choices: regression rejected - the behavior C reports (configured extensions preserved when client sends mcpServers) did NOT work before B; it was the pre-B defect, and B is what fixed it, so 'worked before B, broken after B' is inverted. incomplete_generalization rejected - C identifies no situation B failed to cover; post-B code demonstrably covers C's scenario. other_defect_in_B rejected under the evidence - C is not a fix (issue only), and the defect it describes lives in code B REMOVED (the replace-branch), not in code B added; it would only apply if the reporter had tested a post-B binary, which the three fingerprints above contradict. unrelated chosen as the residual: C concerns the same code region only insofar as it re-reports the old bug B already fixed; it attributes no defect to B's change. Because the pre-B-binary conclusion rests on my own reading of the code fingerprints and the tag timeline rather than any statement in C (C never names a goose version), and because a reviewer who finds evidence the reporter ran a post-B/v1.48.0+ build would relabel this other_defect_in_B, review is flagged.",
+  "need_review_again": true,
+  "review_note": "The decisive fact - that C's reporter tested a pre-B binary - is inferred, not stated: C never names the goose version tested. Check (a) any comments/closing reason on issue #11643 (GitHub) for the goose version or 'fixed by #11339'/'duplicate of #11012' notes, and (b) whether v1.48.0 artifacts were actually published before 2026-08-27. If there is evidence the reporter ran a build containing b832501b6f70 (merged 2026-08-20) or later, the correct label flips to other_defect_in_B ('B's own repair not working as intended'), since post-B code in initial_session_extensions appears unable to produce C's reported empty-vs-non-empty divergence."
+ },
+ "final_text": "## Summary of analysis\n\n**What B (#11339, merged 2026-08-20, `b832501b6f70`) changed:** Before B, `initial_session_extensions` had an `else if mcp_servers.is_empty()` branch: with a non-empty client `mcpServers`, the session got *only* builtins + client MCPs \u2014 configured extensions (skills etc.) were dropped. B replaced this with a unified merge branch (`get_enabled_extensions_with_config` + plugin MCPs + `add_mcp_servers`), made `prepare_session_for_activation` merge client MCPs into *stored* extensions, and gave `goose acp` a default `developer` builtin via `AcpBuiltinSelection::from_requested`. B's stated purpose: \"Preserve enabled Goose extensions when ACP clients provide MCP servers\u2026 Fixes #11012\" \u2014 i.e., B fixed exactly the symptom C reports.\n\n**What C (#11643, opened 2026-08-27, closed, no fix) reports:** \"client-supplied mcpServers replaces configured extensions (skills wiped)\", with repro: `mcpServers: []` \u2192 full set; `mcpServers: [webstorm]` \u2192 \"only 'webstorm'\u2026 no skills\".\n\n**Key evidence that C describes pre-B behavior, not a break caused by B:**\n1. The empty-vs-non-empty `mcpServers` divergence C observed is precisely the pre-B `else if mcp_servers.is_empty()` branch. Post-B code takes the *same* merge branch regardless of whether `mcpServers` is empty (`crates/goose/src/acp/server.rs`, free function `initial_session_extensions` at B's merge), so the divergence C reports cannot occur post-B.\n2. C's result contains *only* webstorm \u2014 no `developer`. Pre-B, `goose acp` built `AcpBuiltinSelection { explicit: builtins, ..Default::default() }` (verified at parent `81578789e`, server.rs:2364), so with no `--builtins` flag there were no builtins at all. Post-B, `from_requested(vec![])` defaults to `developer`. Another pre-B fingerprint.\n3. Release timeline: `release/1.47.0` branch was cut 2026-08-18 (pre-B); the first release containing B, v1.48.0 (verified: `from_requested` present in its `server.rs`), was tagged 2026-08-27 \u2014 the very day C was filed. C's reporter probed \"the exact ACP binary goose ships\", which at that date was v1.47.x or earlier (pre-B).\n\nSo C is a stale/duplicate report of the very bug B repaired (B \"Fixes #11012\" for the same symptom; no commit in the repo references #11643). Nothing that worked before B broke because of B \u2014 the reported behavior was broken before B and fixed by B. The residual label is `unrelated`, with review flagged because the pre-B-binary conclusion rests on my code/timeline reading rather than a statement in C, and if the reporter had actually tested a post-B build the label would flip to `other_defect_in_B`.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.02, \"incomplete_generalization\": 0.05, \"other_defect_in_B\": 0.2, \"unrelated\": 0.73}, \"broken_behavior\": \"\", \"reason\": \"B (#11339, merge commit b832501b6f70, merged 2026-08-20) changed goose's ACP extension handling so that client-supplied MCP servers are MERGED with configured extensions instead of replacing them. Before B, crates/goose/src/acp/server.rs's method initial_session_extensions had an 'else if mcp_servers.is_empty()' branch: when an ACP client passed a non-empty mcpServers in session/new, the session got only builtins + the client MCPs and the configured extensions were dropped. B replaced that with a free function initial_session_extensions whose else-branch always does get_enabled_extensions_with_config(config) + enabled_plugin_mcp_servers + add_mcp_servers, made prepare_session_for_activation merge client MCPs into stored extension data via add_mcp_servers, and introduced AcpBuiltinSelection::from_requested so 'goose acp' with no --builtins flag now defaults to the 'developer' builtin (previously, at parent commit 81578789e, run() built AcpBuiltinSelection { explicit: builtins, ..Default::default() }, i.e. NO builtins by default). B's description says exactly this: 'Preserve enabled Goose extensions when ACP clients provide MCP servers. New sessions merge configured extensions with client MCPs, while loaded sessions merge MCPs into stored extensions... Fixes #11012'. B also added tests new_session_mcp_is_additive_to_enabled_config_extensions and acp_mcp_is_additive_to_stored_extensions asserting the merged behavior.\\n\\nC (issue #11643, opened 2026-08-27, CLOSED, no closing PR, no diff) reports: 'When an ACP client (e.g. JetBrains WebStorm) passes a non-empty mcpServers array in session/new, goose freezes its extension set to exactly those entries, dropping the configured platform extensions (skills, developer, todo, analyze, etc.)', with repro 'mcpServers: [] -> all 9 skills listed; mcpServers: [webstorm] -> only webstorm in extension_data.enabled_extensions, no skills'. This is verbatim the PRE-B behavior, i.e. the bug B was created to fix.\\n\\nThree pieces of evidence show C's report was made against pre-B code, so it does not implicate B: (1) Code fingerprint: the empty-vs-non-empty mcpServers divergence C observed exists ONLY in the pre-B 'else if mcp_servers.is_empty()' branch. Post-B (verified via 'git show b832501b6f70 -- crates/goose/src/acp/server.rs' and reading new_session.rs: handle_new_session -> configure_new_session -> build_enabled_extensions_data -> initial_session_extensions), both the empty and non-empty cases take the same merge branch, so 'only webstorm, no skills' with non-empty mcpServers is unreachable post-B for a plain mcpServers-only request (the only post-B way to drop configured extensions is if the client also sends _meta.enabledExtensions or a recipe, which would produce builtins+those extensions, not 'only webstorm', and C's contrast is explicitly about mcpServers alone). (2) The reported result contains no 'developer' entry: pre-B 'goose acp' had no default builtins (verified with 'git grep -n -A4 \\\"builtins: AcpBuiltinSelection\\\" 81578789e -- crates/goose/src/acp/server.rs' showing 'explicit: builtins, ..Default::default()'), while post-B from_requested(vec![]) defaults to developer; C's 'only webstorm' matches the pre-B shape. (3) Release timeline: 'git log -1 v1.47.0' shows release/1.47.0 opened 2026-08-18 (pre-B); 'git tag --contains b832501b6f70' shows v1.48.0 is the first release containing B, and the decoration log shows v1.48.0 was tagged 2026-08-27 - the same day C was filed. C's reporter probed 'the exact ACP binary goose ships', which on 2026-08-27 could only have been v1.47.x or earlier (pre-B). Also 'git log --all --grep=11643' finds no commit referencing the issue, and the issue was closed without a closing PR, consistent with a duplicate/stale close (B already 'Fixes #11012', the same symptom).\\n\\nLabel choices: regression rejected - the behavior C reports (configured extensions preserved when client sends mcpServers) did NOT work before B; it was the pre-B defect, and B is what fixed it, so 'worked before B, broken after B' is inverted. incomplete_generalization rejected - C identifies no situation B failed to cover; post-B code demonstrably covers C's scenario. other_defect_in_B rejected under the evidence - C is not a fix (issue only), and the defect it describes lives in code B REMOVED (the replace-branch), not in code B added; it would only apply if the reporter had tested a post-B binary, which the three fingerprints above contradict. unrelated chosen as the residual: C concerns the same code region only insofar as it re-reports the old bug B already fixed; it attributes no defect to B's change. Because the pre-B-binary conclusion rests on my own reading of the code fingerprints and the tag timeline rather than any statement in C (C never names a goose version), and because a reviewer who finds evidence the reporter ran a post-B/v1.48.0+ build would relabel this other_defect_in_B, review is flagged.\", \"need_review_again\": true, \"review_note\": \"The decisive fact - that C's reporter tested a pre-B binary - is inferred, not stated: C never names the goose version tested. Check (a) any comments/closing reason on issue #11643 (GitHub) for the goose version or 'fixed by #11339'/'duplicate of #11012' notes, and (b) whether v1.48.0 artifacts were actually published before 2026-08-27. If there is evidence the reporter ran a build containing b832501b6f70 (merged 2026-08-20) or later, the correct label flips to other_defect_in_B ('B's own repair not working as intended'), since post-B code in initial_session_extensions appears unable to produce C's reported empty-vs-non-empty divergence.\"}",
+ "seconds": 237.7,
+ "tokens": {
+  "input": 1135741,
+  "output": 5252,
+  "reasoning": 24831
+ },
+ "n_tool_calls": 27,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/aaif-goose__goose__B11339__issue11643/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log --oneline -5 b832501b6f70'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log --all --oneline --grep=11643'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" show --stat b832501b6f70'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log --all --oneline --grep=11012'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" show b832501b6f70 -- crates/goose/src/acp/server.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" grep -n -e \"initial_session_extensions\" -e \"build_enabled_extensions_data\" -e \"prepare_session_for_activation\" b832501b6f70 -- crates/goose/sr"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" grep -n -e \"fn new_session\" -e \"async fn new_session\" b832501b6f70 -- crates/goose/src/acp/server.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" grep -n -e \"build_enabled_extensions_data(\" -e \"prepare_session_for_activation(\" -e \"fn new_session\" -e \"session_new\" b832501b6f70 -- crates/g"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" show b832501b6f70:crates/goose/src/acp/server/new_session.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log --all --oneline --format=\"%h %ad %s\" --date=short --grep=skill -i -n 20'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log --oneline -3 --all --date=short --format=\"%h %ad %s\" -- crates/goose/src/acp/server.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log --all --oneline --format=\"%h %ad %s\" --date=short --since=2026-08-20 --until=2026-10-15 --grep=mcp -i -n 30'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log --all --oneline --format=\"%h %ad %s\" --date=short --since=2026-08-20 --until=2026-10-15 --grep=extension -i -n 30'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" grep -n -e \"prepare_acp_session_agent\" -e \"get_enabled_extensions_with_config\" b832501b6f70 -- crates/goose/src/'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" show b832501b6f70:crates/goose/src/acp/server.rs'}"
+  },
+  {
+   "tool": "grep",
+   "status": "completed",
+   "input": "{'pattern': 'prepare_acp_session_agent', 'path': '/Users/ngocsang/.local/share/opencode/shell/358a312f4b6a5889e6898fd58aaf506336f63314/sh_2ad1f98f3001d3xkUiBE8OjoND.out'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/.local/share/opencode/shell/358a312f4b6a5889e6898fd58aaf506336f63314/sh_2ad1f98f3001d3xkUiBE8OjoND.out', 'offset': 900, 'limit': 160}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" show b832501b6f70:crates/goose/src/config/extensions.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" for-each-ref --sort=-creatordate --format=\"%(refname:short) %(creatordate:short)\" refs/tags'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" tag --contains b832501b6f70'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log --simplify-by-decoration --oneline --date=short --format=\"%h %ad %d %s\" -n 40 b832501b6f70'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log --simplify-by-decoration --date=short --format=\"%h %ad %d %s\" --all --since=2026-08-01 --until=2026-10-15 -n 40'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log --simplify-by-decoration --date=short --format=\"%h %ad %d %s\" --all --since=2026-08-10 --until=2026-09-15 -n 40'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" log -1 --format=\"%h %ad %s\" --date=short v1.47.0'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" grep -n -e \"from_requested\" v1.48.0 -- crates/goose/src/acp/server.rs'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/aaif-goose_goose.git\" grep -n -A 4 -e \"builtins: AcpBuiltinSelection\" 81578789e -- crates/goose/src/acp/server.rs crates/goose-cli/src/cli.rs'}"
+  }
+ ],
+ "error": null
+}

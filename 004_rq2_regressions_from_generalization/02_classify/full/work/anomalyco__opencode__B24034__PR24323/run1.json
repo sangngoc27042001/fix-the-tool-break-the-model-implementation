@@ -1,0 +1,88 @@
+{
+ "pair": "anomalyco__opencode__B24034__PR24323",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "other_defect_in_B",
+  "p": {
+   "regression": 0.06,
+   "incomplete_generalization": 0.04,
+   "other_defect_in_B": 0.85,
+   "unrelated": 0.05
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #24034, merge commit 98ea5b6e7e90, merged 2026-04-23, 'feat(tui): support builtin protocol for handling context from editors') is a feature PR that created the editor-context integration. Git evidence: (1) `git log --oneline -n 10 98ea5b6e7e90 -- packages/opencode/src/cli/cmd/tui/context/editor.ts` shows the file's history begins with B itself; (2) `git ls-tree 98ea5b6e7e90~1 -- packages/opencode/src/cli/cmd/tui/context/` shows editor.ts did not exist before B; (3) `git show --stat 98ea5b6e7e90` shows B changed 4 files: app.tsx (+EditorContextProvider), autocomplete.tsx, prompt/index.tsx, and the new editor.ts (+318 lines, 448 insertions total); (4) `git grep -n -e 'opened the file' -e editorSelection 98ea5b6e7e90~1 -- packages/opencode/src` returns nothing, while at B the string 'Note: The user opened the file' exists at prompt/index.tsx:759 \u2014 so the whole note-injection feature is new in B; (5) `git grep -l -e workspaceFolders -e selection_changed 98ea5b6e7e90~1` finds matches only in the unrelated lsp/client.ts, confirming no earlier editor lock-file mechanism existed anywhere in the source.\n\nB's new `resolveEditorLockFile()` in editor.ts read all `*.lock` files from the editor lock directory and picked `locks[0]` after sorting by `scoreEditorLock(lock, cwd) = (workspaceMatch ? 1_000_000_000_000 : 0) + lock.mtimeMs` using a binary `pathContains(folder, cwd)` check. This meant that when NO lock file's workspaceFolders contained the cwd, opencode still accepted the most recently modified lock file \u2014 enabling cross-directory IDE context injection. C (PR #24323, merge dcee1c364264, 2026-04-26, 'fix(editor): reject lock files with no workspace match for cwd') closes issue #24295 ('Stale \"Note: The user opened the file ...\" leaks across sessions and projects'; Windows 11; opencode 1.14.24; repro: work on file A in project X, then open opencode in project Y and the first prompt's system note still references file A from project X). C's diff (only editor.ts, 10 insertions/10 deletions per `git show --stat dcee1c364264`) adds `bestMatchLength` via a new `pathContainsLength` (returns the resolved parent path length or 0), filters with `.filter((entry) => bestMatchLength(entry) > 0)`, and sorts by deepest workspace match then mtime, deleting `scoreEditorLock` and `pathContains`. `git log -S scoreEditorLock` shows scoreEditorLock was introduced by B (98ea5b6e7e) and removed by C (dcee1c3642); `git log -S resolveEditorLockFile -- editor.ts` shows resolveEditorLockFile was created by B and only later touched by an unrelated refactor (#31049), and the intermediate commit 625aca49de (#24352 'read Zed editor context from state db') touched editor.ts but not the lock-file functions \u2014 so C repairs exactly the code B added.\n\nWhy other labels are rejected: `regression` requires a behaviour that worked before B and broke because of B. Before B the editor-context feature did not exist at all (no editor.ts, no 'opened the file' note, no lock-file parsing anywhere in packages/opencode/src), so cross-project note injection never worked before B \u2014 it is a defect in a brand-new path, which the taxonomy explicitly classes as other_defect_in_B. The issue reporter's speculation 'Possibly a regression introduced after the v1.14.22 stale-state fix' is not corroborated: `git log -i --grep=stale` found no identifiable pre-B editor-state change, and the leaking code path postdates B. `incomplete_generalization` is rejected because C does not extend any repair of B's to new providers/call sites; B's actual repair lineage (A #13781's baseDir file-reference fix, refactored by B into createFilePart) is untouched by C \u2014 C only corrects lock-file selection in B's new code. `unrelated` is rejected because C directly modifies functions B introduced, 3 days after B, closing an issue whose symptom is produced by B's new note text.\n\nCaveat: the label rests on my own git reading (file creation, absence of the feature pre-B) rather than on an explicit statement in C or the issue that the code was new in #24034, hence need_review_again=true.",
+  "need_review_again": true,
+  "review_note": "Uncertainty: the issue itself calls the bug 'possibly a regression', and one could argue trivially that 'no stale notes appeared before B' is behaviour that worked before B and stopped after B; the study definition resolves this the other way (feature did not exist pre-B => bug in a brand-new path => other_defect_in_B), but a reviewer should verify the two key git facts: (1) `git ls-tree 98ea5b6e7e90~1 -- packages/opencode/src/cli/cmd/tui/context/` shows editor.ts absent before B and `git show --stat 98ea5b6e7e90` shows it added with +318 lines by B; (2) `git grep -n 'opened the file' 98ea5b6e7e90~1 -- packages/opencode/src` returns nothing, i.e. the note-injection feature is entirely new in B. Also confirm no earlier shipped editor-context mechanism (e.g. plugin-based) existed that could have produced the symptom pre-B; the pre-B grep for workspaceFolders/selection_changed found only lsp/client.ts, supporting this."
+ },
+ "final_text": "I now have all the evidence needed. Let me summarize the analysis.\n\n## Findings\n\n**B (#24034, merge `98ea5b6e7e90`, 2026-04-23)** \u2014 \"feat(tui): support builtin protocol for handling context from editors\" is a feature PR. It **created** `packages/opencode/src/cli/cmd/tui/context/editor.ts` (new, 318 lines; `git ls-tree 98ea5b6e7e90~1` shows the file absent before B; `git show --stat` confirms 4 files, editor.ts +318). It also added the \"Note: The user opened the file \u2026\" prompt text (`prompt/index.tsx:759` at B) \u2014 `git grep` for \"opened the file\"/\"editorSelection\" at `98ea5b6e7e90~1` returns **nothing**, and `workspaceFolders`/`selection_changed` existed only in the unrelated `lsp/client.ts`. So the entire editor-context mechanism is new in B.\n\n**The defect C fixes lives entirely in B's new code.** B's `resolveEditorLockFile` parsed all `*.lock` files and took `locks[0]` sorted by `scoreEditorLock` = `(workspaceMatch ? 1e12 : 0) + mtimeMs` \u2014 i.e. a lock file was still accepted even when **no** workspace folder matched the cwd. `git log -S scoreEditorLock` shows this function was introduced by B and removed by C; `git log -S resolveEditorLockFile` shows C's diff applies to B's original code (the intermediate commit `625aca49de` #24352 \"read Zed editor context\" touched the file but not this function).\n\n**C (#24323, merge `dcee1c364264`, 2026-04-26)** \u2014 closes issue #24295 (\"Stale 'Note: The user opened the file \u2026' leaks across sessions and projects\", Windows 11, v1.14.24). It adds `.filter((entry) => bestMatchLength(entry) > 0)` and replaces binary `pathContains` with `pathContainsLength` so sorting prefers the deepest workspace match. `git show --stat` confirms C touches only `editor.ts` (10+/10\u2212).\n\n**Labeling:** The leaking behaviour (cross-project file-open notes) could not exist before B because the feature itself did not exist \u2014 this is a bug in a brand-new path, which the taxonomy assigns to `other_defect_in_B`, not `regression` (\"if the behaviour never worked, it is not a regression\"). The issue's guess \"possibly a regression introduced after the v1.14.22 stale-state fix\" is not supported by any pre-B editor-state code. C does not extend a repair to new situations (not `incomplete_generalization`), and it clearly concerns B's new code (not `unrelated`). The label rests on my own git reading rather than a statement in C, so `need_review_again` is true.\n\n{\"label\": \"other_defect_in_B\", \"p\": {\"regression\": 0.06, \"incomplete_generalization\": 0.04, \"other_defect_in_B\": 0.85, \"unrelated\": 0.05}, \"broken_behavior\": \"\", \"reason\": \"B (PR #24034, merge commit 98ea5b6e7e90, merged 2026-04-23, 'feat(tui): support builtin protocol for handling context from editors') is a feature PR that created the editor-context integration. Git evidence: (1) `git log --oneline -n 10 98ea5b6e7e90 -- packages/opencode/src/cli/cmd/tui/context/editor.ts` shows the file's history begins with B itself; (2) `git ls-tree 98ea5b6e7e90~1 -- packages/opencode/src/cli/cmd/tui/context/` shows editor.ts did not exist before B; (3) `git show --stat 98ea5b6e7e90` shows B changed 4 files: app.tsx (+EditorContextProvider), autocomplete.tsx, prompt/index.tsx, and the new editor.ts (+318 lines, 448 insertions total); (4) `git grep -n -e 'opened the file' -e editorSelection 98ea5b6e7e90~1 -- packages/opencode/src` returns nothing, while at B the string 'Note: The user opened the file' exists at prompt/index.tsx:759 \u2014 so the whole note-injection feature is new in B; (5) `git grep -l -e workspaceFolders -e selection_changed 98ea5b6e7e90~1` finds matches only in the unrelated lsp/client.ts, confirming no earlier editor lock-file mechanism existed anywhere in the source.\\n\\nB's new `resolveEditorLockFile()` in editor.ts read all `*.lock` files from the editor lock directory and picked `locks[0]` after sorting by `scoreEditorLock(lock, cwd) = (workspaceMatch ? 1_000_000_000_000 : 0) + lock.mtimeMs` using a binary `pathContains(folder, cwd)` check. This meant that when NO lock file's workspaceFolders contained the cwd, opencode still accepted the most recently modified lock file \u2014 enabling cross-directory IDE context injection. C (PR #24323, merge dcee1c364264, 2026-04-26, 'fix(editor): reject lock files with no workspace match for cwd') closes issue #24295 ('Stale \\\"Note: The user opened the file ...\\\" leaks across sessions and projects'; Windows 11; opencode 1.14.24; repro: work on file A in project X, then open opencode in project Y and the first prompt's system note still references file A from project X). C's diff (only editor.ts, 10 insertions/10 deletions per `git show --stat dcee1c364264`) adds `bestMatchLength` via a new `pathContainsLength` (returns the resolved parent path length or 0), filters with `.filter((entry) => bestMatchLength(entry) > 0)`, and sorts by deepest workspace match then mtime, deleting `scoreEditorLock` and `pathContains`. `git log -S scoreEditorLock` shows scoreEditorLock was introduced by B (98ea5b6e7e) and removed by C (dcee1c3642); `git log -S resolveEditorLockFile -- editor.ts` shows resolveEditorLockFile was created by B and only later touched by an unrelated refactor (#31049), and the intermediate commit 625aca49de (#24352 'read Zed editor context from state db') touched editor.ts but not the lock-file functions \u2014 so C repairs exactly the code B added.\\n\\nWhy other labels are rejected: `regression` requires a behaviour that worked before B and broke because of B. Before B the editor-context feature did not exist at all (no editor.ts, no 'opened the file' note, no lock-file parsing anywhere in packages/opencode/src), so cross-project note injection never worked before B \u2014 it is a defect in a brand-new path, which the taxonomy explicitly classes as other_defect_in_B. The issue reporter's speculation 'Possibly a regression introduced after the v1.14.22 stale-state fix' is not corroborated: `git log -i --grep=stale` found no identifiable pre-B editor-state change, and the leaking code path postdates B. `incomplete_generalization` is rejected because C does not extend any repair of B's to new providers/call sites; B's actual repair lineage (A #13781's baseDir file-reference fix, refactored by B into createFilePart) is untouched by C \u2014 C only corrects lock-file selection in B's new code. `unrelated` is rejected because C directly modifies functions B introduced, 3 days after B, closing an issue whose symptom is produced by B's new note text.\\n\\nCaveat: the label rests on my own git reading (file creation, absence of the feature pre-B) rather than on an explicit statement in C or the issue that the code was new in #24034, hence need_review_again=true.\", \"need_review_again\": true, \"review_note\": \"Uncertainty: the issue itself calls the bug 'possibly a regression', and one could argue trivially that 'no stale notes appeared before B' is behaviour that worked before B and stopped after B; the study definition resolves this the other way (feature did not exist pre-B => bug in a brand-new path => other_defect_in_B), but a reviewer should verify the two key git facts: (1) `git ls-tree 98ea5b6e7e90~1 -- packages/opencode/src/cli/cmd/tui/context/` shows editor.ts absent before B and `git show --stat 98ea5b6e7e90` shows it added with +318 lines by B; (2) `git grep -n 'opened the file' 98ea5b6e7e90~1 -- packages/opencode/src` returns nothing, i.e. the note-injection feature is entirely new in B. Also confirm no earlier shipped editor-context mechanism (e.g. plugin-based) existed that could have produced the symptom pre-B; the pre-B grep for workspaceFolders/selection_changed found only lsp/client.ts, supporting this.\"}",
+ "seconds": 139.9,
+ "tokens": {
+  "input": 197196,
+  "output": 3388,
+  "reasoning": 15266
+ },
+ "n_tool_calls": 12,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/anomalyco__opencode__B24034__PR24323/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"opened the file\" 98ea5b6e7e90 -- packages/opencode/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 10 98ea5b6e7e90 -- packages/opencode/src/cli/cmd/tui/context/editor.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -S scoreEditorLock -- packages/opencode/src/cli/cmd/tui/context/editor.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" ls-tree 98ea5b6e7e90~1 -- packages/opencode/src/cli/cmd/tui/context/'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 98ea5b6e7e90'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"opened the file\" -e \"editorSelection\" 98ea5b6e7e90~1 -- packages/opencode/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log -i --grep=stale --oneline -n 20'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -l -e workspaceFolders -e selection_changed 98ea5b6e7e90~1'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 5 dcee1c364264 -- packages/opencode/src/cli/cmd/tui/context/editor.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat dcee1c364264'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -S resolveEditorLockFile -- packages/opencode/src/cli/cmd/tui/context/editor.ts'}"
+  }
+ ],
+ "error": null
+}

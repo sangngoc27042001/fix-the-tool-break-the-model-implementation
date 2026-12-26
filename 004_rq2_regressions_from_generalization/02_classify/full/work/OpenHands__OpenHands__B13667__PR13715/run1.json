@@ -1,0 +1,68 @@
+{
+ "pair": "OpenHands__OpenHands__B13667__PR13715",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.95,
+   "incomplete_generalization": 0.02,
+   "other_defect_in_B": 0.02,
+   "unrelated": 0.01
+  },
+  "broken_behavior": "Situation: a user attaches/changes a repository or sets selected_branch on an app conversation (the update_app_conversation API added by A #12671, and conversation start with a selected branch) in an app-container deployment. Before B (between A's merge 2026-02-25 and B's merge 2026-03-31) this worked in the app container because branch validation was a pure-Python character blacklist requiring no external binary. After B, the same requests fail with FileNotFoundError: [Errno 2] No such file or directory: 'git', because B's new validation runs 'git check-ref-format' via subprocess inside the app container, whose runtime image (openhands-app stage) had no git installed. C repairs this by adding git to the app container's runtime dependencies.",
+  "reason": "What B changed: PR #13667 (merge dbd199e77cdf, 2026-03-31) 'Validate selected branch names before checkout' (1) replaced A's pure-Python blacklist check ('if any(c in branch for c in [';', '&', '|', '$', '`', '\\n', '\\r', ' '])') in LiveStatusAppConversationService._validate_repository_update (openhands/app_server/app_conversation/live_status_app_conversation_service.py) with a call to ensure_valid_git_branch_name(branch) (line 1714 at B's merge); (2) added ensure_valid_git_branch_name(request.selected_branch) plus shlex.quote to the clone/checkout path in openhands/app_server/app_conversation/app_conversation_service_base.py (line 370 at B's merge); (3) created openhands/utils/git.py whose is_valid_git_branch_name runs subprocess.run(['git', 'check-ref-format', '--branch', branch_name], ...) \u2014 verified via 'git show dbd199e77cdf:openhands/utils/git.py'. Both call sites are local Python in the app-server process (the app container), which then executes git commands remotely in the sandbox via AsyncRemoteWorkspace.\n\nWhat C changes: PR #13715 (merge f76517732dbb, 2026-04-02) is a one-line change to containers/app/Dockerfile: 'apt-get install -y curl ssh sudo' -> 'apt-get install -y curl git ssh sudo' in the final openhands-app runtime stage (verified via 'git show f76517732dbb -- containers/app/Dockerfile' and 'git show f76517732dbb --stat': 1 file changed). C's body states explicitly: 'The git branch validation introduced in PR #13667 calls git check-ref-format via subprocess, but git was not installed in the app container's runtime image. This caused the following error: FileNotFoundError: [Errno 2] No such file or directory: git' and 'Fixes the FileNotFoundError ... error introduced by #13667.'\n\nWhy regression: I verified with 'git show dbd199e77cdf:containers/app/Dockerfile' that at B's merge the openhands-app stage installed only 'curl ssh sudo' (git existed only in the backend-builder stage), and 'git log --oneline -3 dbd199e77cdf -- containers/app/Dockerfile' shows B never touched this Dockerfile (last prior change was a node version bump). Before B, the behaviour 'set/change selected_branch on a conversation' worked in the app container because A's validation was pure Python (no git binary needed). After B, every request carrying selected_branch hits subprocess.run(['git', ...]) in the app container and crashes with FileNotFoundError \u2014 an input that was handled without erroring before B (accepted, or rejected by the blacklist) now errors. This matches the rule 'B's handling breaks an environment that used to work' and rule 7 (old inputs that were handled without crashing before B now crash under B's code). C's own description attributes the failure directly to #13667.\n\nWhy not the other labels: incomplete_generalization \u2014 C does not extend B's repair to new providers/call sites/situations; it adds a missing runtime dependency so B's existing validation can run at all, and something that worked before B is broken. other_defect_in_B \u2014 the broken behaviour (repo/branch update working in the app container) did work before B (A's validation needed no git), so this is not a defect in a never-working new path. unrelated \u2014 C exists solely to fix the error B introduced; it is not coincidence, refactoring, or CI noise.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "All evidence is gathered. Here is my analysis:\n\n**Summary of findings:**\n\n- **B (#13667)** replaced A's pure-Python blacklist branch check in `_validate_repository_update` with `ensure_valid_git_branch_name()`, which runs `subprocess.run(['git', 'check-ref-format', '--branch', ...])` (new file `openhands/utils/git.py`), and added the same call plus `shlex.quote` to the clone/checkout path in `app_conversation_service_base.py`.\n- **The app container** (`openhands-app` stage of `containers/app/Dockerfile`, verified at B's merge `dbd199e77cdf`) installed only `curl ssh sudo` \u2014 **no `git`** (git was only in the `backend-builder` stage). B did not touch this Dockerfile (last prior change was a node bump, `cbc380fe49`).\n- **Before B** (after A #12671): setting/changing `selected_branch` via `update_app_conversation` used only pure-Python character checks \u2014 no external binary needed, so it worked in the app container.\n- **After B**: any request setting a branch (update API, or workspace setup at `app_conversation_service_base.py:370`) invokes the `git` subprocess in the app container \u2192 `FileNotFoundError`.\n- **C (#13715)** adds `git` to the app container's apt-get line \u2014 a one-line Dockerfile fix \u2014 and its body explicitly states it fixes \"the `FileNotFoundError` \u2026 error introduced by #13667\".\n\nThis is a textbook regression: an environment (app container) that handled branch/repo updates without erroring before B fails after B because of B's new subprocess-based validation.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.95, \"incomplete_generalization\": 0.02, \"other_defect_in_B\": 0.02, \"unrelated\": 0.01}, \"broken_behavior\": \"Situation: a user attaches/changes a repository or sets selected_branch on an app conversation (the update_app_conversation API added by A #12671, and conversation start with a selected branch) in an app-container deployment. Before B (between A's merge 2026-02-25 and B's merge 2026-03-31) this worked in the app container because branch validation was a pure-Python character blacklist requiring no external binary. After B, the same requests fail with FileNotFoundError: [Errno 2] No such file or directory: 'git', because B's new validation runs 'git check-ref-format' via subprocess inside the app container, whose runtime image (openhands-app stage) had no git installed. C repairs this by adding git to the app container's runtime dependencies.\", \"reason\": \"What B changed: PR #13667 (merge dbd199e77cdf, 2026-03-31) 'Validate selected branch names before checkout' (1) replaced A's pure-Python blacklist check ('if any(c in branch for c in [';', '&', '|', '$', '`', '\\\\n', '\\\\r', ' '])') in LiveStatusAppConversationService._validate_repository_update (openhands/app_server/app_conversation/live_status_app_conversation_service.py) with a call to ensure_valid_git_branch_name(branch) (line 1714 at B's merge); (2) added ensure_valid_git_branch_name(request.selected_branch) plus shlex.quote to the clone/checkout path in openhands/app_server/app_conversation/app_conversation_service_base.py (line 370 at B's merge); (3) created openhands/utils/git.py whose is_valid_git_branch_name runs subprocess.run(['git', 'check-ref-format', '--branch', branch_name], ...) \u2014 verified via 'git show dbd199e77cdf:openhands/utils/git.py'. Both call sites are local Python in the app-server process (the app container), which then executes git commands remotely in the sandbox via AsyncRemoteWorkspace.\\n\\nWhat C changes: PR #13715 (merge f76517732dbb, 2026-04-02) is a one-line change to containers/app/Dockerfile: 'apt-get install -y curl ssh sudo' -> 'apt-get install -y curl git ssh sudo' in the final openhands-app runtime stage (verified via 'git show f76517732dbb -- containers/app/Dockerfile' and 'git show f76517732dbb --stat': 1 file changed). C's body states explicitly: 'The git branch validation introduced in PR #13667 calls git check-ref-format via subprocess, but git was not installed in the app container's runtime image. This caused the following error: FileNotFoundError: [Errno 2] No such file or directory: git' and 'Fixes the FileNotFoundError ... error introduced by #13667.'\\n\\nWhy regression: I verified with 'git show dbd199e77cdf:containers/app/Dockerfile' that at B's merge the openhands-app stage installed only 'curl ssh sudo' (git existed only in the backend-builder stage), and 'git log --oneline -3 dbd199e77cdf -- containers/app/Dockerfile' shows B never touched this Dockerfile (last prior change was a node version bump). Before B, the behaviour 'set/change selected_branch on a conversation' worked in the app container because A's validation was pure Python (no git binary needed). After B, every request carrying selected_branch hits subprocess.run(['git', ...]) in the app container and crashes with FileNotFoundError \u2014 an input that was handled without erroring before B (accepted, or rejected by the blacklist) now errors. This matches the rule 'B's handling breaks an environment that used to work' and rule 7 (old inputs that were handled without crashing before B now crash under B's code). C's own description attributes the failure directly to #13667.\\n\\nWhy not the other labels: incomplete_generalization \u2014 C does not extend B's repair to new providers/call sites/situations; it adds a missing runtime dependency so B's existing validation can run at all, and something that worked before B is broken. other_defect_in_B \u2014 the broken behaviour (repo/branch update working in the app container) did work before B (A's validation needed no git), so this is not a defect in a never-working new path. unrelated \u2014 C exists solely to fix the error B introduced; it is not coincidence, refactoring, or CI noise.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 35.8,
+ "tokens": {
+  "input": 229051,
+  "output": 2190,
+  "reasoning": 6119
+ },
+ "n_tool_calls": 8,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B13667__PR13715/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show f76517732dbb --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show f76517732dbb -- containers/app/Dockerfile'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show dbd199e77cdf:containers/app/Dockerfile'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show dbd199e77cdf:openhands/utils/git.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e ensure_valid_git_branch_name dbd199e77cdf -- openhands'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show dbd199e77cdf:openhands/app_server/app_conversation/live_status_app_conversation_service.py', 'timeout': 30000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -3 dbd199e77cdf -- containers/app/Dockerfile'}"
+  }
+ ],
+ "error": null
+}

@@ -1,0 +1,103 @@
+{
+ "pair": "google-gemini__gemini-cli__B17311__PR18837",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.9,
+   "incomplete_generalization": 0.05,
+   "other_defect_in_B": 0.04,
+   "unrelated": 0.01
+  },
+  "broken_behavior": "Stdio MCP servers configured with explicit environment-variable credentials in settings.json (e.g. \"env\": {\"API_KEY\": \"sk-...\"} or any key matching KEY/TOKEN/SECRET/PASSWORD/AUTH/CREDENTIAL patterns, or secret-looking values). Before B (PR #17311), user-provided env values were merged into the child-process env AFTER sanitizeEnvironment (env: { ...sanitizeEnvironment(process.env, sanitizationConfig), ...(mcpServerConfig.env || {}) }) and passed through verbatim, so the server received its credentials and connected. After B, process.env + extension settings + user env were merged into one pool passed to sanitizeEnvironment with enableEnvironmentVariableRedaction forced to true, and only extension-resolved settings were allowlisted; shouldRedactEnvironmentVariable then dropped keys matching NEVER_ALLOWED_NAME_PATTERNS (/KEY/i, /TOKEN/i, /SECRET/i, ...) or NEVER_ALLOWED_VALUE_PATTERNS entirely, so the server started without its credentials and failed (C: 'Connection closed' errors when configured with dynamic secrets).",
+  "reason": "B (#17311, merge 47f4a3e50ed0, 2026-01-28) generalized A's (#15348) env sanitization in createTransport (packages/core/src/tools/mcp-client.ts). Before B the stdio branch built env as { ...sanitizeEnvironment(process.env, sanitizationConfig), ...(mcpServerConfig.env || {}) } \u2014 user-provided env vars were spread in after sanitization and reached the MCP server process verbatim. After B (confirmed by input.md's G+ and by the revert diff of e9a947481, which shows B's exact code) the branch became sanitizeEnvironment({ ...process.env, ...getExtensionEnvironment(extension), ...(mcpServerConfig.env || {}) }, { ..., allowedEnvironmentVariables: [...sanitizationConfig.allowedEnvironmentVariables, ...extension resolvedSettings envVars], enableEnvironmentVariableRedaction: true }). Reading packages/core/src/services/environmentSanitization.ts at 47f4a3e50ed0 (git show 47f4a3e50ed0:packages/core/src/services/environmentSanitization.ts): with redaction enabled, any key matching NEVER_ALLOWED_NAME_PATTERNS (/TOKEN/i, /SECRET/i, /PASSWORD/i, /KEY/i, /AUTH/i, /CREDENTIAL/i, ...) or values matching NEVER_ALLOWED_VALUE_PATTERNS (private keys, credential URLs, ghp_/AIzaSy/AKIA/eyJ.../sk_live keys, xox tokens) is omitted from the result entirely; only allowedSet, ALWAYS_ALLOWED and GEMINI_CLI_* keys survive. B allowlisted only extension-resolved settings, not the user's own env keys, so explicitly configured credentials were silently dropped. C (#18837, merge 0bc2d3ab166b, 2026-02-23) states in its body: 'Fixes a regression where environment variable expansion was missing in MCP server configurations, and sanitization was redacting explicitly provided user credentials (introduced in #17311). This caused MCP servers to fail with Connection closed errors when configured with dynamic secrets.' C's fix sanitizes only the base process.env and then merges user-provided env (expanded via new expandEnvVars/dotenv-expand) un-sanitized; C's added test in mcp-client.test.ts asserts SECRET_KEY: 'intentional-secret-123' is NOT redacted and TEST_EXPANDED: 'Value is $GEMINI_TEST_VAR' expands \u2014 both would fail under B's code (SECRET_KEY matches /SECRET/i and /KEY/i and would be dropped). Corroboration: git log 47f4a3e50ed0..0bc2d3ab166b shows B was entirely reverted on 2026-02-11 by e9a947481 'Revert unintended credentials exposure (#18840)', which restored the pre-B env construction; C then re-landed a refined version. Caveat checked: the 'expansion was missing' half of C is NOT a regression \u2014 git grep at 47f4a3e50ed0 and git log --all -S 'expandEnvVars' show expansion was never implemented in code (docs promised $VAR_NAME syntax since e613cbc44 'MCP documentation improvements (#1386)' but no code existed), so that half is new functionality. However, the redaction-of-explicit-credentials half is a clear regression: that behavior worked before B and broke because of B. Per rule 5 (C both extends B and repairs broken behaviour), the label is regression. Rejected alternatives: incomplete_generalization requires that nothing that worked before B is broken \u2014 false here, C explicitly repairs broken behaviour; other_defect_in_B requires the broken behavior to have never worked before B \u2014 false, user env values were passed verbatim before B; unrelated \u2014 C directly addresses the regression B introduced, same function and same env-construction code.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I have gathered enough evidence. Let me summarize my analysis:\n\n**What B (#17311) changed:** In `createTransport` (`packages/core/src/tools/mcp-client.ts`), B generalized A's sanitization: instead of `env: { ...sanitizeEnvironment(process.env, sanitizationConfig), ...(mcpServerConfig.env || {}) }` (user env spread in *after* sanitization, passed verbatim), B merged `process.env` + extension settings + **user-provided `mcpServerConfig.env`** into one pool and passed it to `sanitizeEnvironment` with `enableEnvironmentVariableRedaction: true` forced, allowlisting only extension-resolved settings. Per `environmentSanitization.ts`, keys matching `NEVER_ALLOWED_NAME_PATTERNS` (`/KEY/i`, `/TOKEN/i`, `/SECRET/i`, \u2026) or secret-looking values are **dropped entirely** from the env.\n\n**What C (#18837) does:** Sanitizes only the base `process.env`, then trusts and expands user-provided `env` (new `expandEnvVars` via dotenv-expand) and headers. C's body states: *\"Fixes a regression where \u2026 sanitization was redacting explicitly provided user credentials (introduced in #17311). This caused MCP servers to fail with 'Connection closed' errors when configured with dynamic secrets.\"* C's new test asserts `SECRET_KEY: 'intentional-secret-123'` is **not** redacted and `$VAR` expansion works \u2014 both would fail under B's code.\n\n**Corroboration:** `git log` shows B was fully reverted on 2026-02-11 by #18840 (\"Revert unintended credentials exposure\", commit `e9a947481`, which restored the pre-B env construction), and C re-landed a refined version on 2026-02-23.\n\n**Caveat on the \"expansion\" half:** `git grep`/`git log -S \"expandEnvVars\"` at B's merge (`47f4a3e50ed0`) and across all history show no expansion implementation ever existed for MCP config env \u2014 the docs promised `$VAR_NAME` syntax since #1386 (`e613cbc44`), but it was never implemented in code. So the expansion part of C is new functionality, not a regression. However, the redaction-of-explicit-credentials part is a genuine regression: that behavior worked before B (user env spread unsanitized) and broke after B (merged into the redaction pool). Per rule 5, C both extends B and repairs broken behaviour \u2192 `regression`.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.9, \"incomplete_generalization\": 0.05, \"other_defect_in_B\": 0.04, \"unrelated\": 0.01}, \"broken_behavior\": \"Stdio MCP servers configured with explicit environment-variable credentials in settings.json (e.g. \\\"env\\\": {\\\"API_KEY\\\": \\\"sk-...\\\"} or any key matching KEY/TOKEN/SECRET/PASSWORD/AUTH/CREDENTIAL patterns, or secret-looking values). Before B (PR #17311), user-provided env values were merged into the child-process env AFTER sanitizeEnvironment (env: { ...sanitizeEnvironment(process.env, sanitizationConfig), ...(mcpServerConfig.env || {}) }) and passed through verbatim, so the server received its credentials and connected. After B, process.env + extension settings + user env were merged into one pool passed to sanitizeEnvironment with enableEnvironmentVariableRedaction forced to true, and only extension-resolved settings were allowlisted; shouldRedactEnvironmentVariable then dropped keys matching NEVER_ALLOWED_NAME_PATTERNS (/KEY/i, /TOKEN/i, /SECRET/i, ...) or NEVER_ALLOWED_VALUE_PATTERNS entirely, so the server started without its credentials and failed (C: 'Connection closed' errors when configured with dynamic secrets).\", \"reason\": \"B (#17311, merge 47f4a3e50ed0, 2026-01-28) generalized A's (#15348) env sanitization in createTransport (packages/core/src/tools/mcp-client.ts). Before B the stdio branch built env as { ...sanitizeEnvironment(process.env, sanitizationConfig), ...(mcpServerConfig.env || {}) } \u2014 user-provided env vars were spread in after sanitization and reached the MCP server process verbatim. After B (confirmed by input.md's G+ and by the revert diff of e9a947481, which shows B's exact code) the branch became sanitizeEnvironment({ ...process.env, ...getExtensionEnvironment(extension), ...(mcpServerConfig.env || {}) }, { ..., allowedEnvironmentVariables: [...sanitizationConfig.allowedEnvironmentVariables, ...extension resolvedSettings envVars], enableEnvironmentVariableRedaction: true }). Reading packages/core/src/services/environmentSanitization.ts at 47f4a3e50ed0 (git show 47f4a3e50ed0:packages/core/src/services/environmentSanitization.ts): with redaction enabled, any key matching NEVER_ALLOWED_NAME_PATTERNS (/TOKEN/i, /SECRET/i, /PASSWORD/i, /KEY/i, /AUTH/i, /CREDENTIAL/i, ...) or values matching NEVER_ALLOWED_VALUE_PATTERNS (private keys, credential URLs, ghp_/AIzaSy/AKIA/eyJ.../sk_live keys, xox tokens) is omitted from the result entirely; only allowedSet, ALWAYS_ALLOWED and GEMINI_CLI_* keys survive. B allowlisted only extension-resolved settings, not the user's own env keys, so explicitly configured credentials were silently dropped. C (#18837, merge 0bc2d3ab166b, 2026-02-23) states in its body: 'Fixes a regression where environment variable expansion was missing in MCP server configurations, and sanitization was redacting explicitly provided user credentials (introduced in #17311). This caused MCP servers to fail with Connection closed errors when configured with dynamic secrets.' C's fix sanitizes only the base process.env and then merges user-provided env (expanded via new expandEnvVars/dotenv-expand) un-sanitized; C's added test in mcp-client.test.ts asserts SECRET_KEY: 'intentional-secret-123' is NOT redacted and TEST_EXPANDED: 'Value is $GEMINI_TEST_VAR' expands \u2014 both would fail under B's code (SECRET_KEY matches /SECRET/i and /KEY/i and would be dropped). Corroboration: git log 47f4a3e50ed0..0bc2d3ab166b shows B was entirely reverted on 2026-02-11 by e9a947481 'Revert unintended credentials exposure (#18840)', which restored the pre-B env construction; C then re-landed a refined version. Caveat checked: the 'expansion was missing' half of C is NOT a regression \u2014 git grep at 47f4a3e50ed0 and git log --all -S 'expandEnvVars' show expansion was never implemented in code (docs promised $VAR_NAME syntax since e613cbc44 'MCP documentation improvements (#1386)' but no code existed), so that half is new functionality. However, the redaction-of-explicit-credentials half is a clear regression: that behavior worked before B and broke because of B. Per rule 5 (C both extends B and repairs broken behaviour), the label is regression. Rejected alternatives: incomplete_generalization requires that nothing that worked before B is broken \u2014 false here, C explicitly repairs broken behaviour; other_defect_in_B requires the broken behavior to have never worked before B \u2014 false, user env values were passed verbatim before B; unrelated \u2014 C directly addresses the regression B introduced, same function and same env-construction code.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 142.1,
+ "tokens": {
+  "input": 263331,
+  "output": 3112,
+  "reasoning": 14027
+ },
+ "n_tool_calls": 15,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B17311__PR18837/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 0bc2d3ab166b'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e expandEnvVars -e dotenv-expand -e \"expand(\" 47f4a3e50ed0 -- packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 47f4a3e50ed0:packages/core/src/services/environmentSanitization.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 15 47f4a3e50ed0..0bc2d3ab166b -- packages/core/src/tools/mcp-client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show e9a947481 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e dotenv -e expandEnv 47f4a3e50ed0'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show e9a947481 -- packages/core/src/tools/mcp-client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 0bc2d3ab166b -- packages/core/src/tools/mcp-client.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 0bc2d3ab166b -- docs/tools/mcp-server.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -i -e \"expand\" -e \"\\\\$VAR\" -e \"environment variable\" 0bc2d3ab166b^ -- docs/tools/mcp-server.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"reference environment variables\" -e \"expand\" 47f4a3e50ed0^ -- docs/tools/mcp-server.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 10 -S \"reference environment variables\" -- docs/tools/mcp-server.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -i -e \"expand\" -e \"redact\" 0bc2d3ab166b^ -- packages/core/src/tools/mcp-client.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --all --oneline -S \"expandEnvVars\"'}"
+  }
+ ],
+ "error": null
+}

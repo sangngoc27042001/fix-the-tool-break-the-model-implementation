@@ -1,0 +1,118 @@
+{
+ "pair": "QwenLM__qwen-code__B9013__PR9945",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.42,
+   "other_defect_in_B": 0.05,
+   "unrelated": 0.5
+  },
+  "broken_behavior": "",
+  "reason": "B (#9013, squash commit f7b936630f55, 2026-08-24) generalized A's (#6854) tool-argument validation to the Anthropic wire: in packages/core/src/core/anthropicContentGenerator/anthropicContentGenerator.ts it reworked processStream to (1) wrap the source stream in a 'capturedStream' generator that captures upstream errors, (2) parse each completed tool_use argument buffer with the new shared parseToolCallArguments (new file tool-call-arguments.ts), (3) defer tool-call chunks and release them atomically only when the stop reason confirms (tool_use), (4) throw InvalidStreamError('MALFORMED_TOOL_CALL') for malformed JSON, non-object roots, open blocks, or unconfirmed deferred calls, while preserving the max_tokens escalation path; it also refactored the inline hasAssistantPayload check in processStreamWithEmptyFallback into a responseHasAssistantPayload helper, and switched streamingToolCallParser.hasInvalidToolCallArguments to the shared parser. Verified via 'git show --stat f7b936630f55' (8 files: anthropicContentGenerator.ts, geminiChat.ts, streamingToolCallParser.ts, stream-transport-retry.ts, tool-call-arguments.ts + tests) that B did NOT touch pipeline.ts, llm-chat.ts/geminiChat comments, contentGenerator.ts, stream guards, timeouts, or the generateContent stream setup.\n\nC (#9945, 045ae1fc2b69, 2026-08-29) adds stream idle/max-lifetime watchdogs to the Anthropic generator by moving the EXISTING OpenAI-pipeline guards (StreamInactivityTimeoutError, StreamLifetimeExceededError, resolveStreamIdleTimeoutMs, resolveStreamMaxLifetimeMs, withStreamGuards) verbatim into a new packages/core/src/core/stream-guards.ts and wrapping the Anthropic stream with withStreamGuards in generateContent. C's body: 'Before this change, Anthropic streams had no idle or total-lifetime bound and could leave the CLI waiting until the process was killed... This addresses findings 4 and 6 in #9005. Finding 1 and the tool-use portion of finding 3 were already addressed by #9013.'\n\nWhy not regression: the hang C fixes pre-dates B. 'git grep -n -e withStreamGuards -e streamIdleTimeoutMs f7b936630f55^1 -- .../anthropicContentGenerator.ts' returns no matches, and the same grep at f7b936630f55 also returns no matches, while the grep at f7b936630f55^1 in openaiContentGenerator/pipeline.ts matches (lines 376, 406, 538, 544, 688, 692): the Anthropic wire never had these guards and B neither added nor removed them. B's capturedStream wrapper does not change hang behavior (a silent stream hangs identically under the old direct 'for await (const event of stream)'). Issue #9005 (numbered before #9013) tracked the hang as a pre-existing finding, and C's body credits #9013 as a sibling fix for findings 1 and 3, not a cause. Nothing C repairs worked before B and failed because of B.\n\nWhy not other_defect_in_B: C modifies none of B's lines. B's malformed-argument logic (parseToolCallArguments, deferredToolCalls, throwMalformedToolCall, end-of-stream checks) is untouched by C's diff. The code C adapts \u2014 the 'processStreamWithEmptyFallback(..., perRequestAc.signal, ...)' call and the drainThenCleanup abort-on-drain wrapper \u2014 is pre-B code, verified byte-identical before and after B ('git grep -n -e processStreamWithEmptyFallback -e perRequestAc -e redactStreamErrors' at f7b936630f55^1 vs f7b936630f55 shows the same lines, shifted only by B's additions elsewhere). The probe-signal problem C solves (an already-aborted perRequestAc making the SDK reject with a spurious AbortError) is introduced by C's OWN new guard, whose finally aborts perRequestAc when the source drains; C fixes it within the same PR via a probeAc child of the caller's signal. The llm-chat.ts comment fixes (popPartialIfPushed -> popPendingPartialAssistantTurn) target stale comments that already existed at B's parent in geminiChat.ts ('git grep ... f7b936630f55^1 -- geminiChat.ts' shows them at lines 1544, 1551, 3720, 4680, 4834, 5585), so they are not B's defect either, and they are comment-only.\n\nWhy unrelated rather than incomplete_generalization: the strict test is 'C extends B's repair'. B's repair is rejecting malformed tool arguments; the repair C extends is the OpenAI pipeline's stream watchdogs (motivated by issue #8597, predating B and independent of A/B). C builds on no line of B: counterfactually, reverting B would leave C's diff unchanged. C's OpenAI pipeline.ts change is a behavior-preserving move + re-export (the withStreamGuards call site at pipeline.ts lines 436-447 is unchanged at 045ae1fc2b69). The only B-C relation is thematic: same target file, same umbrella audit issue #9005, and a scope-note cross-reference in C's body ('Finding 1 and the tool-use portion of finding 3 were already addressed by #9013') \u2014 i.e., 'a feature that merely mentions B'. This is why the auto-link signal was [b_xref_pr] and why the link is effectively incidental.\n\nThe residual doubt: a loose reading of incomplete_generalization ('C extends the Anthropic-wire hardening that B represents to error types B did not cover \u2014 hangs instead of malformed arguments, i.e., 'another error type') is textually supportable given C's explicit positioning relative to #9013 and the shared file/audit, so this pair sits on the unrelated/incomplete_generalization boundary.",
+  "need_review_again": true,
+  "review_note": "The uncertainty is unrelated vs incomplete_generalization. A reviewer should decide whether 'B's repair' is read narrowly as B's actual change (malformed Anthropic tool-argument rejection \u2014 then C, which extends the separate #8597-era OpenAI stream-watchdog lineage to the Anthropic wire and touches no line of B, is 'unrelated') or loosely as 'the Anthropic-wire stream robustness B and C jointly address under issue #9005' (then C covering findings 4/6 = situations B did not cover would be 'incomplete_generalization'). Facts already verified: the Anthropic generator had no withStreamGuards/streamIdleTimeoutMs before B or at B (git grep at f7b936630f55^1 and f7b936630f55), guards existed only in openaiContentGenerator/pipeline.ts before B; B's diff (git show f7b936630f55) touches only processStream/validation plus a helper refactor; the probe/drainThenCleanup code C adapts is pre-B and unchanged by B; the stale popPartialIfPushed comments pre-date B. Not verifiable without web: the contents of issue #9005 (whether it is framed as one audit that B partially addressed) \u2014 a reviewer with web access should confirm how #9005 and #9013 are framed, which would settle the loose-vs-narrow reading."
+ },
+ "final_text": "I have all the evidence needed. Let me summarize the analysis before giving the final label.\n\n**What B (#9013, `f7b936630f55`) changed** (verified via `git show f7b936630f55 --stat` and the full file diff):\n- `anthropicContentGenerator.ts`: `processStream` now wraps the source in a `capturedStream` error-capturing generator, validates each `tool_use` argument buffer with the new shared `parseToolCallArguments` (`tool-call-arguments.ts`), defers tool-call chunks and releases them only on a trustworthy stop reason, and throws `InvalidStreamError('MALFORMED_TOOL_CALL')` for malformed/non-object/open/unconfirmed cases, while preserving the `max_tokens` recovery path. Plus a `responseHasAssistantPayload` helper refactor in `processStreamWithEmptyFallback`.\n- `streamingToolCallParser.ts` (A's inline check \u2192 shared parser), new `stream-transport-retry.ts`, small `geminiChat.ts` change.\n- B did **not** touch: stream watchdogs, `generateContent`'s stream setup, `perRequestAc` plumbing, `drainThenCleanup`, the fallback-probe signal, `pipeline.ts`, or the `llm-chat`/`geminiChat` comments.\n\n**Key verifications:**\n- `git grep -e withStreamGuards -e streamIdleTimeoutMs` in the Anthropic generator: **no matches at B's parent and no matches at B** \u2192 the Anthropic wire had no idle/lifetime watchdog before B, and B added/removed none. The same grep at B's parent in `openaiContentGenerator/pipeline.ts` matches (lines 376\u2013692) \u2192 guards existed only on the OpenAI wire before B.\n- The `processStreamWithEmptyFallback(..., perRequestAc.signal, ...)` call site and the `drainThenCleanup` abort-on-drain wrapper are byte-identical before and after B \u2192 C modifies pre-B code, not B's code.\n- The stale `popPartialIfPushed` comments C \"fixes\" in `llm-chat.ts` already existed at B's parent in `geminiChat.ts` (the file was later renamed) \u2192 not introduced by B.\n- C's OpenAI `pipeline.ts` change is a verbatim move of the guard code into a new `stream-guards.ts` with re-exports; the OpenAI call site is unchanged \u2192 behavior-preserving refactor.\n\n**Reasoning:** C (#9945) fixes a pre-existing gap \u2014 silent/drip-fed Anthropic streams with no bound (\"Before this change, Anthropic streams had no idle or total-lifetime bound\"; issue #9005 findings 4 and 6, numbered before #9013) \u2014 by generalizing the *OpenAI pipeline's* stream watchdogs to the Anthropic wire. It does not repair anything B broke (the hang predates B), does not touch any line B added (B's malformed-argument logic is untouched), and the probe-signal defect C adapts to is introduced by C's own new guard (`withStreamGuards`' `finally` aborts `perRequestAc` on drain). C's only relation to B is thematic: same file, same umbrella audit issue, and a scope-note cross-reference (\"Finding 1 and the tool-use portion of finding 3 were already addressed by #9013\"). Counterfactually, reverting B would leave C's diff unchanged \u2014 C extends a different repair lineage (#8597-era OpenAI guards), not B's repair (malformed tool-argument rejection). This makes `unrelated` the best fit under the strict definitions, though a loose reading of \"more situations of the same Anthropic-wire hardening effort\" would support `incomplete_generalization`, so I flag it for review.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.42, \"other_defect_in_B\": 0.05, \"unrelated\": 0.5}, \"broken_behavior\": \"\", \"reason\": \"B (#9013, squash commit f7b936630f55, 2026-08-24) generalized A's (#6854) tool-argument validation to the Anthropic wire: in packages/core/src/core/anthropicContentGenerator/anthropicContentGenerator.ts it reworked processStream to (1) wrap the source stream in a 'capturedStream' generator that captures upstream errors, (2) parse each completed tool_use argument buffer with the new shared parseToolCallArguments (new file tool-call-arguments.ts), (3) defer tool-call chunks and release them atomically only when the stop reason confirms (tool_use), (4) throw InvalidStreamError('MALFORMED_TOOL_CALL') for malformed JSON, non-object roots, open blocks, or unconfirmed deferred calls, while preserving the max_tokens escalation path; it also refactored the inline hasAssistantPayload check in processStreamWithEmptyFallback into a responseHasAssistantPayload helper, and switched streamingToolCallParser.hasInvalidToolCallArguments to the shared parser. Verified via 'git show --stat f7b936630f55' (8 files: anthropicContentGenerator.ts, geminiChat.ts, streamingToolCallParser.ts, stream-transport-retry.ts, tool-call-arguments.ts + tests) that B did NOT touch pipeline.ts, llm-chat.ts/geminiChat comments, contentGenerator.ts, stream guards, timeouts, or the generateContent stream setup.\\n\\nC (#9945, 045ae1fc2b69, 2026-08-29) adds stream idle/max-lifetime watchdogs to the Anthropic generator by moving the EXISTING OpenAI-pipeline guards (StreamInactivityTimeoutError, StreamLifetimeExceededError, resolveStreamIdleTimeoutMs, resolveStreamMaxLifetimeMs, withStreamGuards) verbatim into a new packages/core/src/core/stream-guards.ts and wrapping the Anthropic stream with withStreamGuards in generateContent. C's body: 'Before this change, Anthropic streams had no idle or total-lifetime bound and could leave the CLI waiting until the process was killed... This addresses findings 4 and 6 in #9005. Finding 1 and the tool-use portion of finding 3 were already addressed by #9013.'\\n\\nWhy not regression: the hang C fixes pre-dates B. 'git grep -n -e withStreamGuards -e streamIdleTimeoutMs f7b936630f55^1 -- .../anthropicContentGenerator.ts' returns no matches, and the same grep at f7b936630f55 also returns no matches, while the grep at f7b936630f55^1 in openaiContentGenerator/pipeline.ts matches (lines 376, 406, 538, 544, 688, 692): the Anthropic wire never had these guards and B neither added nor removed them. B's capturedStream wrapper does not change hang behavior (a silent stream hangs identically under the old direct 'for await (const event of stream)'). Issue #9005 (numbered before #9013) tracked the hang as a pre-existing finding, and C's body credits #9013 as a sibling fix for findings 1 and 3, not a cause. Nothing C repairs worked before B and failed because of B.\\n\\nWhy not other_defect_in_B: C modifies none of B's lines. B's malformed-argument logic (parseToolCallArguments, deferredToolCalls, throwMalformedToolCall, end-of-stream checks) is untouched by C's diff. The code C adapts \u2014 the 'processStreamWithEmptyFallback(..., perRequestAc.signal, ...)' call and the drainThenCleanup abort-on-drain wrapper \u2014 is pre-B code, verified byte-identical before and after B ('git grep -n -e processStreamWithEmptyFallback -e perRequestAc -e redactStreamErrors' at f7b936630f55^1 vs f7b936630f55 shows the same lines, shifted only by B's additions elsewhere). The probe-signal problem C solves (an already-aborted perRequestAc making the SDK reject with a spurious AbortError) is introduced by C's OWN new guard, whose finally aborts perRequestAc when the source drains; C fixes it within the same PR via a probeAc child of the caller's signal. The llm-chat.ts comment fixes (popPartialIfPushed -> popPendingPartialAssistantTurn) target stale comments that already existed at B's parent in geminiChat.ts ('git grep ... f7b936630f55^1 -- geminiChat.ts' shows them at lines 1544, 1551, 3720, 4680, 4834, 5585), so they are not B's defect either, and they are comment-only.\\n\\nWhy unrelated rather than incomplete_generalization: the strict test is 'C extends B's repair'. B's repair is rejecting malformed tool arguments; the repair C extends is the OpenAI pipeline's stream watchdogs (motivated by issue #8597, predating B and independent of A/B). C builds on no line of B: counterfactually, reverting B would leave C's diff unchanged. C's OpenAI pipeline.ts change is a behavior-preserving move + re-export (the withStreamGuards call site at pipeline.ts lines 436-447 is unchanged at 045ae1fc2b69). The only B-C relation is thematic: same target file, same umbrella audit issue #9005, and a scope-note cross-reference in C's body ('Finding 1 and the tool-use portion of finding 3 were already addressed by #9013') \u2014 i.e., 'a feature that merely mentions B'. This is why the auto-link signal was [b_xref_pr] and why the link is effectively incidental.\\n\\nThe residual doubt: a loose reading of incomplete_generalization ('C extends the Anthropic-wire hardening that B represents to error types B did not cover \u2014 hangs instead of malformed arguments, i.e., 'another error type') is textually supportable given C's explicit positioning relative to #9013 and the shared file/audit, so this pair sits on the unrelated/incomplete_generalization boundary.\", \"need_review_again\": true, \"review_note\": \"The uncertainty is unrelated vs incomplete_generalization. A reviewer should decide whether 'B's repair' is read narrowly as B's actual change (malformed Anthropic tool-argument rejection \u2014 then C, which extends the separate #8597-era OpenAI stream-watchdog lineage to the Anthropic wire and touches no line of B, is 'unrelated') or loosely as 'the Anthropic-wire stream robustness B and C jointly address under issue #9005' (then C covering findings 4/6 = situations B did not cover would be 'incomplete_generalization'). Facts already verified: the Anthropic generator had no withStreamGuards/streamIdleTimeoutMs before B or at B (git grep at f7b936630f55^1 and f7b936630f55), guards existed only in openaiContentGenerator/pipeline.ts before B; B's diff (git show f7b936630f55) touches only processStream/validation plus a helper refactor; the probe/drainThenCleanup code C adapts is pre-B and unchanged by B; the stale popPartialIfPushed comments pre-date B. Not verifiable without web: the contents of issue #9005 (whether it is framed as one audit that B partially addressed) \u2014 a reviewer with web access should confirm how #9005 and #9013 are framed, which would settle the loose-vs-narrow reading.\"}",
+ "seconds": 289.2,
+ "tokens": {
+  "input": 410108,
+  "output": 4819,
+  "reasoning": 29967
+ },
+ "n_tool_calls": 18,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B9013__PR9945/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B9013__PR9945/input.md', 'offset': 1272}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -8 f7b936630f55'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e withStreamGuards -e streamIdleTimeoutMs f7b936630f55 -- packages/core/src/core/anthropicContentGenerator/anthropicContentGenerator."
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e withStreamGuards -e streamIdleTimeoutMs f7b936630f55^1 -- packages/core/src/core/openaiContentGenerator/pipeline.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -8 045ae1fc2b69'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e withStreamGuards -e streamIdleTimeoutMs f7b936630f55^1 -- packages/core/src/core/anthropicContentGenerator/anthropicContentGenerato"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat f7b936630f55'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e popPartialIfPushed -e popPendingPartialAssistantTurn f7b936630f55 -- packages/core/src/core/llm-chat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e processStreamWithEmptyFallback -e perRequestAc -e redactStreamErrors f7b936630f55^1 -- packages/core/src/core/anthropicContentGener"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e processStreamWithEmptyFallback -e perRequestAc -e redactStreamErrors f7b936630f55 -- packages/core/src/core/anthropicContentGenerat"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show f7b936630f55 -- packages/core/src/core/anthropicContentGenerator/anthropicContentGenerator.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e popPendingPartialAssistantTurn -e popPartialIfPushed f7b936630f55 -- packages/core/src/core'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e popPendingPartialAssistantTurn 045ae1fc2b69 -- packages/core/src/core/llm-chat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 18 -A 12 -e \"Abort the child once the stream\" f7b936630f55 -- packages/core/src/core/anthropicContentGenerator/anthropicContentGene"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e popPartialIfPushed -e popPendingPartialAssistantTurn f7b936630f55^1 -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 4 -A 14 -e \"withStreamGuards(\" 045ae1fc2b69 -- packages/core/src/core/openaiContentGenerator/pipeline.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -A 8 -e \"async function* withStreamGuards\" 045ae1fc2b69 -- packages/core/src/core/stream-guards.ts'}"
+  }
+ ],
+ "error": null
+}

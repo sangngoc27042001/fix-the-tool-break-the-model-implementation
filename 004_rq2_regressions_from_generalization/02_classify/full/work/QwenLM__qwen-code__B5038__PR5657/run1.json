@@ -1,0 +1,118 @@
+{
+ "pair": "QwenLM__qwen-code__B5038__PR5657",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "incomplete_generalization",
+  "p": {
+   "regression": 0.06,
+   "incomplete_generalization": 0.52,
+   "other_defect_in_B": 0.36,
+   "unrelated": 0.06
+  },
+  "broken_behavior": "",
+  "reason": "B (#5038, merge d0a3cd65baee, 2026-06-18/19) made provider-supplied tool-call ids idempotent: in nonInteractiveCli.ts, useGeminiStream.ts (TUI), agent-core.ts and acp-integration/session/Session.ts it seeds a handledProviderToolCallIds set from getHistoryFunctionResponseIds() and, on a replayed provider id, answers with a synthetic duplicate-error result via the new createDuplicateProviderToolCallResponse (confirmed new in packages/core/src/core/turn.ts by `git show d0a3cd65baee -- packages/core/src/core/turn.ts`; B also adds ToolCallRequestInfo.providerCallId). Verified pre-B state: `git grep -n -e providerCallId -e handledProviderToolCallIds d0a3cd65baee~1 -- packages/cli/src/ui/hooks/useGeminiStream.ts` returns nothing, i.e. before B replayed ids were simply treated as new calls and executed again (earlier fix A #5107/5b3d7f7055 only normalized/suffixed ids and dropped same-turn replays). C (#5657, merge 7bd7eaa30d7e, 2026-06-25; `git log d0a3cd65baee..7bd7eaa30d7e` shows only C, so C sits directly on B) does NOT change B's first-duplicate behavior: C's own body says 'The first duplicate provider tool-call id still gets a synthetic duplicate-error function response' and 'The fix keeps the existing duplicate suppression behavior for the first replay, but adds a circuit breaker for repeated duplicate responses'. Instead C adds a new mechanism: findRepeatedDuplicateProviderToolCall + markDuplicateProviderToolCallResponseSent (new helpers in turn.ts, verified via `git show 7bd7eaa30d7e -- packages/core/src/core/turn.ts`), applied at the same four entry points, so that a second occurrence of an id that already received a synthetic duplicate response (or the same already-handled id appearing more than once in one batch) drops the batch and ends the run (AgentCore: AgentTerminateMode.LOOP_DETECTED; non-interactive: LoopType.GLOBAL_TOOL_CALL_DUPLICATE loop-detected result), plus a per-prompt clear() of C's own new duplicateProviderToolCallResponseIds set in ACP Session. Why not regression: the situation C fixes \u2014 a deterministic provider replaying an already-completed tool-call id round after round \u2014 was already broken before B. B's own body quotes issue #5014's pre-B evidence: 'the original #5014 reproduction ... repeatedly executed the same shell_1 provider tool call, with the side-effect write occurring hundreds of times', i.e. pre-B the same replay scenario looped (with repeated executions and side effects); after B it still loops but with repeated synthetic duplicate responses (#5641, observed on 0.18.5: '101 provider requests and the mock provider observed 100 repeated tool-result submissions'). No behaviour that worked before B fails after B: B changed the loop's payload (real re-executed results -> synthetic duplicate-error results) and eliminated the side-effect amplification B targeted; the missing piece \u2014 a termination/circuit-breaker condition for persistent replays \u2014 was absent before B, after B, and is what C adds. C's own expectation from #5641 ('Qwen Code should execute each provider tool-call ID at most once') is in fact satisfied by B; the complaint is the non-terminating loop, which predates B. Why incomplete_generalization over other_defect_in_B: C preserves B's covered case exactly and extends the duplicate-id repair to a situation B did not cover (the same provider id repeating again after a synthetic response was already sent, or multiple handled-id occurrences within one batch), across all four call sites via one shared helper; B's code does exactly what B claimed (first call executes, every duplicate answered synthetically, never re-executed), so nothing in B 'misbehaves' \u2014 the absence of a circuit breaker is an uncovered situation, not a malfunction. However, the case is genuinely close to other_defect_in_B: the repeated-synthetic-response loop is composed entirely of B's brand-new synthetic-response path (impossible pre-B), and one could read #5641 as 'B's fix for #5014's replay loop did not fully work \u2014 the run still loops'. The ACP per-prompt reset and the LOOP_DETECTED-vs-generic-error messaging concern C's own new tracking set introduced in this same PR ('This revision also clears ACP duplicate-response tracking...', 'otherwise the headless/interactive agent path stops correctly but reports the stop as a generic error' \u2014 review feedback on C's own revision), so they are not evidence about B either. Git commands run: log --oneline -3 on both merge commits; log d0a3cd65baee..7bd7eaa30d7e; show d0a3cd65baee -- packages/core/src/core/turn.ts and -- packages/cli/src/acp-integration/session/Session.ts; show 7bd7eaa30d7e -- packages/core/src/core/turn.ts and --stat; grep for providerCallId/handledProviderToolCallIds at d0a3cd65baee~1; grep for getHistoryFunctionResponseIds at d0a3cd65baee~1 (existed in client.ts/geminiChat.ts before B); log for toolCallIdUtils.ts showing A=5b3d7f7055 (#5107) precedes B.",
+  "need_review_again": true,
+  "review_note": "Top probability is 0.52 and two labels are plausible. The uncertain boundary is incomplete_generalization vs other_defect_in_B: whether C's repeated-duplicate circuit breaker is (a) an extension of B's duplicate-id repair to a situation B never covered (the same id repeating after a synthetic response was already sent \u2014 chosen here, based on C's explicit 'keeps the existing duplicate suppression behavior for the first replay, but adds a circuit breaker' and on B's code behaving as documented), or (b) a defect in B's brand-new synthetic-duplicate-response path / B's fix not terminating the #5014-style replay loop it targeted. A reviewer should also confirm that npm 0.18.5 (the version in #5641) includes B's merge d0a3cd65baee (no release tag was found in the clone to check this directly), and re-verify the pre-B loop evidence quoted in B's body (#5014: hundreds of repeated shell_1 executions pre-B), which is what rules out a regression label."
+ },
+ "final_text": "Both merge commits verified, and C's merge (`7bd7eaa30d7e`) sits directly on top of B's merge (`d0a3cd65baee`) \u2014 `git log d0a3cd65baee..7bd7eaa30d7e` lists only C. I have enough evidence to label.\n\n**Summary of analysis:**\n\n- **B (#5038)** added, across the four execution paths (nonInteractiveCli, useGeminiStream/TUI, AgentCore, ACP Session), a `handledProviderToolCallIds` set (seeded from `getHistoryFunctionResponseIds()`) plus `createDuplicateProviderToolCallResponse` (new in `turn.ts`, verified via `git show d0a3cd65baee -- packages/core/src/core/turn.ts`): a replayed provider tool-call id is no longer re-executed; it gets a synthetic duplicate-error result. Pre-B, there was no such mechanism at all (`git grep` for `providerCallId`/`handledProviderToolCallIds` in pre-B `useGeminiStream.ts` returns nothing).\n- **C (#5657)** does not correct any of B's first-duplicate behavior \u2014 it explicitly *keeps* it (\"The first duplicate provider tool-call id still gets a synthetic duplicate-error function response\"; \"keeps the existing duplicate suppression behavior for the first replay, but adds a circuit breaker\"). It adds a brand-new repeated-duplicate circuit breaker (`findRepeatedDuplicateProviderToolCall` + `markDuplicateProviderToolCallResponseSent`, new in `turn.ts`), LOOP_DETECTED termination in AgentCore, and a per-prompt ACP reset of C's *own* new set.\n- **Regression is ruled out by the input's own evidence:** B's body quotes issue #5014 (the pre-B state of this exact scenario): \"the original #5014 reproduction \u2026 repeatedly executed the same `shell_1` provider tool call, with the side-effect write occurring hundreds of times.\" So the replay scenario looped badly *before* B (with repeated executions) and kept looping after B (with repeated synthetic responses, per #5641: 101 provider requests, 100 repeated submissions on 0.18.5). Nothing that worked before B is broken; C's circuit breaker terminates a loop class that no version (pre-B, B, or C) had ever terminated.\n- The residual judgment is `incomplete_generalization` vs `other_defect_in_B`: C's guard handles a situation B never covered (the same id repeating *again* after a synthetic response was already sent, or several times in one batch), and B's code does exactly what it claimed (first call executes, duplicates answered synthetically, never re-executed \u2014 #5641's own expectation \"execute each provider tool-call ID at most once\" holds after B). But one could also read the loop as a defect of B's brand-new synthetic-response path. Hence `need_review_again`.\n\n{\"label\": \"incomplete_generalization\", \"p\": {\"regression\": 0.06, \"incomplete_generalization\": 0.52, \"other_defect_in_B\": 0.36, \"unrelated\": 0.06}, \"broken_behavior\": \"\", \"reason\": \"B (#5038, merge d0a3cd65baee, 2026-06-18/19) made provider-supplied tool-call ids idempotent: in nonInteractiveCli.ts, useGeminiStream.ts (TUI), agent-core.ts and acp-integration/session/Session.ts it seeds a handledProviderToolCallIds set from getHistoryFunctionResponseIds() and, on a replayed provider id, answers with a synthetic duplicate-error result via the new createDuplicateProviderToolCallResponse (confirmed new in packages/core/src/core/turn.ts by `git show d0a3cd65baee -- packages/core/src/core/turn.ts`; B also adds ToolCallRequestInfo.providerCallId). Verified pre-B state: `git grep -n -e providerCallId -e handledProviderToolCallIds d0a3cd65baee~1 -- packages/cli/src/ui/hooks/useGeminiStream.ts` returns nothing, i.e. before B replayed ids were simply treated as new calls and executed again (earlier fix A #5107/5b3d7f7055 only normalized/suffixed ids and dropped same-turn replays). C (#5657, merge 7bd7eaa30d7e, 2026-06-25; `git log d0a3cd65baee..7bd7eaa30d7e` shows only C, so C sits directly on B) does NOT change B's first-duplicate behavior: C's own body says 'The first duplicate provider tool-call id still gets a synthetic duplicate-error function response' and 'The fix keeps the existing duplicate suppression behavior for the first replay, but adds a circuit breaker for repeated duplicate responses'. Instead C adds a new mechanism: findRepeatedDuplicateProviderToolCall + markDuplicateProviderToolCallResponseSent (new helpers in turn.ts, verified via `git show 7bd7eaa30d7e -- packages/core/src/core/turn.ts`), applied at the same four entry points, so that a second occurrence of an id that already received a synthetic duplicate response (or the same already-handled id appearing more than once in one batch) drops the batch and ends the run (AgentCore: AgentTerminateMode.LOOP_DETECTED; non-interactive: LoopType.GLOBAL_TOOL_CALL_DUPLICATE loop-detected result), plus a per-prompt clear() of C's own new duplicateProviderToolCallResponseIds set in ACP Session. Why not regression: the situation C fixes \u2014 a deterministic provider replaying an already-completed tool-call id round after round \u2014 was already broken before B. B's own body quotes issue #5014's pre-B evidence: 'the original #5014 reproduction ... repeatedly executed the same shell_1 provider tool call, with the side-effect write occurring hundreds of times', i.e. pre-B the same replay scenario looped (with repeated executions and side effects); after B it still loops but with repeated synthetic duplicate responses (#5641, observed on 0.18.5: '101 provider requests and the mock provider observed 100 repeated tool-result submissions'). No behaviour that worked before B fails after B: B changed the loop's payload (real re-executed results -> synthetic duplicate-error results) and eliminated the side-effect amplification B targeted; the missing piece \u2014 a termination/circuit-breaker condition for persistent replays \u2014 was absent before B, after B, and is what C adds. C's own expectation from #5641 ('Qwen Code should execute each provider tool-call ID at most once') is in fact satisfied by B; the complaint is the non-terminating loop, which predates B. Why incomplete_generalization over other_defect_in_B: C preserves B's covered case exactly and extends the duplicate-id repair to a situation B did not cover (the same provider id repeating again after a synthetic response was already sent, or multiple handled-id occurrences within one batch), across all four call sites via one shared helper; B's code does exactly what B claimed (first call executes, every duplicate answered synthetically, never re-executed), so nothing in B 'misbehaves' \u2014 the absence of a circuit breaker is an uncovered situation, not a malfunction. However, the case is genuinely close to other_defect_in_B: the repeated-synthetic-response loop is composed entirely of B's brand-new synthetic-response path (impossible pre-B), and one could read #5641 as 'B's fix for #5014's replay loop did not fully work \u2014 the run still loops'. The ACP per-prompt reset and the LOOP_DETECTED-vs-generic-error messaging concern C's own new tracking set introduced in this same PR ('This revision also clears ACP duplicate-response tracking...', 'otherwise the headless/interactive agent path stops correctly but reports the stop as a generic error' \u2014 review feedback on C's own revision), so they are not evidence about B either. Git commands run: log --oneline -3 on both merge commits; log d0a3cd65baee..7bd7eaa30d7e; show d0a3cd65baee -- packages/core/src/core/turn.ts and -- packages/cli/src/acp-integration/session/Session.ts; show 7bd7eaa30d7e -- packages/core/src/core/turn.ts and --stat; grep for providerCallId/handledProviderToolCallIds at d0a3cd65baee~1; grep for getHistoryFunctionResponseIds at d0a3cd65baee~1 (existed in client.ts/geminiChat.ts before B); log for toolCallIdUtils.ts showing A=5b3d7f7055 (#5107) precedes B.\", \"need_review_again\": true, \"review_note\": \"Top probability is 0.52 and two labels are plausible. The uncertain boundary is incomplete_generalization vs other_defect_in_B: whether C's repeated-duplicate circuit breaker is (a) an extension of B's duplicate-id repair to a situation B never covered (the same id repeating after a synthetic response was already sent \u2014 chosen here, based on C's explicit 'keeps the existing duplicate suppression behavior for the first replay, but adds a circuit breaker' and on B's code behaving as documented), or (b) a defect in B's brand-new synthetic-duplicate-response path / B's fix not terminating the #5014-style replay loop it targeted. A reviewer should also confirm that npm 0.18.5 (the version in #5641) includes B's merge d0a3cd65baee (no release tag was found in the clone to check this directly), and re-verify the pre-B loop evidence quoted in B's body (#5014: hundreds of repeated shell_1 executions pre-B), which is what rules out a regression label.\"}",
+ "seconds": 257.9,
+ "tokens": {
+  "input": 694360,
+  "output": 3802,
+  "reasoning": 27209
+ },
+ "n_tool_calls": 18,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B5038__PR5657/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B5038__PR5657/input.md', 'offset': 1117}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 d0a3cd65baee'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 7bd7eaa30d7e'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e createDuplicateProviderToolCallResponse -e getHistoryFunctionResponseIds d0a3cd65baee -- packages/core/src/core/turn.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -1 d0a3cd65baee..7bd7eaa30d7e'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 d0a3cd65baee~1 -- packages/core/src/core/turn.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n \"getHistoryFunctionResponseIds\" d0a3cd65baee~1 -- packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d0a3cd65baee -- packages/core/src/core/turn.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d0a3cd65baee -- packages/cli/src/acp-integration/session/Session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -1 d0a3cd65baee --grep=\"5107\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -5 d0a3cd65baee -- packages/core/src/core/toolCallIdUtils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e providerCallId -e handledProviderToolCallIds d0a3cd65baee~1 -- packages/cli/src/ui/hooks/useGeminiStream.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 5b3d7f7055 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e findRepeatedDuplicateProviderToolCall -e markDuplicateProviderToolCallResponseSent 7bd7eaa30d7e -- packages/core/src/core/turn.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -1 --all --grep=\"0.18.5\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 7bd7eaa30d7e -- packages/core/src/core/turn.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 7bd7eaa30d7e --stat'}"
+  }
+ ],
+ "error": null
+}

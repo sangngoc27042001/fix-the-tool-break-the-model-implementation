@@ -1,0 +1,98 @@
+{
+ "pair": "OpenHands__OpenHands__B13909__PR15012",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.01,
+   "incomplete_generalization": 0.04,
+   "other_defect_in_B": 0.29,
+   "unrelated": 0.66
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #13909, merge 0eafa9fd15ee, 2026-04-14) is a Jira Cloud-only PR: 'APP-1170: Jira : add V1 conversation support and multiple bug fixes'. Its diff (git show --stat 0eafa9fd15ee) touches jira_manager.py (send_message now uses the new format_jira_comment_body helper; start_job drops the V2 JiraCallbackProcessor registration), jira_payload.py (whitespace-split label parsing), a NEW jira_v1_callback_processor.py (JiraV1CallbackProcessor), jira_view.py (conversation creation migrated to the V1 app-conversation system), integrations/utils.py (adds format_jira_comment_body = {'body': markdown_to_jira_markup(message)}, dedups infer_repo_from_message) and a logging tweak in routes/integration/jira.py. It touches NO timeouts and NO Jira DC code. C (PR #15012, merge de4e2eb26541, 2026-06-27) adds env-configurable JIRA_HTTP_TIMEOUT / JIRA_DC_HTTP_TIMEOUT constants (default 30) in server/auth/constants.py and applies them to every bare httpx.AsyncClient and hardcoded timeout=30.0 across both Jira Cloud (jira_manager.py send_message, jira_v1_callback_processor.py, jira_view.py get_issue_details) and Jira DC (7 bare clients in jira_dc_manager.py, jira_dc_v1_callback_processor.py, jira_dc_view.py, jira_dc_user_token.py). C's description frames the problem as pre-existing and systemic: 'Several server-side calls to Jira build httpx.AsyncClient without a timeout, so they inherit httpx's 5-second default, while other paths already use 30.0. On slow on-prem Jira DC (behind corporate proxies/firewalls) the 5s calls can time out even when Jira is reachable... Every other integration (github, gitlab, bitbucket, bitbucket DC, azure devops, slack) already uses 30s as its baseline'. Evidence that the 5s behaviour predates B and was not changed by B: git grep -n 'httpx.AsyncClient' 0eafa9fd15ee~1 shows the bare clients already at jira_manager.py:365 (send_message) and jira_view.py:81 (get_issue_details) BEFORE B, and B's own diff leaves the send_message client line untouched (only the adjacent data=... line changed, from A's {'body': markdown_to_jira_markup(message)} to the equivalent format_jira_comment_body(message)). The pre-B summary-posting path (old V2 JiraCallbackProcessor, shown via git show 0eafa9fd15ee~1:enterprise/server/conversation_callback_processor/jira_callback_processor.py) posted through jira_manager.send_message, i.e. the same 5s bare client, so even the V1 migration did not change timeout behaviour on that path. The Jira DC side of C is entirely code B never touched: git log 0eafa9fd15ee..de4e2eb26541 -- jira_dc_manager.py shows the other PRs (#14034, #14520, #14522, #14532, #14250, KOTS service accounts, etc.) that added the bare clients C fixes, and git log --diff-filter=A shows jira_dc_v1_callback_processor.py was created by #14034 (2026-04-21), AFTER B. The only C change inside B-authored code is adding a timeout to JiraV1CallbackProcessor._post_summary_to_jira (new file from B) and making B's hardcoded timeout=30.0 in _ask_question configurable; that is a small fragment of C's 10-file scope, and the 5s pattern there mirrors the pre-existing send_message pattern, so nothing that worked before B regressed. Why other labels are rejected: regression - no behaviour that worked before B is shown broken by B; the timeout problem and C's DC motivation predate/are independent of B. incomplete_generalization - C does not extend any fix of A's or B's (markdown-to-Jira-wiki-markup) anywhere; after C the jira_dc files still use inline {'body': markdown_to_jira_markup(message)}, and C's concern (HTTP timeouts) is orthogonal to both A's and B's changes. other_defect_in_B - partially true for one hunk (C adds a timeout to B's new _post_summary_to_jira), but C as a whole is a systemic consistency PR whose stated motivation is pre-existing 5s-vs-30s inconsistency and a slow on-prem Jira DC customer, not a defect in B's code; the broken behaviour (5s defaults) also existed before B in the old paths, so it is not a defect B introduced either. The link signal [c_trace] with lines_of_B=3 is explained by coincidental overlap: C's jira_manager.py hunk shows B's 'data = format_jira_comment_body(message)' line as context, and C touches a file B created.",
+  "need_review_again": true,
+  "review_note": "Top probability is below 0.7 because of genuine ambiguity between 'unrelated' and 'other_defect_in_B': C does add a timeout to a bare httpx client inside B's newly created jira_v1_callback_processor.py (_post_summary_to_jira) and replaces B's hardcoded timeout=30.0 in the same file. A reviewer could reasonably count that fragment as C fixing a defect in B's new code. I labelled unrelated because (a) that is one hunk of a 10-file PR whose stated motivation is pre-existing inconsistency and slow on-prem Jira DC (code B never touched), and (b) the 5s-default pattern in B's new file mirrors the pre-B send_message pattern, so no previously-working behaviour was lost. Reviewer should check whether the study's convention treats a systemic follow-up that happens to touch a few lines of B-authored code as unrelated, and confirm the pre-B bare-client facts (jira_manager.py:365 and jira_view.py:81 at 0eafa9fd15ee~1)."
+ },
+ "final_text": "I now have the complete picture. Let me summarize the analysis.\n\n**What B (PR #13909, merge `0eafa9fd15ee`) changed:** Jira Cloud files only \u2014 `jira_manager.py` (uses new `format_jira_comment_body` helper in `send_message`, drops V2 `JiraCallbackProcessor` registration), `jira_payload.py` (label splitting), new `jira_v1_callback_processor.py` (V1 callback processor), `jira_view.py` (migration to V1 app-conversation system), `utils.py`, and a routes logging tweak. Verified via `git show --stat 0eafa9fd15ee` and per-file diffs. B changed **no timeout handling**: `git grep` at `0eafa9fd15ee~1` shows the bare `httpx.AsyncClient(verify=httpx_verify_option())` (httpx 5 s default) already existed in `jira_manager.py:365` (`send_message`) and `jira_view.py:81` before B, and the old V2 `JiraCallbackProcessor` posted summaries through that same bare-client `send_message`.\n\n**What C (PR #15012, merge `de4e2eb26541`) changed:** adds `JIRA_HTTP_TIMEOUT`/`JIRA_DC_HTTP_TIMEOUT` env-configurable constants (default 30) and applies them to every bare client and hardcoded `timeout=30.0` across **both** Jira Cloud and Jira DC. C's own description frames this as a pre-existing inconsistency (\"several calls were on httpx's 5s default, while other paths already use 30.0\") motivated by \"a slow on-prem Jira DC customer\" \u2014 a scenario B never touched (B changed no Jira DC files). Of the 7 bare clients C fixes in `jira_dc_manager.py`, all were added by other PRs between B and C (`git log 0eafa9fd15ee..de4e2eb26541 -- .../jira_dc_manager.py` shows #14034, #14520, #14522, #14532, #14250, etc.); `jira_dc_v1_callback_processor.py` itself was created after B by #14034 (`--diff-filter=A`).\n\n**Verdict:** No behaviour that worked before B is shown broken by B. The 5 s-default timeouts predate B; B neither removed nor shortened any timeout; the only C-hunk inside B-authored code (`jira_v1_callback_processor.py::_post_summary_to_jira`) is new code whose pre-B counterpart (`send_message` via the old processor) had the same 5 s default. The link is coincidental file overlap (C's hunk context includes B's `data = format_jira_comment_body(message)` line), so `unrelated` \u2014 with a residual chance a reviewer counts the timeout addition to B's new file as `other_defect_in_B`.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.01, \"incomplete_generalization\": 0.04, \"other_defect_in_B\": 0.29, \"unrelated\": 0.66}, \"broken_behavior\": \"\", \"reason\": \"B (PR #13909, merge 0eafa9fd15ee, 2026-04-14) is a Jira Cloud-only PR: 'APP-1170: Jira : add V1 conversation support and multiple bug fixes'. Its diff (git show --stat 0eafa9fd15ee) touches jira_manager.py (send_message now uses the new format_jira_comment_body helper; start_job drops the V2 JiraCallbackProcessor registration), jira_payload.py (whitespace-split label parsing), a NEW jira_v1_callback_processor.py (JiraV1CallbackProcessor), jira_view.py (conversation creation migrated to the V1 app-conversation system), integrations/utils.py (adds format_jira_comment_body = {'body': markdown_to_jira_markup(message)}, dedups infer_repo_from_message) and a logging tweak in routes/integration/jira.py. It touches NO timeouts and NO Jira DC code. C (PR #15012, merge de4e2eb26541, 2026-06-27) adds env-configurable JIRA_HTTP_TIMEOUT / JIRA_DC_HTTP_TIMEOUT constants (default 30) in server/auth/constants.py and applies them to every bare httpx.AsyncClient and hardcoded timeout=30.0 across both Jira Cloud (jira_manager.py send_message, jira_v1_callback_processor.py, jira_view.py get_issue_details) and Jira DC (7 bare clients in jira_dc_manager.py, jira_dc_v1_callback_processor.py, jira_dc_view.py, jira_dc_user_token.py). C's description frames the problem as pre-existing and systemic: 'Several server-side calls to Jira build httpx.AsyncClient without a timeout, so they inherit httpx's 5-second default, while other paths already use 30.0. On slow on-prem Jira DC (behind corporate proxies/firewalls) the 5s calls can time out even when Jira is reachable... Every other integration (github, gitlab, bitbucket, bitbucket DC, azure devops, slack) already uses 30s as its baseline'. Evidence that the 5s behaviour predates B and was not changed by B: git grep -n 'httpx.AsyncClient' 0eafa9fd15ee~1 shows the bare clients already at jira_manager.py:365 (send_message) and jira_view.py:81 (get_issue_details) BEFORE B, and B's own diff leaves the send_message client line untouched (only the adjacent data=... line changed, from A's {'body': markdown_to_jira_markup(message)} to the equivalent format_jira_comment_body(message)). The pre-B summary-posting path (old V2 JiraCallbackProcessor, shown via git show 0eafa9fd15ee~1:enterprise/server/conversation_callback_processor/jira_callback_processor.py) posted through jira_manager.send_message, i.e. the same 5s bare client, so even the V1 migration did not change timeout behaviour on that path. The Jira DC side of C is entirely code B never touched: git log 0eafa9fd15ee..de4e2eb26541 -- jira_dc_manager.py shows the other PRs (#14034, #14520, #14522, #14532, #14250, KOTS service accounts, etc.) that added the bare clients C fixes, and git log --diff-filter=A shows jira_dc_v1_callback_processor.py was created by #14034 (2026-04-21), AFTER B. The only C change inside B-authored code is adding a timeout to JiraV1CallbackProcessor._post_summary_to_jira (new file from B) and making B's hardcoded timeout=30.0 in _ask_question configurable; that is a small fragment of C's 10-file scope, and the 5s pattern there mirrors the pre-existing send_message pattern, so nothing that worked before B regressed. Why other labels are rejected: regression - no behaviour that worked before B is shown broken by B; the timeout problem and C's DC motivation predate/are independent of B. incomplete_generalization - C does not extend any fix of A's or B's (markdown-to-Jira-wiki-markup) anywhere; after C the jira_dc files still use inline {'body': markdown_to_jira_markup(message)}, and C's concern (HTTP timeouts) is orthogonal to both A's and B's changes. other_defect_in_B - partially true for one hunk (C adds a timeout to B's new _post_summary_to_jira), but C as a whole is a systemic consistency PR whose stated motivation is pre-existing 5s-vs-30s inconsistency and a slow on-prem Jira DC customer, not a defect in B's code; the broken behaviour (5s defaults) also existed before B in the old paths, so it is not a defect B introduced either. The link signal [c_trace] with lines_of_B=3 is explained by coincidental overlap: C's jira_manager.py hunk shows B's 'data = format_jira_comment_body(message)' line as context, and C touches a file B created.\", \"need_review_again\": true, \"review_note\": \"Top probability is below 0.7 because of genuine ambiguity between 'unrelated' and 'other_defect_in_B': C does add a timeout to a bare httpx client inside B's newly created jira_v1_callback_processor.py (_post_summary_to_jira) and replaces B's hardcoded timeout=30.0 in the same file. A reviewer could reasonably count that fragment as C fixing a defect in B's new code. I labelled unrelated because (a) that is one hunk of a 10-file PR whose stated motivation is pre-existing inconsistency and slow on-prem Jira DC (code B never touched), and (b) the 5s-default pattern in B's new file mirrors the pre-B send_message pattern, so no previously-working behaviour was lost. Reviewer should check whether the study's convention treats a systemic follow-up that happens to touch a few lines of B-authored code as unrelated, and confirm the pre-B bare-client facts (jira_manager.py:365 and jira_view.py:81 at 0eafa9fd15ee~1).\"}",
+ "seconds": 71.0,
+ "tokens": {
+  "input": 387768,
+  "output": 3624,
+  "reasoning": 12779
+ },
+ "n_tool_calls": 14,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B13909__PR15012/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B13909__PR15012/input.md', 'offset': 1323}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat 0eafa9fd15ee'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 0eafa9fd15ee -- enterprise/integrations/jira/jira_view.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -n 5 de4e2eb26541 -- enterprise/integrations/jira_dc/jira_dc_v1_callback_processor.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 0eafa9fd15ee -- enterprise/integrations/utils.py enterprise/server/routes/integration/jira.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"httpx.AsyncClient\" 0eafa9fd15ee~1 -- enterprise/integrations/jira enterprise/integrations/jira_dc'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"httpx.AsyncClient\" -e \"timeout\" 0eafa9fd15ee~1 -- enterprise/server/conversation_callback_processor/jira_callback_processor.py'"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline --diff-filter=A --all -- enterprise/integrations/jira_dc/jira_dc_v1_callback_processor.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log -n 1 --format=\"%H %ad %s\" --date=short 13e9d7584a'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -rn -e \"class JiraCallbackProcessor\" 0eafa9fd15ee~1'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 0eafa9fd15ee~1:enterprise/server/conversation_callback_processor/jira_callback_processor.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"httpx.AsyncClient\" de4e2eb26541~1 -- enterprise/integrations/jira_dc/jira_dc_manager.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline 0eafa9fd15ee..de4e2eb26541 -- enterprise/integrations/jira_dc/jira_dc_manager.py'}"
+  }
+ ],
+ "error": null
+}

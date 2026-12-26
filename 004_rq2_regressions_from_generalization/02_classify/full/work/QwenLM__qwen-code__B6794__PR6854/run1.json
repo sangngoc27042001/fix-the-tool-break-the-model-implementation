@@ -1,0 +1,123 @@
+{
+ "pair": "QwenLM__qwen-code__B6794__PR6854",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.6,
+   "other_defect_in_B": 0.25,
+   "incomplete_generalization": 0.1,
+   "unrelated": 0.05
+  },
+  "broken_behavior": "Input/situation: a streamed OpenAI-compatible model response (e.g. qwen3.7-max) with structured reasoning, a visible channel containing only a standalone </think> or </thinking> tag, and complete named tool calls ending with finish_reason=tool_calls. Before B (3aa4731007^1 = 1f0078c7a2): converter.ts had no thinking-tag detection, so the response was delivered \u2014 the tag appeared as visible text (pre-existing #2596/#6666 cosmetic defect) but the tool calls were emitted/executed and the turn completed without error. After B: converter.ts throws InvalidStreamError('Model response leaked thinking tags.', 'PROTOCOL_TAG_LEAK'); geminiChat discards the attempt and retries (protocolTagLeakMaxRetries=2), and because #6849 shows the defect is reproducible the budget exhausts and the turn fails via `throw lastError`. C (#6854) suppresses the tag, preserves the tool calls, and does not retry.",
+  "reason": "B is PR #6794 (merge 3aa4731007, 'fix(core): re-land malformed stream retry with narrower nameless detection'), which re-landed the reverted PR #6754 ('retry malformed streamed responses', Resolves #6666; landed 43d34f739d, reverted by #6783 ff7d48a614) and generalized the invalid-stream retry budget that A (#2126) introduced for transient stream anomalies to also cover model-output protocol leaks. `git show 3aa4731007 -- packages/core/src/core/openaiContentGenerator/converter.ts` shows B ADDING the THINKING_TAG_PATTERN / CLOSING_THINKING_TAG_PATTERN / LEADING_CLOSING_THINKING_TAG_PATTERN / LEADING_THINKING_TAG_PATTERN constants, the requestContext.hasStructuredReasoningContent / hasThinkingTagInReasoning tracking, and a `leakedThinkingTag` block that throws `new InvalidStreamError('Model response leaked thinking tags.', 'PROTOCOL_TAG_LEAK')` when structured reasoning is followed by a leading/closing think-tag in the visible channel. B also added a nameless-tool-call MALFORMED_TOOL_CALL throw and the pendingUntrustedResponseParts hold (types.ts), and made pipeline.ts re-throw InvalidStreamError. I verified the pre-B state with `git grep -n -i think 3aa4731007^1 -- packages/core/src/core/openaiContentGenerator/converter.ts` (B's parent is 1f0078c7a2 per `git log --oneline -3 3aa4731007^1`): the pre-B converter.ts contains NO thinking-tag leak detection (only the unrelated taggedThinkingTags parser and token counting). So before B, the input class in issue #6849 \u2014 structured reasoning + a visible-channel fragment that is only a standalone </think>/</thinking> + complete named tool calls with finish_reason=tool_calls \u2014 was converted and delivered normally: the tag appeared as visible text but the tool calls were emitted and executed and the turn completed without error. After B, that same input hits the new leakedThinkingTag check and throws InvalidStreamError(PROTOCOL_TAG_LEAK). In geminiChat.ts the stream-send loop catches it, discards the attempt (popPendingPartialAssistantTurn), and retries under INVALID_STREAM_RETRY_CONFIG.protocolTagLeakMaxRetries (=2, i.e. 3 attempts with 2s/4s delays). I confirmed with `git grep -n lastError 3aa4731007 -- packages/core/src/core/geminiChat.ts` and reading the post-loop block (lines ~2877-2905 and ~3102-3104) that when the budget is exhausted the code reaches `if (lastError) { throw lastError; }`, so the whole turn fails. Issue #6849 reports the defect is reproducible ('This happened twice in the same session'), and C's body says retries 'can reproduce the same model defect'. So a request that succeeded end-to-end before B (tool calls executed) now fails after B. C (#6854, merge 808a0e8e1f59, 'fix(core): sanitize standalone closing thinking tags') resolves #6849 by inserting, in converter.ts BEFORE B's leakedThinkingTag check, a candidate-buffering/sanitization gate (pendingThinkingTagCandidate, canBeStandaloneThinkingTagPrefix, STANDALONE_CLOSING_THINKING_TAG_PATTERN): when structured reasoning is followed by only a standalone closing tag and at least one complete named tool call with finish_reason=tool_calls (and no nameless/incomplete/malformed/conflicting call), it suppresses the tag, keeps the tool calls, sets requestContext.protocolTagSanitized, and does NOT throw; it refactors B's throw into the throwProtocolTagLeak helper and adds a qwen-code.chat.protocol_tag_sanitized telemetry event (pipeline.ts, telemetry/types.ts, loggers.ts, constants.ts). All ambiguous cases still fail closed through PROTOCOL_TAG_LEAK / the malformed-call path. This restores the pre-B delivery (minus the visible tag) for the input class B's new trigger had started discarding. This is the rubric's typical regression form 'B's new trigger now catches valid inputs': B's new thinking-tag trigger catches responses that issue #6849 calls 'otherwise structurally valid' / C calls 'otherwise usable', and that were delivered before B. It also matches rule 7: the input was handled without erroring before B (delivered), and B's new code errors on it (InvalidStreamError thrown; turn fails after retries). Other labels rejected. incomplete_generalization: C does not extend B's repair to more inputs/call sites; it narrows/relaxes B's new detection for one input class (sanitize instead of discard), and the claim 'nothing that worked before B is broken' is false because delivery of otherwise-valid responses broke. other_defect_in_B: that label requires the broken behaviour to have never worked before B, but the turn-level delivery (tool calls executed, turn completed) worked before B and is what B's new throw broke; this is not a bug in a brand-new path affecting inputs that never worked. unrelated: rejected \u2014 C explicitly references #6794, refactors B's exact throw, and inserts its gate immediately before B's leakedThinkingTag check in the same files; the link is intentional, not coincidental.",
+  "need_review_again": true,
+  "review_note": "Uncertainty: (1) The issue/C frame B's behaviour as intentional and correct ('safe initial containment strategy', '#6794 correctly made leaked protocol tags retryable', 'What would you like to be added?'), so a reviewer could argue that pre-B the response was already defective (a user-visible stray tag, the very defect #2596/#6666 tracked), hence 'nothing worked' and C is an enhancement rather than a regression repair. I judged the turn-level delivery (tool calls executed, turn completed) to be the 'worked' behaviour, per rule 7's 'handled without erroring ... even if the input never succeeded'. (2) #6849 says 'the closing tag was user-visible'; if that session was post-#6794 the tag may have been split across chunks and evaded B's per-chunk LEADING_THINKING_TAG_PATTERN check (B would not have retried that instance), in which case that specific instance was not broken by B. A reviewer should confirm whether the #6849 sample was observed pre-#6794 (single-chunk tag, caught by B) or post-#6794 (split tag, missed by B). The regression label rests on my git reading of converter.ts/geminiChat.ts (pre-B: no detection -> delivered; post-B: PROTOCOL_TAG_LEAK throw -> discard/retry/fail) plus the issue's 'otherwise structurally valid' wording, not on an explicit 'B regressed X' statement."
+ },
+ "final_text": "I've investigated the pair. Here's what the evidence shows.\n\n**B (#6794, `3aa4731007`)** re-landed the reverted #6754 (\"retry malformed streamed responses\", Resolves #6666) and generalized A's (#2126) invalid-stream retry budget to model-output protocol leaks. `git show 3aa4731007 -- .../converter.ts` shows B **adding** the `THINKING_TAG_PATTERN`/`CLOSING_THINKING_TAG_PATTERN`/`LEADING_*` constants, the `hasStructuredReasoningContent`/`hasThinkingTagInReasoning` tracking, and a `leakedThinkingTag` block that throws `InvalidStreamError('Model response leaked thinking tags.', 'PROTOCOL_TAG_LEAK')`.\n\nI confirmed the pre-B state with `git grep -n -i think 3aa4731007^1 -- .../converter.ts` (parent = `1f0078c7a2`): **no thinking-tag detection existed before B**. So issue #6849's input class (structured reasoning + a standalone `</think>` in the visible channel + complete named tool calls, `finish_reason=tool_calls`) was **delivered** before B \u2014 tag visible (the pre-existing #2596/#6666 cosmetic defect) but tool calls executed and the turn completed. After B, that chunk throws `PROTOCOL_TAG_LEAK`; geminiChat discards the attempt and retries (`protocolTagLeakMaxRetries=2`), and I confirmed via `git grep -n lastError 3aa4731007 -- geminiChat.ts` + reading lines ~2877\u20132905/~3102\u20133104 that an exhausted budget reaches `if (lastError) { throw lastError; }` \u2014 the turn **fails**. #6849 says the defect is reproducible (\"happened twice in the same session\").\n\n**C (#6854, `808a0e8e1f59`)** inserts a sanitization gate *before* B's `leakedThinkingTag` check: for a standalone closing tag + valid named tool calls it suppresses the tag, keeps the tool calls, and does not retry (refactoring B's throw into `throwProtocolTagLeak` and adding a `protocol_tag_sanitized` telemetry event). This restores the pre-B delivery for the class B's new trigger had started discarding \u2014 the rubric's \"B's new trigger now catches valid inputs\" form, and rule 7 (handled without erroring before B; errors after B).\n\nThe main reservation (hence `need_review_again`): the issue/C frame B's retry as intentional and correct (\"safe initial containment strategy\", \"#6794 correctly made leaked protocol tags retryable\", \"What would you like to be added?\"), so one could argue pre-B the response was already defective and C is an enhancement; also #6849's \"closing tag was user-visible\" could be a post-B split-tag case that evaded B's per-chunk check.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.6, \"other_defect_in_B\": 0.25, \"incomplete_generalization\": 0.1, \"unrelated\": 0.05}, \"broken_behavior\": \"Input/situation: a streamed OpenAI-compatible model response (e.g. qwen3.7-max) with structured reasoning, a visible channel containing only a standalone </think> or </thinking> tag, and complete named tool calls ending with finish_reason=tool_calls. Before B (3aa4731007^1 = 1f0078c7a2): converter.ts had no thinking-tag detection, so the response was delivered \u2014 the tag appeared as visible text (pre-existing #2596/#6666 cosmetic defect) but the tool calls were emitted/executed and the turn completed without error. After B: converter.ts throws InvalidStreamError('Model response leaked thinking tags.', 'PROTOCOL_TAG_LEAK'); geminiChat discards the attempt and retries (protocolTagLeakMaxRetries=2), and because #6849 shows the defect is reproducible the budget exhausts and the turn fails via `throw lastError`. C (#6854) suppresses the tag, preserves the tool calls, and does not retry.\", \"reason\": \"B is PR #6794 (merge 3aa4731007, 'fix(core): re-land malformed stream retry with narrower nameless detection'), which re-landed the reverted PR #6754 ('retry malformed streamed responses', Resolves #6666; landed 43d34f739d, reverted by #6783 ff7d48a614) and generalized the invalid-stream retry budget that A (#2126) introduced for transient stream anomalies to also cover model-output protocol leaks. `git show 3aa4731007 -- packages/core/src/core/openaiContentGenerator/converter.ts` shows B ADDING the THINKING_TAG_PATTERN / CLOSING_THINKING_TAG_PATTERN / LEADING_CLOSING_THINKING_TAG_PATTERN / LEADING_THINKING_TAG_PATTERN constants, the requestContext.hasStructuredReasoningContent / hasThinkingTagInReasoning tracking, and a `leakedThinkingTag` block that throws `new InvalidStreamError('Model response leaked thinking tags.', 'PROTOCOL_TAG_LEAK')` when structured reasoning is followed by a leading/closing think-tag in the visible channel. B also added a nameless-tool-call MALFORMED_TOOL_CALL throw and the pendingUntrustedResponseParts hold (types.ts), and made pipeline.ts re-throw InvalidStreamError. I verified the pre-B state with `git grep -n -i think 3aa4731007^1 -- packages/core/src/core/openaiContentGenerator/converter.ts` (B's parent is 1f0078c7a2 per `git log --oneline -3 3aa4731007^1`): the pre-B converter.ts contains NO thinking-tag leak detection (only the unrelated taggedThinkingTags parser and token counting). So before B, the input class in issue #6849 \u2014 structured reasoning + a visible-channel fragment that is only a standalone </think>/</thinking> + complete named tool calls with finish_reason=tool_calls \u2014 was converted and delivered normally: the tag appeared as visible text but the tool calls were emitted and executed and the turn completed without error. After B, that same input hits the new leakedThinkingTag check and throws InvalidStreamError(PROTOCOL_TAG_LEAK). In geminiChat.ts the stream-send loop catches it, discards the attempt (popPendingPartialAssistantTurn), and retries under INVALID_STREAM_RETRY_CONFIG.protocolTagLeakMaxRetries (=2, i.e. 3 attempts with 2s/4s delays). I confirmed with `git grep -n lastError 3aa4731007 -- packages/core/src/core/geminiChat.ts` and reading the post-loop block (lines ~2877-2905 and ~3102-3104) that when the budget is exhausted the code reaches `if (lastError) { throw lastError; }`, so the whole turn fails. Issue #6849 reports the defect is reproducible ('This happened twice in the same session'), and C's body says retries 'can reproduce the same model defect'. So a request that succeeded end-to-end before B (tool calls executed) now fails after B. C (#6854, merge 808a0e8e1f59, 'fix(core): sanitize standalone closing thinking tags') resolves #6849 by inserting, in converter.ts BEFORE B's leakedThinkingTag check, a candidate-buffering/sanitization gate (pendingThinkingTagCandidate, canBeStandaloneThinkingTagPrefix, STANDALONE_CLOSING_THINKING_TAG_PATTERN): when structured reasoning is followed by only a standalone closing tag and at least one complete named tool call with finish_reason=tool_calls (and no nameless/incomplete/malformed/conflicting call), it suppresses the tag, keeps the tool calls, sets requestContext.protocolTagSanitized, and does NOT throw; it refactors B's throw into the throwProtocolTagLeak helper and adds a qwen-code.chat.protocol_tag_sanitized telemetry event (pipeline.ts, telemetry/types.ts, loggers.ts, constants.ts). All ambiguous cases still fail closed through PROTOCOL_TAG_LEAK / the malformed-call path. This restores the pre-B delivery (minus the visible tag) for the input class B's new trigger had started discarding. This is the rubric's typical regression form 'B's new trigger now catches valid inputs': B's new thinking-tag trigger catches responses that issue #6849 calls 'otherwise structurally valid' / C calls 'otherwise usable', and that were delivered before B. It also matches rule 7: the input was handled without erroring before B (delivered), and B's new code errors on it (InvalidStreamError thrown; turn fails after retries). Other labels rejected. incomplete_generalization: C does not extend B's repair to more inputs/call sites; it narrows/relaxes B's new detection for one input class (sanitize instead of discard), and the claim 'nothing that worked before B is broken' is false because delivery of otherwise-valid responses broke. other_defect_in_B: that label requires the broken behaviour to have never worked before B, but the turn-level delivery (tool calls executed, turn completed) worked before B and is what B's new throw broke; this is not a bug in a brand-new path affecting inputs that never worked. unrelated: rejected \u2014 C explicitly references #6794, refactors B's exact throw, and inserts its gate immediately before B's leakedThinkingTag check in the same files; the link is intentional, not coincidental.\", \"need_review_again\": true, \"review_note\": \"Uncertainty: (1) The issue/C frame B's behaviour as intentional and correct ('safe initial containment strategy', '#6794 correctly made leaked protocol tags retryable', 'What would you like to be added?'), so a reviewer could argue that pre-B the response was already defective (a user-visible stray tag, the very defect #2596/#6666 tracked), hence 'nothing worked' and C is an enhancement rather than a regression repair. I judged the turn-level delivery (tool calls executed, turn completed) to be the 'worked' behaviour, per rule 7's 'handled without erroring ... even if the input never succeeded'. (2) #6849 says 'the closing tag was user-visible'; if that session was post-#6794 the tag may have been split across chunks and evaded B's per-chunk LEADING_THINKING_TAG_PATTERN check (B would not have retried that instance), in which case that specific instance was not broken by B. A reviewer should confirm whether the #6849 sample was observed pre-#6794 (single-chunk tag, caught by B) or post-#6794 (split tag, missed by B). The regression label rests on my git reading of converter.ts/geminiChat.ts (pre-B: no detection -> delivered; post-B: PROTOCOL_TAG_LEAK throw -> discard/retry/fail) plus the issue's 'otherwise structurally valid' wording, not on an explicit 'B regressed X' statement.\"}",
+ "seconds": 303.5,
+ "tokens": {
+  "input": 1010770,
+  "output": 4298,
+  "reasoning": 32909
+ },
+ "n_tool_calls": 19,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B6794__PR6854/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B6794__PR6854/input.md', 'offset': 1146}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -8 808a0e8e1f59'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -8 3aa473100722'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 3aa4731007'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 3aa4731007 -- packages/core/src/core/openaiContentGenerator/converter.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 3aa4731007 -- packages/core/src/core/openaiContentGenerator/pipeline.ts packages/core/src/core/openaiContentGenerator/streamingToolCallPa"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline --all --grep=\"thinking\" -i -n 20'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 3aa4731007:packages/core/src/core/geminiChat.ts', 'timeout': 30000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"lastError\" -e \"throw lastError\" -e \"Request failed after all retries\" 3aa4731007 -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" cat-file blob 3aa4731007:packages/core/src/core/geminiChat.ts', 'timeout': 30000}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/.local/share/opencode/shell/358a312f4b6a5889e6898fd58aaf506336f63314/sh_2ad127119001My8tCzaq91NKiP.out', 'offset': 2855, 'limit': 80}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'limit': 30, 'offset': 3085, 'path': '/Users/ngocsang/.local/share/opencode/shell/358a312f4b6a5889e6898fd58aaf506336f63314/sh_2ad127119001My8tCzaq91NKiP.out'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline --all --grep=\"6754\" -n 10'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline --all --grep=\"6783\" -n 10'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat ff7d48a614'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 43d34f739d'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 3aa4731007^1'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -i -e \"think\" 3aa4731007^1 -- packages/core/src/core/openaiContentGenerator/converter.ts'}"
+  }
+ ],
+ "error": null
+}

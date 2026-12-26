@@ -1,0 +1,93 @@
+{
+ "pair": "google-gemini__gemini-cli__B10944__PR11813",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.85,
+   "incomplete_generalization": 0.08,
+   "other_defect_in_B": 0.04,
+   "unrelated": 0.03
+  },
+  "broken_behavior": "Non-interactive mode with --allowed-tools allowing only part of a chained/pipelined shell command (e.g. --allowed-tools=\"ShellTool(cat)\" with command `cat file.txt | wc -l`, or \"ShellTool(echo)\" with `echo \"foo\" && ls -l`): before B (PR #10944), A's check (parseAllowedSubcommands + getCommandRoots(...).every(...)) required every command segment's root to be allowlisted, so the command was rejected with 'Command \"...\" is not in the list of allowed tools for non-interactive mode.' After B, the whole-command prefix match doesToolInvocationMatch('ShellTool', command, allowedTools) matched on the first segment's prefix ('cat ' / 'echo ') and auto-approved the entire chain, executing the un-allowlisted subsequent commands (wc, ls) \u2014 an allowlist bypass. C (#11813, fixing #11510) restores per-segment enforcement via isShellInvocationAllowlisted.",
+  "reason": "B (#10944, merged 2025-10-15 as 2e6d69c9c8f0) rewrote the non-interactive --allowed-tools check in ShellToolInvocation.shouldConfirmExecute (packages/core/src/tools/shell.ts). Before B (A's code from #10289), the check was: parseAllowedSubcommands(allowed) plus `rootCommands.every((cmd) => allowedSubcommands.has(cmd))` where rootCommands = getCommandRoots(command); getCommandRoots splits the command into all segments of pipes/chains (splitCommands splits on '|', '&&', '||', ';', '&') and returns each segment's root. So `cat file.txt | wc -l` with --allowed-tools=\"ShellTool(cat)\" yielded roots ['cat','wc'] and was rejected because 'wc' was not allowlisted \u2014 enforcement of chained commands worked. After B, the check became `doesToolInvocationMatch(SHELL_TOOL_NAME, command, allowedTools)` (packages/core/src/utils/tool-utils.ts), which does a plain prefix match on the whole command string: `command === argPattern || command.startsWith(argPattern + ' ')`. The string 'cat file.txt | wc -l' starts with 'cat ', so it matched 'ShellTool(cat)' and shouldConfirmExecute returned false (auto-approved), executing the un-allowlisted 'wc'. C (#11813, merged 2025-10-23 as 5e70a7dd461d) fixes issue #11510 ('Shell command allowlists do not apply to piped commands': 'if `cat` is an allowed tool but `wc` is not, a command like `cat file.txt | wc -l` will still execute, including the un-allowed `wc` command'). C replaces B's call with a new private method isInvocationAllowlisted that delegates to isShellInvocationAllowlisted (already present in packages/core/src/utils/shell-utils.ts at line 752 of 5e70a7dd461d~1), which parses the command into segments via parseCommandDetails and requires `commandsToValidate.every(segment => doesToolInvocationMatch(...))` \u2014 i.e., it restores the per-segment enforcement B dropped. C's summary says 'ensure non-interactive shell confirmations reuse the segmented allowlist parser', and its new tests assert the restored behaviour: unit test 'should require all segments of a chained command to be allowlisted' (echo \"foo\" && ls -l with ShellTool(echo) must reject) and integration test 'should reject chained commands when only the first segment is allowlisted in non-interactive mode'. The issue reporter's build (0.11.0-nightly.20251015, git commit 2ef38065) already contained B: `git log 2ef38065..2e6d69c9c8f0` returned empty, proving 2e6d69c9 is an ancestor of the reported commit, so the reporter observed post-B behaviour. Commands run: `git show --stat` on both merges; `git show 2e6d69c9c8f0~1:packages/core/src/utils/shell-utils.ts` (pre-B splitCommands/getCommandRoots confirm per-segment roots); `git show 2e6d69c9c8f0 -- integration-tests/run_shell_command.test.ts` (B only reworded prompts; no chained-command test existed before B, which is why the regression went unnoticed until #11510); `git log 2ef38065..2e6d69c9c8f0` (empty \u2192 reporter's build includes B); `git grep isShellInvocationAllowlisted 5e70a7dd461d~1` and `git show 5e70a7dd461d~1:packages/core/src/utils/shell-utils.ts` (segment-wise enforcement helper exists and C reuses it); `git show 5e70a7dd461d` on both test files (new tests asserting rejection of chained commands). Rejections of other labels: not incomplete_generalization \u2014 C is not extending B's repair to new providers/call sites; it restores enforcement that worked before B (rejection of chains with un-allowlisted segments) and was lost in B; the issue explicitly frames it as a security hole introduced by the allowlist behaviour, and B's own diff shows the per-segment check being deleted. Not other_defect_in_B \u2014 B's new path works as intended for its stated targets (simple prefix matching like 'ShellTool(wc -l)'); the broken behaviour is a previously working case (chained-command rejection from A) that B's rewrite dropped, which is the definition of a regression, not a defect in a brand-new path. Not unrelated \u2014 C directly modifies B's lines in shell.ts (removes the doesToolInvocationMatch call B added) and changes behaviour.",
+  "need_review_again": true,
+  "review_note": "The causal attribution rests on my own code reading: issue #11510 describes the bypass but never names PR #10944 as its cause. A reviewer should confirm (1) that A's pre-B check (parseAllowedSubcommands + getCommandRoots(...).every(...)) indeed rejected `cat file.txt | wc -l` when only ShellTool(cat) was allowed \u2014 I verified the code at 2e6d69c9c8f0~1 but did not run it; (2) that the reporter's nightly build 2ef38065 truly contains B's merge (I inferred ancestry from an empty `git log 2ef38065..2e6d69c9` rather than an explicit merge-base --is-ancestor check, which was outside the allowed command set); and (3) that no intermediate commit between B and the reporter's build altered this path (the nightly tip is 2ef38065 'refactor(tools): Migrate shell tool name to a centralized constant (#11418)', which only renames the tool-name constant). If a reviewer wants extra certainty, running the pre-B unit test for a chained command with a partial allowlist would settle point (1) empirically."
+ },
+ "final_text": "All evidence is in place. Here is my analysis:\n\n**B (#10944)** replaced A's non-interactive allowlist check (`parseAllowedSubcommands` + `getCommandRoots(command).every(...)`, which enumerated *every* segment of a pipe/chain via `splitCommands`) with a single whole-command prefix match via `doesToolInvocationMatch`. \n\n**Before B**: `cat file.txt | wc -l` with `--allowed-tools=\"ShellTool(cat)\"` \u2192 roots `[\"cat\",\"wc\"]`, `wc` not allowlisted \u2192 rejected with an error. Enforcement worked.\n\n**After B**: the whole string `\"cat file.txt | wc -l\"` starts with `\"cat \"` \u2192 prefix match succeeds \u2192 command auto-approved and executed, including the un-allowlisted `wc`. This is exactly the bypass issue #11510 reports (reported against nightly `2ef38065`, which I verified contains B: `git log 2ef38065..2e6d69c9` is empty).\n\n**C (#11813)** restores per-segment enforcement via `isShellInvocationAllowlisted` (parses command into segments, requires `every` segment to match) and adds tests asserting chained commands with only the first segment allowlisted are rejected.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.85, \"incomplete_generalization\": 0.08, \"other_defect_in_B\": 0.04, \"unrelated\": 0.03}, \"broken_behavior\": \"Non-interactive mode with --allowed-tools allowing only part of a chained/pipelined shell command (e.g. --allowed-tools=\\\"ShellTool(cat)\\\" with command `cat file.txt | wc -l`, or \\\"ShellTool(echo)\\\" with `echo \\\"foo\\\" && ls -l`): before B (PR #10944), A's check (parseAllowedSubcommands + getCommandRoots(...).every(...)) required every command segment's root to be allowlisted, so the command was rejected with 'Command \\\"...\\\" is not in the list of allowed tools for non-interactive mode.' After B, the whole-command prefix match doesToolInvocationMatch('ShellTool', command, allowedTools) matched on the first segment's prefix ('cat ' / 'echo ') and auto-approved the entire chain, executing the un-allowlisted subsequent commands (wc, ls) \u2014 an allowlist bypass. C (#11813, fixing #11510) restores per-segment enforcement via isShellInvocationAllowlisted.\", \"reason\": \"B (#10944, merged 2025-10-15 as 2e6d69c9c8f0) rewrote the non-interactive --allowed-tools check in ShellToolInvocation.shouldConfirmExecute (packages/core/src/tools/shell.ts). Before B (A's code from #10289), the check was: parseAllowedSubcommands(allowed) plus `rootCommands.every((cmd) => allowedSubcommands.has(cmd))` where rootCommands = getCommandRoots(command); getCommandRoots splits the command into all segments of pipes/chains (splitCommands splits on '|', '&&', '||', ';', '&') and returns each segment's root. So `cat file.txt | wc -l` with --allowed-tools=\\\"ShellTool(cat)\\\" yielded roots ['cat','wc'] and was rejected because 'wc' was not allowlisted \u2014 enforcement of chained commands worked. After B, the check became `doesToolInvocationMatch(SHELL_TOOL_NAME, command, allowedTools)` (packages/core/src/utils/tool-utils.ts), which does a plain prefix match on the whole command string: `command === argPattern || command.startsWith(argPattern + ' ')`. The string 'cat file.txt | wc -l' starts with 'cat ', so it matched 'ShellTool(cat)' and shouldConfirmExecute returned false (auto-approved), executing the un-allowlisted 'wc'. C (#11813, merged 2025-10-23 as 5e70a7dd461d) fixes issue #11510 ('Shell command allowlists do not apply to piped commands': 'if `cat` is an allowed tool but `wc` is not, a command like `cat file.txt | wc -l` will still execute, including the un-allowed `wc` command'). C replaces B's call with a new private method isInvocationAllowlisted that delegates to isShellInvocationAllowlisted (already present in packages/core/src/utils/shell-utils.ts at line 752 of 5e70a7dd461d~1), which parses the command into segments via parseCommandDetails and requires `commandsToValidate.every(segment => doesToolInvocationMatch(...))` \u2014 i.e., it restores the per-segment enforcement B dropped. C's summary says 'ensure non-interactive shell confirmations reuse the segmented allowlist parser', and its new tests assert the restored behaviour: unit test 'should require all segments of a chained command to be allowlisted' (echo \\\"foo\\\" && ls -l with ShellTool(echo) must reject) and integration test 'should reject chained commands when only the first segment is allowlisted in non-interactive mode'. The issue reporter's build (0.11.0-nightly.20251015, git commit 2ef38065) already contained B: `git log 2ef38065..2e6d69c9c8f0` returned empty, proving 2e6d69c9 is an ancestor of the reported commit, so the reporter observed post-B behaviour. Commands run: `git show --stat` on both merges; `git show 2e6d69c9c8f0~1:packages/core/src/utils/shell-utils.ts` (pre-B splitCommands/getCommandRoots confirm per-segment roots); `git show 2e6d69c9c8f0 -- integration-tests/run_shell_command.test.ts` (B only reworded prompts; no chained-command test existed before B, which is why the regression went unnoticed until #11510); `git log 2ef38065..2e6d69c9c8f0` (empty \u2192 reporter's build includes B); `git grep isShellInvocationAllowlisted 5e70a7dd461d~1` and `git show 5e70a7dd461d~1:packages/core/src/utils/shell-utils.ts` (segment-wise enforcement helper exists and C reuses it); `git show 5e70a7dd461d` on both test files (new tests asserting rejection of chained commands). Rejections of other labels: not incomplete_generalization \u2014 C is not extending B's repair to new providers/call sites; it restores enforcement that worked before B (rejection of chains with un-allowlisted segments) and was lost in B; the issue explicitly frames it as a security hole introduced by the allowlist behaviour, and B's own diff shows the per-segment check being deleted. Not other_defect_in_B \u2014 B's new path works as intended for its stated targets (simple prefix matching like 'ShellTool(wc -l)'); the broken behaviour is a previously working case (chained-command rejection from A) that B's rewrite dropped, which is the definition of a regression, not a defect in a brand-new path. Not unrelated \u2014 C directly modifies B's lines in shell.ts (removes the doesToolInvocationMatch call B added) and changes behaviour.\", \"need_review_again\": true, \"review_note\": \"The causal attribution rests on my own code reading: issue #11510 describes the bypass but never names PR #10944 as its cause. A reviewer should confirm (1) that A's pre-B check (parseAllowedSubcommands + getCommandRoots(...).every(...)) indeed rejected `cat file.txt | wc -l` when only ShellTool(cat) was allowed \u2014 I verified the code at 2e6d69c9c8f0~1 but did not run it; (2) that the reporter's nightly build 2ef38065 truly contains B's merge (I inferred ancestry from an empty `git log 2ef38065..2e6d69c9` rather than an explicit merge-base --is-ancestor check, which was outside the allowed command set); and (3) that no intermediate commit between B and the reporter's build altered this path (the nightly tip is 2ef38065 'refactor(tools): Migrate shell tool name to a centralized constant (#11418)', which only renames the tool-name constant). If a reviewer wants extra certainty, running the pre-B unit test for a chained command with a partial allowlist would settle point (1) empirically.\"}",
+ "seconds": 87.4,
+ "tokens": {
+  "input": 349089,
+  "output": 3255,
+  "reasoning": 7543
+ },
+ "n_tool_calls": 13,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B10944__PR11813/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 5e70a7dd461d'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 2e6d69c9c8f0'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"getCommandRoots\" -e \"function getCommandRoots\" 2e6d69c9c8f0~1 -- packages/core/src/utils/shell-utils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 2e6d69c9c8f0~1:packages/core/src/utils/shell-utils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -3 2ef38065'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"isShellInvocationAllowlisted\" 5e70a7dd461d~1 -- packages/core/src/utils/shell-utils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline 2ef38065..2e6d69c9c8f0'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 5e70a7dd461d -- packages/core/src/tools/shell.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 5e70a7dd461d -- integration-tests/run_shell_command.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 2e6d69c9c8f0 -- integration-tests/run_shell_command.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 5e70a7dd461d~1:packages/core/src/utils/shell-utils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"chained\" -e \"pipe\" 2e6d69c9c8f0~1 -- integration-tests/run_shell_command.test.ts packages/core/src/tools/shell.test.ts'}"
+  }
+ ],
+ "error": null
+}

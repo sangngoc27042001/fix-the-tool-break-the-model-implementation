@@ -1,0 +1,98 @@
+{
+ "pair": "QwenLM__qwen-code__B6234__PR6683",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.02,
+   "incomplete_generalization": 0.1,
+   "other_defect_in_B": 0.22,
+   "unrelated": 0.66
+  },
+  "broken_behavior": "",
+  "reason": "WHAT B CHANGED: B (#6234, merge commit 03c54470d9ae, merged 2026-07-05) changed the MAX_TOKENS handling block in packages/core/src/core/geminiChat.ts so that when the model's effective initial output limit is already at or above the escalation floor (max(ESCALATED_MAX_TOKENS=64K, tokenLimit(model,'output'))), the no-op escalation retry is skipped and continuation recovery (from A #3313) runs directly. Before B the condition was 'requestedMaxOutputTokens === undefined || requestedMaxOutputTokens < escalatedLimit'; after B it is 'effectiveInitialMaxOutputTokens < escalatedLimit' with a new else-branch that skips escalation and enters recovery. B's edits to the escalated-stream consumption and the recovery try/catch were only a move and a variable rename (escalatedFinishReason -> recoveryFinishReason); the code content is identical to A's (519e5aa1de3, 'fix(core): recover from truncated tool calls via multi-turn continuation (#3313)', 2026-04-21), including A's explicit comment 'Placed outside the retry loop so that any errors from the escalated stream propagate directly (not caught by retry logic)'. WHAT C CHANGES: C (#6683, merge commit deb45ae43b9a, merged 2026-07-11) (1) adds a streamWithInvalidStreamRetries generator and rollbackRecoveryAttempt helper so InvalidStreamError thrown during the max-token escalation stream and the continuation-recovery stream is rolled back and retried instead of propagating, (2) removes the two escape hatches #6603 had left (the chunkHasToolCall condition in the chunk-suppression yield and the '!hasToolCall' condition on the PROTOCOL_TAG_LEAK throw) so leaked turns containing tool calls are also discarded and retried, (3) reorders the recovery-user-content push for the per-iteration re-clamp. C closes issue #6666 (qwen 3.7 max model returning <think> tags inside the content field) and states: 'This follow-up extends the leaked protocol-turn guard so the entire assistant turn is discarded and retried in the remaining paths that #6603 did not fully cover.' GIT VERIFICATION: 'git log --oneline --ancestry-path 03c54470d9ae..deb45ae43b9a -- packages/core/src/core/geminiChat.ts' shows the order B -> b8e35500e1 -> 0d1d24052c -> 245defbb01 -> 0e229be76e -> fa7fdbca01 (#6556) -> 661b70a874 (#6603) -> C. 'git show 661b70a874 -- packages/core/src/core/geminiChat.ts' shows #6603 (merged 2026-07-10, five days AFTER B) introduced LeadingProtocolTagLeakDetector, the PROTOCOL_TAG_LEAK InvalidStreamError type, the streaming suppression with the chunkHasToolCall escape, and the throw gated on '!hasToolCall' - all in the main send path only. 'git blame -L 2630,2660 661b70a874 -- packages/core/src/core/geminiChat.ts' shows the escalated-stream consumption lines C replaces are attributed to 03c54470d9a (B) only because B moved/renamed A's lines; adjacent logic lines blame to 519e5aa1de3 (A, 2026-04-21) and fa7fdbca01 (#6556). WHY NOT REGRESSION: the behaviour C repairs - detecting leaked protocol-tag turns and discarding/retrying them - did not exist before B at all; the whole leak-detection contract was introduced by #6603 after B merged. Before B (and before #6603) leaked turns simply surfaced; there was no retry behaviour that could have 'worked before B and failed after'. C never touches B's escalation-vs-recovery decision logic, and B's change is orthogonal to protocol-tag detection (B neither added nor removed any guard on these paths - A's comment documents the no-retry placement as intentional). WHY NOT INCOMPLETE_GENERALIZATION: C extends #6603's fix, not B's fix; C's description explicitly frames it as 'Follow-up to #6603' and 'the remaining paths that #6603 did not fully cover', and never mentions B or #6234. B's repair (skipping the no-op escalation) works as intended and is preserved by C. WHY NOT OTHER_DEFECT_IN_B: although blame attributes the moved lines to B, the defective pattern (bare stream consumption with no InvalidStreamError retry in the escalation/recovery paths) is A's pre-existing, deliberately documented design, unchanged by B except for a rename; the 'defect' only became a defect when #6603 defined the leak-retry contract after B, so nothing in B's code is at fault and no behaviour B targeted is broken. The link to B is code proximity (same file, same MAX_TOKENS block that B restructured), which matches the 'unrelated' definition's 'same files or lines' overlap where C does not concern B's change substantively. The residual uncertainty (why need_review_again is set) is that C literally rewrites lines inside the block B restructured, so a code-only annotator could plausibly label it other_defect_in_B.",
+  "need_review_again": true,
+  "review_note": "Uncertainty is between 'unrelated' and 'other_defect_in_B'. C does modify lines inside the MAX_TOKENS block that B restructured, and git blame attributes the replaced escalated-stream lines to B's commit (03c54470d9a) - but only because B moved/renamed A's code without changing behaviour (compare G-/G+ in input.md: identical except escalatedFinishReason -> recoveryFinishReason). A reviewer should verify: (1) that #6603 (661b70a874, merged 2026-07-10, after B) is indeed the origin of the protocol-tag leak guard and the chunkHasToolCall/'!hasToolCall' escapes C removes; (2) that B's change to the escalation/recovery block was non-behavioural (move + rename) so the missing invalid-stream retry is not attributable to B; (3) that C does not alter B's escalation-decision logic. If the study's convention treats 'C rewrites lines last touched by B' as other_defect_in_B regardless of authorship of the logic, the label would flip; the substantive evidence (C's own 'follow-up to #6603' framing, issue #6666 being a model-API issue, A's pre-existing intentional no-retry design) supports unrelated."
+ },
+ "final_text": "I have gathered all the evidence needed. Let me summarize my analysis.\n\n**Timeline verified via git:**\n- B (#6234, `03c54470d9`, 2026-07-05): skip no-op max_tokens escalation \u2014 when the initial output limit is already \u2265 the escalation floor, go straight to continuation recovery instead of a no-op retry.\n- #6556 (`fa7fdbca01`, 2026-07-10): clamp max_tokens to context window (between B and C).\n- #6603 (`661b70a874`, 2026-07-10): introduced the leaked-protocol-tag guard (`LeadingProtocolTagLeakDetector`, `InvalidStreamError('PROTOCOL_TAG_LEAK')`) **only in the main send loop** \u2014 merged *after* B.\n- C (#6683, `deb45ae43b`, 2026-07-11): extends that guard to the escalation/recovery streams and removes the tool-call escape hatches; closes #6666 (qwen 3.7 max returning `<think>` in `content`).\n\n**Key findings:**\n1. The behavior C repairs (leaked protocol turns being detected/dropped/retried) did not exist before B \u2014 the entire leak-detection contract came from #6603, five days after B merged. Nothing that worked before B can have been broken by B.\n2. The escalation/recovery stream consumption that C wraps was written by A (#3313, `519e5aa1de3`) and explicitly documented as intentionally outside the retry loop (\"Placed outside the retry loop so that any errors from the escalated stream propagate directly\"). Comparing B's G-/G+ code, B's edits to those exact lines were only a move and a rename (`escalatedFinishReason` \u2192 `recoveryFinishReason`) \u2014 no behavior change. `git blame -L 2630,2660 661b70a874` attributes those lines to B only because B moved them; the surrounding logic is A-era.\n3. C does not touch B's escalation-decision logic at all; C's own description frames it as \"a follow-up extends the leaked protocol-turn guard ... in the remaining paths that #6603 did not fully cover,\" and the closed issue (#6666) is about model API behavior, unrelated to max_tokens escalation.\n\nSo C is a completion of a *different, later* fix (#6603), linked to B only through code proximity in the same MAX_TOKENS block.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.02, \"incomplete_generalization\": 0.10, \"other_defect_in_B\": 0.22, \"unrelated\": 0.66}, \"broken_behavior\": \"\", \"reason\": \"WHAT B CHANGED: B (#6234, merge commit 03c54470d9ae, merged 2026-07-05) changed the MAX_TOKENS handling block in packages/core/src/core/geminiChat.ts so that when the model's effective initial output limit is already at or above the escalation floor (max(ESCALATED_MAX_TOKENS=64K, tokenLimit(model,'output'))), the no-op escalation retry is skipped and continuation recovery (from A #3313) runs directly. Before B the condition was 'requestedMaxOutputTokens === undefined || requestedMaxOutputTokens < escalatedLimit'; after B it is 'effectiveInitialMaxOutputTokens < escalatedLimit' with a new else-branch that skips escalation and enters recovery. B's edits to the escalated-stream consumption and the recovery try/catch were only a move and a variable rename (escalatedFinishReason -> recoveryFinishReason); the code content is identical to A's (519e5aa1de3, 'fix(core): recover from truncated tool calls via multi-turn continuation (#3313)', 2026-04-21), including A's explicit comment 'Placed outside the retry loop so that any errors from the escalated stream propagate directly (not caught by retry logic)'. WHAT C CHANGES: C (#6683, merge commit deb45ae43b9a, merged 2026-07-11) (1) adds a streamWithInvalidStreamRetries generator and rollbackRecoveryAttempt helper so InvalidStreamError thrown during the max-token escalation stream and the continuation-recovery stream is rolled back and retried instead of propagating, (2) removes the two escape hatches #6603 had left (the chunkHasToolCall condition in the chunk-suppression yield and the '!hasToolCall' condition on the PROTOCOL_TAG_LEAK throw) so leaked turns containing tool calls are also discarded and retried, (3) reorders the recovery-user-content push for the per-iteration re-clamp. C closes issue #6666 (qwen 3.7 max model returning <think> tags inside the content field) and states: 'This follow-up extends the leaked protocol-turn guard so the entire assistant turn is discarded and retried in the remaining paths that #6603 did not fully cover.' GIT VERIFICATION: 'git log --oneline --ancestry-path 03c54470d9ae..deb45ae43b9a -- packages/core/src/core/geminiChat.ts' shows the order B -> b8e35500e1 -> 0d1d24052c -> 245defbb01 -> 0e229be76e -> fa7fdbca01 (#6556) -> 661b70a874 (#6603) -> C. 'git show 661b70a874 -- packages/core/src/core/geminiChat.ts' shows #6603 (merged 2026-07-10, five days AFTER B) introduced LeadingProtocolTagLeakDetector, the PROTOCOL_TAG_LEAK InvalidStreamError type, the streaming suppression with the chunkHasToolCall escape, and the throw gated on '!hasToolCall' - all in the main send path only. 'git blame -L 2630,2660 661b70a874 -- packages/core/src/core/geminiChat.ts' shows the escalated-stream consumption lines C replaces are attributed to 03c54470d9a (B) only because B moved/renamed A's lines; adjacent logic lines blame to 519e5aa1de3 (A, 2026-04-21) and fa7fdbca01 (#6556). WHY NOT REGRESSION: the behaviour C repairs - detecting leaked protocol-tag turns and discarding/retrying them - did not exist before B at all; the whole leak-detection contract was introduced by #6603 after B merged. Before B (and before #6603) leaked turns simply surfaced; there was no retry behaviour that could have 'worked before B and failed after'. C never touches B's escalation-vs-recovery decision logic, and B's change is orthogonal to protocol-tag detection (B neither added nor removed any guard on these paths - A's comment documents the no-retry placement as intentional). WHY NOT INCOMPLETE_GENERALIZATION: C extends #6603's fix, not B's fix; C's description explicitly frames it as 'Follow-up to #6603' and 'the remaining paths that #6603 did not fully cover', and never mentions B or #6234. B's repair (skipping the no-op escalation) works as intended and is preserved by C. WHY NOT OTHER_DEFECT_IN_B: although blame attributes the moved lines to B, the defective pattern (bare stream consumption with no InvalidStreamError retry in the escalation/recovery paths) is A's pre-existing, deliberately documented design, unchanged by B except for a rename; the 'defect' only became a defect when #6603 defined the leak-retry contract after B, so nothing in B's code is at fault and no behaviour B targeted is broken. The link to B is code proximity (same file, same MAX_TOKENS block that B restructured), which matches the 'unrelated' definition's 'same files or lines' overlap where C does not concern B's change substantively. The residual uncertainty (why need_review_again is set) is that C literally rewrites lines inside the block B restructured, so a code-only annotator could plausibly label it other_defect_in_B.\", \"need_review_again\": true, \"review_note\": \"Uncertainty is between 'unrelated' and 'other_defect_in_B'. C does modify lines inside the MAX_TOKENS block that B restructured, and git blame attributes the replaced escalated-stream lines to B's commit (03c54470d9a) - but only because B moved/renamed A's code without changing behaviour (compare G-/G+ in input.md: identical except escalatedFinishReason -> recoveryFinishReason). A reviewer should verify: (1) that #6603 (661b70a874, merged 2026-07-10, after B) is indeed the origin of the protocol-tag leak guard and the chunkHasToolCall/'!hasToolCall' escapes C removes; (2) that B's change to the escalation/recovery block was non-behavioural (move + rename) so the missing invalid-stream retry is not attributable to B; (3) that C does not alter B's escalation-decision logic. If the study's convention treats 'C rewrites lines last touched by B' as other_defect_in_B regardless of authorship of the logic, the label would flip; the substantive evidence (C's own 'follow-up to #6603' framing, issue #6666 being a model-API issue, A's pre-existing intentional no-retry design) supports unrelated.\"}",
+ "seconds": 179.4,
+ "tokens": {
+  "input": 366271,
+  "output": 3457,
+  "reasoning": 19103
+ },
+ "n_tool_calls": 14,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B6234__PR6683/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B6234__PR6683/input.md', 'offset': 967}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 8 03c54470d9ae'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 12 deb45ae43b9a'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 40 deb45ae43b9a -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 30 deb45ae43b9a --grep=\"6603\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 5 661b70a874'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 661b70a874'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 661b70a874 -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat deb45ae43b9a'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline --ancestry-path 03c54470d9ae..deb45ae43b9a -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" blame -L 2630,2660 661b70a874 -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 1 519e5aa1de3'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" blame -L 2700,2760 661b70a874 -- packages/core/src/core/geminiChat.ts'}"
+  }
+ ],
+ "error": null
+}

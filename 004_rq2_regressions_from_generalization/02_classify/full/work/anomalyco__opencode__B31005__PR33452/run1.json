@@ -1,0 +1,103 @@
+{
+ "pair": "anomalyco__opencode__B31005__PR33452",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.02,
+   "other_defect_in_B": 0.05,
+   "unrelated": 0.9
+  },
+  "broken_behavior": "",
+  "reason": "B (#31005, merge 820c984d475c, 2026-06-05) added v2 context-overflow recovery: it moved overflow-pattern detection into @opencode-ai/llm (isContextOverflow/isContextOverflowFailure), added SessionCompaction.compactAfterOverflow, and added overflow capture + compaction + retry (ContinueAfterOverflowCompaction transition, runAfterOverflowCompaction) to packages/core/src/session/runner/llm.ts. Crucially, `git show 820c984d475c -- packages/core/src/session/runner/llm.ts` shows B's diff has NO hunk touching the `run` loop or step handling: before and after B the loop was `for (let step = 0; step < MAX_STEPS; step++)` with a hardcoded MAX_STEPS=25 and StepLimitExceededError; runTurnAttempt had no step parameter, no isLastStep, no agent.info?.steps (verified by `git show 820c984d475c~1:packages/core/src/session/runner/llm.ts`).\n\nThe step-allowance machinery C operates on was introduced AFTER B by a different PR: #33142 'fix(core): honor configured agent step limits' (4f1a9d7aef, 2026-06-20, two days before C). `git log -S isLastStep -- packages/core/src/session/runner/llm.ts` shows isLastStep/agent.info?.steps first appear in 4f1a9d7aef; its diff removes MAX_STEPS=25 and StepLimitExceededError, adds a `step` parameter to runTurnAttempt/runTurn/runAfterOverflowCompaction, and computes `isLastStep = agent.info?.steps !== undefined && step >= agent.info.steps` (disabling tools and appending MAX_STEPS_PROMPT on the final step). Between B and C there were also trivial refactors #33388 (force?: boolean -> force: boolean) and #33443 (latestSeq -> EventV2.latestSequence), neither touching steps.\n\nC (#33452, merge dc468bdcfd92) is titled 'reset steps for promoted prompts' and its body says it will 'reset the configured agent step allowance whenever newly admitted user input is promoted, including steering prompts'. Its diff adds `let currentStep = step` and `if (promoted > 0) currentStep = 1` after promotion, uses currentStep for isLastStep, carries step through the compaction TurnTransitions, and makes runTurnAttempt return {needsContinuation, step}. Its new test 'resets the configured step allowance when steering input promotes' (git show dc468bdcfd92 -- packages/core/test/session-runner.test.ts) sets agent steps=2, steers mid-run, and expects the steered prompt to get tools again (fresh allowance) instead of being force-terminated at the old counter's final step. This is a new behavior built on #33142's post-B feature.\n\nWhy not regression: the behavior C changes (a promoted/steered prompt getting a fresh step allowance) never worked before B. Before B, steers shared the MAX_STEPS=25 activity counter with no reset (steer arriving near step 25 got StepLimitExceededError); after B the code was identical (B did not touch it); after #33142 steers shared the configured-limit counter. Queue items always got a fresh per-activity loop, and C preserves that. So nothing that worked before B fails after B because of B. Why not incomplete_generalization: C does not extend B's overflow recovery to any other provider, call site, or error type; it says nothing about overflow. Why not other_defect_in_B: C does modify lines B added (the ContinueAfterOverflowCompaction transition now carries a step field, and runAfterOverflowCompaction uses defect.transition.step instead of the closure step), but this repairs no defect in B's code: at B's time no step concept existed, so a data-less transition was correct; #33142's adaptation of passing the closure `step` was consistent because no reset existed anywhere; C's threading is merely the plumbing needed for C's own new reset semantics (pre-C, transition.step would always equal the closure step, so B's overflow-recovery behavior is unchanged). The gap C fills (no allowance reset on promotion) is a design property of #33142's feature, merged 15 days after B. The rest of C is terminology cleanup ('session activity' -> 'provider turns' in docstrings, regenerated SDK/OpenAPI descriptions) and removal of stale 25-turn-cap tests/docs (AGENTS.md, CONTEXT.md, specs/v2/*.md), which per the rules is unrelated noise. The c_trace link is therefore accidental: C touches B's lines only because its step plumbing passes through B's transition type.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I have all the evidence needed. Let me summarize the analysis:\n\n**Timeline established from git:**\n1. **Before B** (`820c984d475c~1`): `run` loop used a hardcoded `MAX_STEPS = 25` cap (`for (let step = 0; step < MAX_STEPS; step++)`), `runTurnAttempt` had **no step parameter**, no `isLastStep`, no `agent.info?.steps`. Steers promoted mid-run shared the same activity step counter (never reset); queued items got a fresh per-activity loop.\n2. **B (#31005, 2026-06-05)**: overflow recovery only \u2014 `isContextOverflow`/`isContextOverflowFailure` in `@opencode-ai/llm`, `SessionCompaction.compactAfterOverflow`, and the `ContinueAfterOverflowCompaction` transition + `runAfterOverflowCompaction` retry in the runner. B's diff **never touches the `run` loop or any step handling**.\n3. **#33142 (2026-06-20, after B)**: \"honor configured agent step limits\" \u2014 introduced `agent.info?.steps`, `isLastStep`, the `step` parameter, `MAX_STEPS_PROMPT`, `toolChoice: \"none\"`; removed the 25-step hard cap. `git log -S isLastStep` confirms this is the only commit that introduced the concept.\n4. **#33388, #33443 (2026-06-22)**: trivial refactors (`force?: boolean` \u2192 `force: boolean`; `latestSeq` \u2192 `EventV2.latestSequence`).\n5. **C (#33452)**: resets `currentStep = 1` when promotion admits new input (including steers) \u2014 a new allowance semantic on top of #33142's feature; threads the step through compaction transitions (including B's) so retries keep the possibly-reset step; terminology cleanup (\"activity\" \u2192 \"provider turns\"); removes stale 25-cap tests; new test \"resets the configured step allowance when steering input promotes\".\n\nC's touched of B's lines is plumbing for its own new reset behavior (pre-C, no reset existed, so the transition step would always equal the closure step \u2014 behaviorally neutral for B's overflow recovery). The behavior C changes never worked before B: steers never got a fresh step allowance at any point in history.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.02, \"other_defect_in_B\": 0.05, \"unrelated\": 0.9}, \"broken_behavior\": \"\", \"reason\": \"B (#31005, merge 820c984d475c, 2026-06-05) added v2 context-overflow recovery: it moved overflow-pattern detection into @opencode-ai/llm (isContextOverflow/isContextOverflowFailure), added SessionCompaction.compactAfterOverflow, and added overflow capture + compaction + retry (ContinueAfterOverflowCompaction transition, runAfterOverflowCompaction) to packages/core/src/session/runner/llm.ts. Crucially, `git show 820c984d475c -- packages/core/src/session/runner/llm.ts` shows B's diff has NO hunk touching the `run` loop or step handling: before and after B the loop was `for (let step = 0; step < MAX_STEPS; step++)` with a hardcoded MAX_STEPS=25 and StepLimitExceededError; runTurnAttempt had no step parameter, no isLastStep, no agent.info?.steps (verified by `git show 820c984d475c~1:packages/core/src/session/runner/llm.ts`).\\n\\nThe step-allowance machinery C operates on was introduced AFTER B by a different PR: #33142 'fix(core): honor configured agent step limits' (4f1a9d7aef, 2026-06-20, two days before C). `git log -S isLastStep -- packages/core/src/session/runner/llm.ts` shows isLastStep/agent.info?.steps first appear in 4f1a9d7aef; its diff removes MAX_STEPS=25 and StepLimitExceededError, adds a `step` parameter to runTurnAttempt/runTurn/runAfterOverflowCompaction, and computes `isLastStep = agent.info?.steps !== undefined && step >= agent.info.steps` (disabling tools and appending MAX_STEPS_PROMPT on the final step). Between B and C there were also trivial refactors #33388 (force?: boolean -> force: boolean) and #33443 (latestSeq -> EventV2.latestSequence), neither touching steps.\\n\\nC (#33452, merge dc468bdcfd92) is titled 'reset steps for promoted prompts' and its body says it will 'reset the configured agent step allowance whenever newly admitted user input is promoted, including steering prompts'. Its diff adds `let currentStep = step` and `if (promoted > 0) currentStep = 1` after promotion, uses currentStep for isLastStep, carries step through the compaction TurnTransitions, and makes runTurnAttempt return {needsContinuation, step}. Its new test 'resets the configured step allowance when steering input promotes' (git show dc468bdcfd92 -- packages/core/test/session-runner.test.ts) sets agent steps=2, steers mid-run, and expects the steered prompt to get tools again (fresh allowance) instead of being force-terminated at the old counter's final step. This is a new behavior built on #33142's post-B feature.\\n\\nWhy not regression: the behavior C changes (a promoted/steered prompt getting a fresh step allowance) never worked before B. Before B, steers shared the MAX_STEPS=25 activity counter with no reset (steer arriving near step 25 got StepLimitExceededError); after B the code was identical (B did not touch it); after #33142 steers shared the configured-limit counter. Queue items always got a fresh per-activity loop, and C preserves that. So nothing that worked before B fails after B because of B. Why not incomplete_generalization: C does not extend B's overflow recovery to any other provider, call site, or error type; it says nothing about overflow. Why not other_defect_in_B: C does modify lines B added (the ContinueAfterOverflowCompaction transition now carries a step field, and runAfterOverflowCompaction uses defect.transition.step instead of the closure step), but this repairs no defect in B's code: at B's time no step concept existed, so a data-less transition was correct; #33142's adaptation of passing the closure `step` was consistent because no reset existed anywhere; C's threading is merely the plumbing needed for C's own new reset semantics (pre-C, transition.step would always equal the closure step, so B's overflow-recovery behavior is unchanged). The gap C fills (no allowance reset on promotion) is a design property of #33142's feature, merged 15 days after B. The rest of C is terminology cleanup ('session activity' -> 'provider turns' in docstrings, regenerated SDK/OpenAPI descriptions) and removal of stale 25-turn-cap tests/docs (AGENTS.md, CONTEXT.md, specs/v2/*.md), which per the rules is unrelated noise. The c_trace link is therefore accidental: C touches B's lines only because its step plumbing passes through B's transition type.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 202.0,
+ "tokens": {
+  "input": 477367,
+  "output": 3469,
+  "reasoning": 22761
+ },
+ "n_tool_calls": 15,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/anomalyco__opencode__B31005__PR33452/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/anomalyco__opencode__B31005__PR33452/input.md', 'offset': 1094}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 820c984d475c'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline 820c984d475c..dc468bdcfd92 -- packages/core/src/session/runner/llm.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 820c984d475c -- packages/core/src/session/runner/llm.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 4f1a9d7aef'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 4f1a9d7aef -- packages/core/src/session/runner/llm.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat f48f24ec4e'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat fe840d42b8'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show dc468bdcfd92 -- packages/core/test/session-runner.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show fe840d42b8 -- packages/core/src/session/runner/llm.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show f48f24ec4e -- packages/core/src/session/runner/llm.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -S \"MAX_STEPS\" -- packages/core/src/session/runner/llm.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -S \"isLastStep\" -- packages/core/src/session/runner/llm.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 820c984d475c~1:packages/core/src/session/runner/llm.ts'}"
+  }
+ ],
+ "error": null
+}

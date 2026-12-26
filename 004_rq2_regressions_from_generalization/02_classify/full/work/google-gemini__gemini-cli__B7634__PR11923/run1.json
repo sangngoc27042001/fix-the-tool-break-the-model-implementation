@@ -1,0 +1,98 @@
+{
+ "pair": "google-gemini__gemini-cli__B7634__PR11923",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.9,
+   "incomplete_generalization": 0.03,
+   "other_defect_in_B": 0.05,
+   "unrelated": 0.02
+  },
+  "broken_behavior": "Situation: a quota/429 error triggers the Flash fallback during a session. Before B: the fallback path called config.setModel(fallbackModel), so config.getModel() returned the active model and the CLI footer correctly displayed it (e.g. 'gemini-2.5-flash (x% context left)'). After B: the centralized handler only sets fallback mode (config.setFallbackMode(true)) and never updates the configured model, so config.getModel() keeps returning the configured Pro model and the footer shows 'gemini-2.5-pro (x% context left)' even though all requests go to Flash (issue #11957).",
+  "reason": "B (PR #7634, merge f6f2fff72480, 2025-09-08) refactored the model-fallback flow into packages/core/src/fallback/handler.ts. Verified with `git show f6f2fff72480:packages/core/src/fallback/handler.ts`: activateFallbackMode() only calls config.setFallbackMode(true) (plus telemetry); model resolution moved to request time via config.isInFallbackMode(). Before B, every fallback path called config.setModel(fallbackModel): the old handleFlashFallback in geminiChat.ts/client.ts ('this.config.setModel(fallbackModel); this.config.setFallbackMode(true); return fallbackModel;', visible in input.md's G- code) and the inline flashFallbackHandler in AppContainer.tsx that B deleted (`git diff f6f2fff72480^ f6f2fff72480 -- packages/cli/src/ui/AppContainer.tsx` shows the removed lines 'config.setModel(fallbackModel); config.setFallbackMode(true);').\n\nThe consumer that regressed is the footer's model display. `git grep -n -e 'model:' f6f2fff72480^ -- packages/cli/src/ui/components/Composer.tsx` shows that already before B, Composer built footerProps with 'model: config.getModel()', and `git show f6f2fff72480:packages/cli/src/ui/components/Composer.tsx` shows it was unchanged at B's merge; `git show f6f2fff72480:packages/cli/src/ui/components/Footer.tsx` shows Footer renders that 'model' prop next to ContextUsageDisplay. So before B, after a fallback, config.getModel() returned Flash and the footer showed the active model; after B it returns the stale configured model (Pro), so the footer shows the wrong model and wrong context-window percentage. Issue #11957 (closed by C) reports exactly this: 'CLI shows gemini-2.5-pro (x% context left) even after a flash fallback ... The bottom bar text should say the current active model name.'\n\nC (PR #11923, merge 2dfb813c9045, 2025-10-27) fixes it: (1) handler.ts (B's own new file) now calls coreEvents.emitFallbackModeChanged(true) inside activateFallbackMode; (2) AppContainer.tsx replaces the 1-second setInterval polling (which B had reworked to use getEffectiveModel()) with a subscription to the new CoreEvent.FallbackModeChanged, updating uiState.currentModel; (3) Footer.tsx changes 'model: config.getModel()' to 'model: uiState.currentModel'. C's description states the mechanism directly: 'The model from config is not updated through the fallback logic. AppContainer polls and holds the right model in ui state but it's not used in Footer. Footer uses the model from config.'\n\nLabel choices: regression, because the footer-shows-active-model behaviour worked before B (setModel side effect) and fails after B (B's new path dropped the setModel step) \u2014 the classic 'B's new path drops a step the old path did' form. Rejected incomplete_generalization: C does not extend B's repair to new situations; it repairs a broken display. Rejected other_defect_in_B: the broken behaviour (footer reflecting the active model) is not new in B \u2014 it worked before B via config.setModel; the defect is that B's refactor removed a side effect downstream consumers relied on. Rejected unrelated: C modifies B's new handler.ts and B's reworked AppContainer polling, and the reported breakage is directly caused by B's design decision to stop mutating the configured model. Note the intermediate refactor that made Footer read config.getModel() directly from context (between B and C, e.g. PR #8042-era changes) merely preserved the same broken data source; the causal change is B's. Confidence is high because C's description, the linked issue, and the git history all corroborate the before/after behaviour; commands run: git log/show/diff/grep on f6f2fff72480 and f6f2fff72480^ for AppContainer.tsx, Composer.tsx, Footer.tsx, handler.ts.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I have all the evidence needed. Let me summarize the analysis:\n\n**What B did (#7634):** Centralized fallback handling. The old path (`handleFlashFallback` in `geminiChat.ts`/`client.ts` and the inline handler in `AppContainer.tsx`) called `config.setModel(fallbackModel)` + `config.setFallbackMode(true)` on fallback. B's new `packages/core/src/fallback/handler.ts` `activateFallbackMode` only calls `config.setFallbackMode(true)` \u2014 `config.getModel()` now keeps returning the configured model (e.g., Pro); the Flash model is resolved at request time via `config.isInFallbackMode()`.\n\n**What broke:** The footer's model display. At B's merge (`git show f6f2fff72480:...Composer.tsx`), `Composer` built `footerProps` with `model: config.getModel()` \u2014 and that was already the case before B (`git grep ... f6f2fff72480^ -- Composer.tsx` \u2192 `model: config.getModel()`). Before B, fallback called `setModel(Flash)`, so the footer correctly showed the active model. After B, `config.getModel()` still returns Pro, so the footer shows \"gemini-2.5-pro (x% context left)\" while requests actually go to Flash \u2014 exactly issue #11957 (\"CLI shows `gemini-2.5-pro (x% context left)` even after a flash fallback\").\n\n**What C does (#11923):** Emits a new `CoreEvent.FallbackModeChanged` from `activateFallbackMode` (in B's new `handler.ts`), replaces AppContainer's 1s polling with an event subscription, and switches Footer from `config.getModel()` to `uiState.currentModel`. C's own description confirms the mechanism: \"The model from config is not updated through the fallback logic... Footer uses the model from config.\"\n\nThis is a behavior that worked before B (footer shows active model after fallback, because `setModel` was called) and fails after B (because B's centralized path dropped the `setModel` step) \u2014 a textbook `regression`.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.9, \"incomplete_generalization\": 0.03, \"other_defect_in_B\": 0.05, \"unrelated\": 0.02}, \"broken_behavior\": \"Situation: a quota/429 error triggers the Flash fallback during a session. Before B: the fallback path called config.setModel(fallbackModel), so config.getModel() returned the active model and the CLI footer correctly displayed it (e.g. 'gemini-2.5-flash (x% context left)'). After B: the centralized handler only sets fallback mode (config.setFallbackMode(true)) and never updates the configured model, so config.getModel() keeps returning the configured Pro model and the footer shows 'gemini-2.5-pro (x% context left)' even though all requests go to Flash (issue #11957).\", \"reason\": \"B (PR #7634, merge f6f2fff72480, 2025-09-08) refactored the model-fallback flow into packages/core/src/fallback/handler.ts. Verified with `git show f6f2fff72480:packages/core/src/fallback/handler.ts`: activateFallbackMode() only calls config.setFallbackMode(true) (plus telemetry); model resolution moved to request time via config.isInFallbackMode(). Before B, every fallback path called config.setModel(fallbackModel): the old handleFlashFallback in geminiChat.ts/client.ts ('this.config.setModel(fallbackModel); this.config.setFallbackMode(true); return fallbackModel;', visible in input.md's G- code) and the inline flashFallbackHandler in AppContainer.tsx that B deleted (`git diff f6f2fff72480^ f6f2fff72480 -- packages/cli/src/ui/AppContainer.tsx` shows the removed lines 'config.setModel(fallbackModel); config.setFallbackMode(true);').\\n\\nThe consumer that regressed is the footer's model display. `git grep -n -e 'model:' f6f2fff72480^ -- packages/cli/src/ui/components/Composer.tsx` shows that already before B, Composer built footerProps with 'model: config.getModel()', and `git show f6f2fff72480:packages/cli/src/ui/components/Composer.tsx` shows it was unchanged at B's merge; `git show f6f2fff72480:packages/cli/src/ui/components/Footer.tsx` shows Footer renders that 'model' prop next to ContextUsageDisplay. So before B, after a fallback, config.getModel() returned Flash and the footer showed the active model; after B it returns the stale configured model (Pro), so the footer shows the wrong model and wrong context-window percentage. Issue #11957 (closed by C) reports exactly this: 'CLI shows gemini-2.5-pro (x% context left) even after a flash fallback ... The bottom bar text should say the current active model name.'\\n\\nC (PR #11923, merge 2dfb813c9045, 2025-10-27) fixes it: (1) handler.ts (B's own new file) now calls coreEvents.emitFallbackModeChanged(true) inside activateFallbackMode; (2) AppContainer.tsx replaces the 1-second setInterval polling (which B had reworked to use getEffectiveModel()) with a subscription to the new CoreEvent.FallbackModeChanged, updating uiState.currentModel; (3) Footer.tsx changes 'model: config.getModel()' to 'model: uiState.currentModel'. C's description states the mechanism directly: 'The model from config is not updated through the fallback logic. AppContainer polls and holds the right model in ui state but it's not used in Footer. Footer uses the model from config.'\\n\\nLabel choices: regression, because the footer-shows-active-model behaviour worked before B (setModel side effect) and fails after B (B's new path dropped the setModel step) \u2014 the classic 'B's new path drops a step the old path did' form. Rejected incomplete_generalization: C does not extend B's repair to new situations; it repairs a broken display. Rejected other_defect_in_B: the broken behaviour (footer reflecting the active model) is not new in B \u2014 it worked before B via config.setModel; the defect is that B's refactor removed a side effect downstream consumers relied on. Rejected unrelated: C modifies B's new handler.ts and B's reworked AppContainer polling, and the reported breakage is directly caused by B's design decision to stop mutating the configured model. Note the intermediate refactor that made Footer read config.getModel() directly from context (between B and C, e.g. PR #8042-era changes) merely preserved the same broken data source; the causal change is B's. Confidence is high because C's description, the linked issue, and the git history all corroborate the before/after behaviour; commands run: git log/show/diff/grep on f6f2fff72480 and f6f2fff72480^ for AppContainer.tsx, Composer.tsx, Footer.tsx, handler.ts.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 95.5,
+ "tokens": {
+  "input": 406236,
+  "output": 3048,
+  "reasoning": 8147
+ },
+ "n_tool_calls": 14,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B7634__PR11923/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B7634__PR11923/input.md', 'offset': 1428}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -3 f6f2fff72480'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat f6f2fff72480'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" diff f6f2fff72480^ f6f2fff72480 -- packages/cli/src/ui/AppContainer.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" diff f6f2fff72480^ f6f2fff72480 -- packages/cli/src/ui/components/Footer.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"getModel\" -e \"currentModel\" f6f2fff72480 -- packages/cli/src/ui/components/Footer.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show f6f2fff72480:packages/cli/src/ui/components/Footer.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"Footer\" f6f2fff72480 -- packages/cli/src/ui/AppContainer.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 10 2dfb813c9045 -- packages/cli/src/ui/components/Footer.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"<Footer\" f6f2fff72480 -- packages/cli/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show f6f2fff72480:packages/cli/src/ui/components/Composer.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"model:\" -e \"setModel\" f6f2fff72480^ -- packages/cli/src/ui/components/Composer.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show f6f2fff72480:packages/core/src/fallback/handler.ts'}"
+  }
+ ],
+ "error": null
+}

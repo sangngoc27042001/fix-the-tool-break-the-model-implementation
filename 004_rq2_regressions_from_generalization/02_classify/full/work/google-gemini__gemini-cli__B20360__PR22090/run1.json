@@ -1,0 +1,98 @@
+{
+ "pair": "google-gemini__gemini-cli__B20360__PR22090",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.97,
+   "incomplete_generalization": 0.01,
+   "other_defect_in_B": 0.01,
+   "unrelated": 0.01
+  },
+  "broken_behavior": "Situation: a user has policy TOML files in ~/.gemini/policies/ (Storage.getUserPoliciesDir()) and runs the CLI without passing --policy. Before B: user-level policies were loaded and enforced (getPolicyDirectories pushed the user policies dir because policyPaths was undefined/empty). After B: user-level policies are silently ignored because policyPaths becomes the empty array [] (from 'argv.policy ?? settings.policyPaths' where the settings schema default is []) and B's rewritten getPolicyDirectories uses 'policyPaths ?? [userDir]', which does not fall back for []. C restores the user-policies-directory inclusion for the empty-array case.",
+  "reason": "B is PR #20360 'feat(policy): add --admin-policy flag for supplemental admin policies' (merge commit 6900fe5527fc, 2026-03-11). It (a) changed packages/cli/src/config/config.ts loadCliConfig from 'policyPaths: argv.policy' (verified at 6900fe5527fc^1 line 646) to 'policyPaths: argv.policy ?? settings.policyPaths' (verified at 6900fe5527fc line 651), and (b) rewrote getPolicyDirectories in packages/core/src/policy/config.ts from the pre-B form 'if (policyPaths && policyPaths.length > 0) { dirs.push(...policyPaths); } else { dirs.push(Storage.getUserPoliciesDir()); }' (verified via 'git show 6900fe5527fc^1:packages/core/src/policy/config.ts') to the post-B form '...(policyPaths ?? [Storage.getUserPoliciesDir()])' (verified via 'git show 6900fe5527fc:packages/core/src/policy/config.ts'). C is PR #22090 (merge 738042478277, 2026-03-12), whose only behavioral change in core is reverting that user-tier line to '...(policyPaths && policyPaths.length > 0 ? policyPaths : [Storage.getUserPoliciesDir()])' (verified via 'git show 738042478277 -- packages/core/src/policy/config.ts'). C's body states verbatim: 'This PR fixes a regression where user-level policies defined in ~/.gemini/policies/ were being ignored if the --policy flag was parsed as an empty array (common default behavior)' and 'Related Issues: Regressed by PR #20360.' C's added unit test (packages/core/src/policy/config.test.ts) contains the comment '// This is the specific case that regressed' on 'getPolicyDirectories(undefined, [])' expecting USER_POLICIES_DIR to be included, and its new integration test integration-tests/user-policy.test.ts is in a describe block named 'User Policy Regression Repro' and runs the CLI with args ['-p', 'Run ls -F', ...] \u2014 no --policy flag \u2014 expecting a user policy in ~/.gemini/policies/allowed-tools.toml to be enforced. The empty-array default case is reachable in normal operation: I verified via 'git show 6900fe5527fc:packages/cli/src/config/settings.ts' that mergeSettings = customDeepMerge(getMergeStrategyForPath, schemaDefaults, systemDefaults, user, safeWorkspace, system) with schemaDefaults = getDefaultsFromSchema(), and the policyPaths schema entry (pathArraySetting, added by B but mirroring the pre-B definition) has 'default: [] as string[]'; MergedSettings makes policyPaths a required string[]. So when --policy is absent, settings.policyPaths is [] and post-B loadCliConfig passes [] into the policy engine, where B's '??' no longer substitutes the user policies dir. Pre-B, the same invocation passed argv.policy = undefined, and the old length-check fallback included the user policies dir, so user policies worked. 'git log --oneline -n 4 738042478277^1 -- packages/core/src/policy/config.ts' shows the most recent prior change to that file was B itself (6900fe552), so no intermediate change caused the breakage, and C's diff context matches B's code exactly. C's other hunk (packages/cli/src/ui/hooks/useGeminiStream.ts, Record<FinishReason,...> -> Partial<Record<...>>) is an unrelated build/type fix bundled into the PR and does not affect the label. Rejected alternatives: incomplete_generalization \u2014 C does not extend B's admin-policy feature to new providers/call sites; it repairs a broken default path. other_defect_in_B \u2014 the broken behavior (user policies loaded without --policy) demonstrably worked before B, so it is not a defect in never-working code. unrelated \u2014 C's fix directly targets the exact line B introduced and C's description/tests attribute the regression to B.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "All evidence is in place. Here's my analysis:\n\n## Summary\n\n**B (#20360, merge `6900fe5527fc`)** made two interacting changes:\n1. `packages/cli/src/config/config.ts` line 651: `policyPaths: argv.policy` \u2192 `policyPaths: argv.policy ?? settings.policyPaths` \u2014 now the *settings* value flows in when `--policy` is not passed. The settings schema default for `policyPaths` is `[]` (`pathArraySetting` with `default: [] as string[]`; `mergeSettings` seeds from `getDefaultsFromSchema()`), so `policyPaths` becomes `[]` in the normal default case.\n2. `packages/core/src/policy/config.ts` `getPolicyDirectories`: the old explicit empty-array fallback `if (policyPaths && policyPaths.length > 0) {...} else { dirs.push(Storage.getUserPoliciesDir()); }` was rewritten as `...(policyPaths ?? [Storage.getUserPoliciesDir()])` \u2014 `[]` is not nullish, so the user policies directory is no longer added.\n\n**Before B**, a user with policies in `~/.gemini/policies/` and no `--policy` flag got `policyPaths = undefined` \u2192 old code pushed `Storage.getUserPoliciesDir()` \u2192 user policies loaded. **After B**, the same invocation gets `policyPaths = []` \u2192 `??` does not fall back \u2192 user policies silently ignored. Either change alone would have been harmless; together they broke the default path.\n\n**C (#22090, merge `738042478277`)** restores the length check (`policyPaths && policyPaths.length > 0 ? policyPaths : [Storage.getUserPoliciesDir()]`). Its body states explicitly: *\"This PR fixes a regression where user-level policies defined in `~/.gemini/policies/` were being ignored if the `--policy` flag was parsed as an empty array (common default behavior)\"* and *\"Regressed by PR #20360.\"* Its unit test says *\"This is the specific case that regressed\"* and its integration test is named *\"User Policy Regression Repro\"*, running the CLI without `--policy` and expecting the user policy to be enforced. `git log` confirms C's parent chain touches `config.ts` only via B immediately before C.\n\nThe `useGeminiStream.ts` `Partial<FinishReason>` change in C is an unrelated build fix bundled in; the policy fix is the substance.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.97, \"incomplete_generalization\": 0.01, \"other_defect_in_B\": 0.01, \"unrelated\": 0.01}, \"broken_behavior\": \"Situation: a user has policy TOML files in ~/.gemini/policies/ (Storage.getUserPoliciesDir()) and runs the CLI without passing --policy. Before B: user-level policies were loaded and enforced (getPolicyDirectories pushed the user policies dir because policyPaths was undefined/empty). After B: user-level policies are silently ignored because policyPaths becomes the empty array [] (from 'argv.policy ?? settings.policyPaths' where the settings schema default is []) and B's rewritten getPolicyDirectories uses 'policyPaths ?? [userDir]', which does not fall back for []. C restores the user-policies-directory inclusion for the empty-array case.\", \"reason\": \"B is PR #20360 'feat(policy): add --admin-policy flag for supplemental admin policies' (merge commit 6900fe5527fc, 2026-03-11). It (a) changed packages/cli/src/config/config.ts loadCliConfig from 'policyPaths: argv.policy' (verified at 6900fe5527fc^1 line 646) to 'policyPaths: argv.policy ?? settings.policyPaths' (verified at 6900fe5527fc line 651), and (b) rewrote getPolicyDirectories in packages/core/src/policy/config.ts from the pre-B form 'if (policyPaths && policyPaths.length > 0) { dirs.push(...policyPaths); } else { dirs.push(Storage.getUserPoliciesDir()); }' (verified via 'git show 6900fe5527fc^1:packages/core/src/policy/config.ts') to the post-B form '...(policyPaths ?? [Storage.getUserPoliciesDir()])' (verified via 'git show 6900fe5527fc:packages/core/src/policy/config.ts'). C is PR #22090 (merge 738042478277, 2026-03-12), whose only behavioral change in core is reverting that user-tier line to '...(policyPaths && policyPaths.length > 0 ? policyPaths : [Storage.getUserPoliciesDir()])' (verified via 'git show 738042478277 -- packages/core/src/policy/config.ts'). C's body states verbatim: 'This PR fixes a regression where user-level policies defined in ~/.gemini/policies/ were being ignored if the --policy flag was parsed as an empty array (common default behavior)' and 'Related Issues: Regressed by PR #20360.' C's added unit test (packages/core/src/policy/config.test.ts) contains the comment '// This is the specific case that regressed' on 'getPolicyDirectories(undefined, [])' expecting USER_POLICIES_DIR to be included, and its new integration test integration-tests/user-policy.test.ts is in a describe block named 'User Policy Regression Repro' and runs the CLI with args ['-p', 'Run ls -F', ...] \u2014 no --policy flag \u2014 expecting a user policy in ~/.gemini/policies/allowed-tools.toml to be enforced. The empty-array default case is reachable in normal operation: I verified via 'git show 6900fe5527fc:packages/cli/src/config/settings.ts' that mergeSettings = customDeepMerge(getMergeStrategyForPath, schemaDefaults, systemDefaults, user, safeWorkspace, system) with schemaDefaults = getDefaultsFromSchema(), and the policyPaths schema entry (pathArraySetting, added by B but mirroring the pre-B definition) has 'default: [] as string[]'; MergedSettings makes policyPaths a required string[]. So when --policy is absent, settings.policyPaths is [] and post-B loadCliConfig passes [] into the policy engine, where B's '??' no longer substitutes the user policies dir. Pre-B, the same invocation passed argv.policy = undefined, and the old length-check fallback included the user policies dir, so user policies worked. 'git log --oneline -n 4 738042478277^1 -- packages/core/src/policy/config.ts' shows the most recent prior change to that file was B itself (6900fe552), so no intermediate change caused the breakage, and C's diff context matches B's code exactly. C's other hunk (packages/cli/src/ui/hooks/useGeminiStream.ts, Record<FinishReason,...> -> Partial<Record<...>>) is an unrelated build/type fix bundled into the PR and does not affect the label. Rejected alternatives: incomplete_generalization \u2014 C does not extend B's admin-policy feature to new providers/call sites; it repairs a broken default path. other_defect_in_B \u2014 the broken behavior (user policies loaded without --policy) demonstrably worked before B, so it is not a defect in never-working code. unrelated \u2014 C's fix directly targets the exact line B introduced and C's description/tests attribute the regression to B.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 98.0,
+ "tokens": {
+  "input": 445233,
+  "output": 3260,
+  "reasoning": 10487
+ },
+ "n_tool_calls": 14,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B20360__PR22090/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 738042478277'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 6900fe5527fc'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 738042478277 -- packages/core/src/policy/config.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 6900fe5527fc^1:packages/core/src/policy/config.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 6900fe5527fc:packages/core/src/policy/config.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 738042478277 -- packages/core/src/policy/config.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 738042478277 -- integration-tests/user-policy.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e policyPaths 6900fe5527fc -- packages/cli/src/config/config.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"default\" 6900fe5527fc -- packages/cli/src/config/settings.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 6900fe5527fc:packages/cli/src/config/settings.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e getPolicyDirectories 6900fe5527fc -- packages'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e policyPaths 6900fe5527fc^1 -- packages/cli/src/config/config.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -n 4 738042478277^1 -- packages/core/src/policy/config.ts'}"
+  }
+ ],
+ "error": null
+}

@@ -1,0 +1,103 @@
+{
+ "pair": "anomalyco__opencode__B1704__commit_febf902dc4c2",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.78,
+   "incomplete_generalization": 0.04,
+   "other_defect_in_B": 0.12,
+   "unrelated": 0.06
+  },
+  "broken_behavior": "Pasting any text containing '@' that does not resolve to an existing file path (e.g. an email address 'user@example.com', a social handle '@username', or any prose with '@') into the TUI prompt: before B the text was inserted into the editor exactly once (old handler's fallback: strconv.Unquote/os.Stat fails -> InsertRunesFromUserInput([]rune(msg)) -> return). After B, the same paste is inserted twice: B's new inline '@'-scan (Case 1) already inserts the whole text while keeping '@' literally, but because no attachment was created (inserted == 0) it does not return, so the final default branch runs m.textarea.InsertRunesFromUserInput([]rune(textRaw)) a second time, duplicating the content in the editor. Secondary changed behavior: before B, pasting any existing plain (non-image/non-PDF) file path created a file attachment via createAttachmentFromFile (which returns a reference attachment for text/plain); after B, Case 3 attaches only image/* and application/pdf, so text-file paths are pasted as plain text instead of becoming attachments.",
+  "reason": "B (PR #1704 'feat: improve file attachment pasting', merge commit 81a3e0247444, 2025-08-09) rewrote the tea.PasteMsg handler in packages/tui/internal/components/chat/editor.go. The new code has three cases plus a default: Case 1 scans the raw pasted text for every '@', extracts the token up to whitespace, trims trailing punctuation, and if pathExists() inserts an attachment (inserted++), otherwise keeps '@' literally via m.textarea.InsertRune('@') and inserts surrounding chunks via InsertRunesFromUserInput; it returns only if inserted > 0. Case 2 handles a typed '@' followed by a pasted existing path. Case 3 attaches a plain pasted path only if its extension maps to image/* or application/pdf. The default branch inserts the raw text (or summarizes long pastes). C (commit febf902dc4c2, 2025-08-11) is a pure revert: 'Revert \"feat: improve file attachment pasting (#1704)\" ... This reverts commit 81a3e02474445bc4d22c7857d4c3b1f591c1cb56.' It touches editor.go, removes B's editor_test.go (277 lines) and the AttachmentInsertedMsg case in tui.go (git show --stat febf902dc4c2).\n\nThe regression I can name from the code: for any pasted text containing '@' with no existing path after any '@', B's Case 1 has ALREADY inserted the full text into the textarea before falling through. Trace for textRaw = 'hello @world' (no file 'world'): the loop inserts 'hello ' (InsertRunesFromUserInput), then at '@' fails pathExists('world') so it does InsertRune('@'), last=start=7; after the loop it inserts the trailing 'world'; inserted == 0 so there is NO return; Case 2's condition (LastRuneIndex('@') == CursorColumn()-1) is false because the text doesn't end with '@'; Case 3's pathExists('hello @world') is false; the default branch then executes m.textarea.InsertRunesFromUserInput([]rune(textRaw)), inserting the whole text a second time -> editor shows 'hello @worldhello @world'. I verified InsertRune/InsertString/InsertRunesFromUserInput genuinely mutate the textarea at the cursor (git show 81a3e0247444:packages/tui/internal/components/textarea/textarea.go: InsertRune -> InsertRunesFromUserInput; InsertString -> InsertRunesFromUserInput). Before B (code quoted in input.md as G- and restored by C's + lines), the same input skipped the leading-@ branch (HasPrefix false), unquote succeeded, os.Stat failed, and the fallback inserted the text exactly once and returned. So the input was handled without error before B and is corrupted (duplicated) after B purely because of B's new code -> regression under rule 7 and rule 1. The same fall-through also affects long pastes containing '@' (inline text plus a duplicate [pasted] summary attachment).\n\nA second, weaker behavior change: pre-B, pasting any existing file path (after backslash-strip + Unquote + os.Stat) produced an attachment for ANY file type, because createAttachmentFromFile returns a text/plain reference attachment (verified in editor.go at 81a3e0247444). Post-B, only image/pdf are attached (Case 3), so e.g. pasting a quoted path to a .txt file now pastes text instead of attaching. B's description claims this was intended ('Pasting a path without typing @ ... just pastes the text without creating an attachment'), so I treat it as secondary; the duplication bug is clearly unintended.\n\nCorroboration: B's own tests (editor_test.go at 81a3e0247444, removed by C) only cover '@' pastes that resolve to existing temp files and a plain 'hello' paste with no '@' \u2014 no test for text containing a non-path '@', consistent with the duplication slipping through. git log --all --grep=pasting and --since/--until on editor.go (2025-08-10..2025-09-15) show no quick re-landing with an explanation; the revert has no stated reason and no linked issue in the repo.\n\nWhy not the other labels: incomplete_generalization \u2014 C removes the feature rather than extending it to more situations; nothing is generalized. other_defect_in_B \u2014 one could argue the duplication is a defect inside B's brand-new inline-@ path, but the definition requires that the broken behaviour never worked before B; here the input (pasting ordinary text containing '@') was handled correctly before B (single insertion), and rule 7 explicitly classifies inputs that were handled before B and are broken by B's new code as regressions. unrelated \u2014 C is a deliberate full revert of B's own commits, not an accidental overlap, refactor or release noise. need_review_again is true because C is a revert without a stated reason and the named behaviour rests on my reading of the code rather than a statement in C or an issue.",
+  "need_review_again": true,
+  "review_note": "The revert message gives no reason and no linked issue exists in the repo, so the motivation is inferred. A reviewer should confirm: (1) the duplication actually manifests in the running TUI \u2014 Case 1 of the paste handler at 81a3e0247444 inserts the text and, when inserted == 0, falls through to the default branch which inserts textRaw again (no return between them); (2) whether the revert was instead motivated by the loss of attachment creation for plain text-file paths (which B's description frames as intended), which would tilt the label toward other_defect_in_B or an intended-change dispute; (3) whether any external issue/PR discussion (not present in the clone) states the revert reason."
+ },
+ "final_text": "## Analysis Summary\n\n**B** (#1704, merge `81a3e0247444`) rewrote the `tea.PasteMsg` handler in `packages/tui/internal/components/chat/editor.go`, adding an inline `@path` scanner (Case 1), a typed-`@`-then-paste case (Case 2), and an image/PDF-only plain-path case (Case 3), with a default fallback that inserts the raw pasted text.\n\n**Key code finding (verified at `81a3e0247444`):** in Case 1, when the pasted text contains `@` but no candidate path exists, the loop inserts the entire text into the textarea (`InsertRunesFromUserInput` for chunks, `InsertRune('@')` for the literal `@` \u2014 both confirmed to really insert, via `textarea.go`). Because there is **no `return` when `inserted == 0`**, control falls through Case 2/Case 3 and hits the default branch, which calls `m.textarea.InsertRunesFromUserInput([]rune(textRaw))` **again** \u2014 the pasted text is duplicated. Before B, the same input (e.g. `foo@example.com`, `@username`, any prose with `@`) hit the old fallback (`os.Stat(text)` fails \u2192 insert once \u2192 `return`). This matches rule 7: an input handled fine before B produces broken output after B.\n\n**C** (`febf902dc4c2`) is a pure revert of B two days later with no stated reason, restoring the old single-insertion handler. Per rule 6, a revert of B where a worked-before-B behavior can be named from the code \u2192 `regression`, with `need_review_again = true` (revert without stated reason; the regression rests on my own code reading, not on a stated issue).\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.78, \"incomplete_generalization\": 0.04, \"other_defect_in_B\": 0.12, \"unrelated\": 0.06}, \"broken_behavior\": \"Pasting any text containing '@' that does not resolve to an existing file path (e.g. an email address 'user@example.com', a social handle '@username', or any prose with '@') into the TUI prompt: before B the text was inserted into the editor exactly once (old handler's fallback: strconv.Unquote/os.Stat fails -> InsertRunesFromUserInput([]rune(msg)) -> return). After B, the same paste is inserted twice: B's new inline '@'-scan (Case 1) already inserts the whole text while keeping '@' literally, but because no attachment was created (inserted == 0) it does not return, so the final default branch runs m.textarea.InsertRunesFromUserInput([]rune(textRaw)) a second time, duplicating the content in the editor. Secondary changed behavior: before B, pasting any existing plain (non-image/non-PDF) file path created a file attachment via createAttachmentFromFile (which returns a reference attachment for text/plain); after B, Case 3 attaches only image/* and application/pdf, so text-file paths are pasted as plain text instead of becoming attachments.\", \"reason\": \"B (PR #1704 'feat: improve file attachment pasting', merge commit 81a3e0247444, 2025-08-09) rewrote the tea.PasteMsg handler in packages/tui/internal/components/chat/editor.go. The new code has three cases plus a default: Case 1 scans the raw pasted text for every '@', extracts the token up to whitespace, trims trailing punctuation, and if pathExists() inserts an attachment (inserted++), otherwise keeps '@' literally via m.textarea.InsertRune('@') and inserts surrounding chunks via InsertRunesFromUserInput; it returns only if inserted > 0. Case 2 handles a typed '@' followed by a pasted existing path. Case 3 attaches a plain pasted path only if its extension maps to image/* or application/pdf. The default branch inserts the raw text (or summarizes long pastes). C (commit febf902dc4c2, 2025-08-11) is a pure revert: 'Revert \\\"feat: improve file attachment pasting (#1704)\\\" ... This reverts commit 81a3e02474445bc4d22c7857d4c3b1f591c1cb56.' It touches editor.go, removes B's editor_test.go (277 lines) and the AttachmentInsertedMsg case in tui.go (git show --stat febf902dc4c2).\\n\\nThe regression I can name from the code: for any pasted text containing '@' with no existing path after any '@', B's Case 1 has ALREADY inserted the full text into the textarea before falling through. Trace for textRaw = 'hello @world' (no file 'world'): the loop inserts 'hello ' (InsertRunesFromUserInput), then at '@' fails pathExists('world') so it does InsertRune('@'), last=start=7; after the loop it inserts the trailing 'world'; inserted == 0 so there is NO return; Case 2's condition (LastRuneIndex('@') == CursorColumn()-1) is false because the text doesn't end with '@'; Case 3's pathExists('hello @world') is false; the default branch then executes m.textarea.InsertRunesFromUserInput([]rune(textRaw)), inserting the whole text a second time -> editor shows 'hello @worldhello @world'. I verified InsertRune/InsertString/InsertRunesFromUserInput genuinely mutate the textarea at the cursor (git show 81a3e0247444:packages/tui/internal/components/textarea/textarea.go: InsertRune -> InsertRunesFromUserInput; InsertString -> InsertRunesFromUserInput). Before B (code quoted in input.md as G- and restored by C's + lines), the same input skipped the leading-@ branch (HasPrefix false), unquote succeeded, os.Stat failed, and the fallback inserted the text exactly once and returned. So the input was handled without error before B and is corrupted (duplicated) after B purely because of B's new code -> regression under rule 7 and rule 1. The same fall-through also affects long pastes containing '@' (inline text plus a duplicate [pasted] summary attachment).\\n\\nA second, weaker behavior change: pre-B, pasting any existing file path (after backslash-strip + Unquote + os.Stat) produced an attachment for ANY file type, because createAttachmentFromFile returns a text/plain reference attachment (verified in editor.go at 81a3e0247444). Post-B, only image/pdf are attached (Case 3), so e.g. pasting a quoted path to a .txt file now pastes text instead of attaching. B's description claims this was intended ('Pasting a path without typing @ ... just pastes the text without creating an attachment'), so I treat it as secondary; the duplication bug is clearly unintended.\\n\\nCorroboration: B's own tests (editor_test.go at 81a3e0247444, removed by C) only cover '@' pastes that resolve to existing temp files and a plain 'hello' paste with no '@' \u2014 no test for text containing a non-path '@', consistent with the duplication slipping through. git log --all --grep=pasting and --since/--until on editor.go (2025-08-10..2025-09-15) show no quick re-landing with an explanation; the revert has no stated reason and no linked issue in the repo.\\n\\nWhy not the other labels: incomplete_generalization \u2014 C removes the feature rather than extending it to more situations; nothing is generalized. other_defect_in_B \u2014 one could argue the duplication is a defect inside B's brand-new inline-@ path, but the definition requires that the broken behaviour never worked before B; here the input (pasting ordinary text containing '@') was handled correctly before B (single insertion), and rule 7 explicitly classifies inputs that were handled before B and are broken by B's new code as regressions. unrelated \u2014 C is a deliberate full revert of B's own commits, not an accidental overlap, refactor or release noise. need_review_again is true because C is a revert without a stated reason and the named behaviour rests on my reading of the code rather than a statement in C or an issue.\", \"need_review_again\": true, \"review_note\": \"The revert message gives no reason and no linked issue exists in the repo, so the motivation is inferred. A reviewer should confirm: (1) the duplication actually manifests in the running TUI \u2014 Case 1 of the paste handler at 81a3e0247444 inserts the text and, when inserted == 0, falls through to the default branch which inserts textRaw again (no return between them); (2) whether the revert was instead motivated by the loss of attachment creation for plain text-file paths (which B's description frames as intended), which would tilt the label toward other_defect_in_B or an intended-change dispute; (3) whether any external issue/PR discussion (not present in the clone) states the revert reason.\"}",
+ "seconds": 180.8,
+ "tokens": {
+  "input": 505116,
+  "output": 3609,
+  "reasoning": 19097
+ },
+ "n_tool_calls": 15,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/anomalyco__opencode__B1704__commit_febf902dc4c2/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat febf902dc4c2'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -8 febf902dc4c2'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline --all -15 --grep -i -e pasting -e attachment'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -10 febf902dc4c2..HEAD'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline --grep=attachment -n 20'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline --grep=pasting -n 20'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 81a3e0247444:packages/tui/internal/components/chat/editor.go'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"func (m \\\\*Model) InsertRunesFromUserInput\" -e \"func (m \\\\*Model) InsertRune\" -e \"func (m \\\\*Model) InsertString\" -e \"func (m \\\\"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -n 12 81a3e0247444 -- packages/tui/internal/components/chat/editor.go'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 81a3e0247444:packages/tui/internal/components/textarea/textarea.go'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline --all --grep=1704 -n 10'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline --all --since=2025-08-10 --until=2025-09-15 -- packages/tui/internal/components/chat/editor.go'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 81a3e0247444:packages/tui/internal/components/chat/editor_test.go'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"case tea.PasteMsg\" -e \"InsertRunesFromUserInput\" febf902dc4c2 -- packages/tui/internal/components/chat/editor.go'}"
+  }
+ ],
+ "error": null
+}

@@ -1,0 +1,158 @@
+{
+ "pair": "anomalyco__opencode__B10109__PR11665",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.8,
+   "incomplete_generalization": 0.02,
+   "other_defect_in_B": 0.15,
+   "unrelated": 0.03
+  },
+  "broken_behavior": "Claude/Anthropic models accessed through OpenAI-compatible endpoints (e.g., the Google Antigravity endpoint, custom LiteLLM-style proxies configured with npm @ai-sdk/openai-compatible). Before B, ProviderTransform.variants() gave these models low/medium/high variants carrying reasoningEffort, and maxOutputTokens() returned the standard limit min(modelCap, 32000); chat requests to such providers worked. After B, the same models only get high/max variants that send a snake_case thinking object ({type:'enabled', budget_tokens:16000/31999}) and maxOutputTokens() subtracts the hard-coded budget (the 'max' variant on a custom model with no configured output limit yields maxOutputTokens = 32000-31999 = 1, and a negative value when the model cap is below the budget); endpoints like Antigravity's do not handle this and the flow broke \u2014 C's revert states B 'broke logic for certain providers like antigravity'.",
+  "reason": "B = PR #10109 'fix(provider): use snake_case for thinking param with OpenAI-compatible APIs', merge commit 0c32afbc35d4 (2026-01-31), generalizing A = PR #9953 (thinking presets for @ai-sdk/google-vertex/anthropic). Verified with 'git show --stat 0c32afbc35d4' (transform.ts + tests only) and 'git diff 0c32afbc35d4^ 0c32afbc35d4 -- packages/opencode/src/provider/transform.ts'. B made two behaviour changes in packages/opencode/src/provider/transform.ts: (1) in ProviderTransform.variants(), the shared case '@ai-sdk/cerebras'|'@ai-sdk/togetherai'|'@ai-sdk/xai'|'@ai-sdk/deepinfra'|'@ai-sdk/openai-compatible' previously returned Object.fromEntries(WIDELY_SUPPORTED_EFFORTS.map(...)) with WIDELY_SUPPORTED_EFFORTS = ['low','medium','high'] mapped to {reasoningEffort: effort} for ALL models incl. Claude-via-openai-compatible; B added a branch returning only {high:{thinking:{type:'enabled',budget_tokens:16000}}, max:{...budget_tokens:31999}} when providerID==='anthropic' or api.id/model.id contains 'anthropic'/'claude'. (2) maxOutputTokens() was extended to npm '@ai-sdk/openai-compatible' and to read snake_case budget_tokens, so the thinking budget is now subtracted from the output cap (modelCap - budgetTokens). I traced the flow with 'git show 0c32afbc35d4:packages/opencode/src/session/llm.ts' (variant = model.variants[user.variant]; options merged and passed to ProviderTransform.maxOutputTokens(input.model.api.npm, params.options, input.model.limit.output, 32000)) and 'git show 0c32afbc35d4:packages/opencode/src/provider/provider.ts' (custom providers default to npm '@ai-sdk/openai-compatible'; variants are recomputed per model via ProviderTransform.variants(model); getSDK passes name: model.providerID). 'git grep -i antigravity 0c32afbc35d4' shows antigravity exists only as community plugins in docs/ecosystem.mdx (opencode-antigravity-auth etc.), i.e., a user-configured OpenAI-compatible endpoint serving Claude models, matching B's broad model.id/api.id substring condition. C = PR #11665 'fix: variant logic for anthropic models through openai compat endpoint', merge f6948d0ffaa4 (2026-02-01). 'git show f6948d0ffaa4' shows C is an exact complete revert of B: it deletes B's variants branch and restores 'return Object.fromEntries(WIDELY_SUPPORTED_EFFORTS.map(...))', restores the pre-B maxOutputTokens condition (only @ai-sdk/anthropic and @ai-sdk/google-vertex/anthropic, camelCase budgetTokens only), and deletes B's tests. C's body: 'revert pr that was merged that broke logic for certain providers like antigravity / reverts: #10109'. This is a direct statement in C that B broke providers that previously worked. From the code, the named behaviour that worked before B and broke after B: chatting with Claude models served through OpenAI-compatible endpoints (antigravity and similar). Before B those requests carried reasoningEffort variants and the standard 32k-class max tokens and succeeded; after B the variant set changed (low/medium/high -> high/max, so a previously selectable/saved 'medium' variant silently disappears), the request body carries a thinking object these endpoints do not handle, and maxOutputTokens is reduced by the hard-coded budget (1 token for the 'max' variant when limit.output is unset, negative when the model cap is below 31999) \u2014 per C's statement this broke the providers. Rule 7 applies: the request flow was handled without error before B even though Claude 'thinking' over openai-compatible had never worked there; after B it errors/misbehaves, so it is a regression, not merely a defect in a never-working new path. Rejected labels: incomplete_generalization \u2014 C removes B's handling instead of extending it to more situations; unrelated \u2014 C explicitly reverts B ('reverts: #10109') and touches exactly B's lines; other_defect_in_B \u2014 the competing reading is that B's new snake_case-thinking path was simply defective for antigravity and nothing that worked broke, but this requires claiming the antigravity Claude flow never worked before B, which contradicts C's word 'broke' and the fact that the revert restores a previously functioning configuration; the chat requests themselves demonstrably worked before B. 'git log --all --grep 10109/11665' found only the two merge commits (no issue text collected).",
+  "need_review_again": true,
+  "review_note": "C is a revert of B (reverts always warrant review). C's description states B 'broke logic for certain providers like antigravity' but does not document the precise failure mechanism; my identification of the broken behaviour (changed variant keys low/medium/high -> high/max, thinking param sent to endpoints that do not support it, and maxOutputTokens reduced/negative for Claude-on-openai-compatible) rests on my own reading of transform.ts/llm.ts/provider.ts at 0c32afbc35d4. A reviewer should check the original antigravity issue/discussion to confirm the exact failure (HTTP error from the endpoint vs. variant-selection regression) and confirm that the antigravity Claude flow genuinely worked before B's merge, which would fully settle regression vs other_defect_in_B."
+ },
+ "final_text": "## Analysis Summary\n\n**B (PR #10109, merge `0c32afbc35d4`)** extended A's Anthropic-thinking repair to OpenAI-compatible endpoints:\n1. In `ProviderTransform.variants()` (`packages/opencode/src/provider/transform.ts`), for the `@ai-sdk/openai-compatible` case it added a branch: if the model looks like Claude/Anthropic (`providerID === \"anthropic\"` or `api.id`/`model.id` contains \"anthropic\"/\"claude\"), it now returns only `{high, max}` variants carrying `thinking: {type:\"enabled\", budget_tokens: 16000/31999}` (snake_case), replacing the previous `{low, medium, high}` variants with `reasoningEffort` (`WIDELY_SUPPORTED_EFFORTS = [\"low\",\"medium\",\"high\"]`).\n2. `maxOutputTokens()` was extended to `@ai-sdk/openai-compatible` and to read snake_case `budget_tokens`, so the budget is now subtracted from the output cap.\n\n**C (PR #11665, merge `f6948d0ffaa4`)** is an exact, complete revert of B (verified: `git diff 0c32afbc35d4^ 0c32afbc35d4` matches C's removed lines exactly, plus deletion of B's tests). C's stated reason: *\"revert pr that was merged that broke logic for certain providers like antigravity; reverts: #10109\"*.\n\n**Why regression:** C's own description states B broke providers that worked before it (antigravity \u2014 a community-connected OpenAI-compatible endpoint serving Claude models; a repo-wide grep shows antigravity is not a core provider, only referenced in ecosystem docs, i.e., user-configured via `@ai-sdk/openai-compatible`). From the code: before B, Claude models on such endpoints got `low/medium/high` + `reasoningEffort` variants and the standard `maxOutputTokens` (`min(modelCap, 32000)`), and chat requests worked; after B they get only `high/max` variants sending a `thinking` object and a budget-reduced `maxOutputTokens` (with the hard-coded 31999 budget and a typical unset custom-model output limit, the `max` variant yields `maxOutputTokens = 32000 \u2212 31999 = 1`, and with a small model cap it goes negative) \u2014 requests to endpoints like Antigravity's broke. This is \"worked before B, broken after B, because of B\" (rule 7 applies: the flow never required the thinking feature to have worked before).\n\n**Alternatives rejected:** `incomplete_generalization` \u2014 C removes B rather than extending it. `unrelated` \u2014 C explicitly reverts B. `other_defect_in_B` \u2014 plausible only if one insists the affected flow never worked pre-B, but C's wording (\"broke\") and the revert imply the antigravity flow worked before B; the chat requests themselves worked pre-B, so the breakage is a regression of previously-working behaviour, not merely a bug in a never-working new path.\n\n**Review flags:** C is a revert (always review), and the precise antigravity failure mechanism (400 from the `thinking` param vs. variant-key/max-token changes) is inferred from code rather than documented in C.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.8, \"incomplete_generalization\": 0.02, \"other_defect_in_B\": 0.15, \"unrelated\": 0.03}, \"broken_behavior\": \"Claude/Anthropic models accessed through OpenAI-compatible endpoints (e.g., the Google Antigravity endpoint, custom LiteLLM-style proxies configured with npm @ai-sdk/openai-compatible). Before B, ProviderTransform.variants() gave these models low/medium/high variants carrying reasoningEffort, and maxOutputTokens() returned the standard limit min(modelCap, 32000); chat requests to such providers worked. After B, the same models only get high/max variants that send a snake_case thinking object ({type:'enabled', budget_tokens:16000/31999}) and maxOutputTokens() subtracts the hard-coded budget (the 'max' variant on a custom model with no configured output limit yields maxOutputTokens = 32000-31999 = 1, and a negative value when the model cap is below the budget); endpoints like Antigravity's do not handle this and the flow broke \u2014 C's revert states B 'broke logic for certain providers like antigravity'.\", \"reason\": \"B = PR #10109 'fix(provider): use snake_case for thinking param with OpenAI-compatible APIs', merge commit 0c32afbc35d4 (2026-01-31), generalizing A = PR #9953 (thinking presets for @ai-sdk/google-vertex/anthropic). Verified with 'git show --stat 0c32afbc35d4' (transform.ts + tests only) and 'git diff 0c32afbc35d4^ 0c32afbc35d4 -- packages/opencode/src/provider/transform.ts'. B made two behaviour changes in packages/opencode/src/provider/transform.ts: (1) in ProviderTransform.variants(), the shared case '@ai-sdk/cerebras'|'@ai-sdk/togetherai'|'@ai-sdk/xai'|'@ai-sdk/deepinfra'|'@ai-sdk/openai-compatible' previously returned Object.fromEntries(WIDELY_SUPPORTED_EFFORTS.map(...)) with WIDELY_SUPPORTED_EFFORTS = ['low','medium','high'] mapped to {reasoningEffort: effort} for ALL models incl. Claude-via-openai-compatible; B added a branch returning only {high:{thinking:{type:'enabled',budget_tokens:16000}}, max:{...budget_tokens:31999}} when providerID==='anthropic' or api.id/model.id contains 'anthropic'/'claude'. (2) maxOutputTokens() was extended to npm '@ai-sdk/openai-compatible' and to read snake_case budget_tokens, so the thinking budget is now subtracted from the output cap (modelCap - budgetTokens). I traced the flow with 'git show 0c32afbc35d4:packages/opencode/src/session/llm.ts' (variant = model.variants[user.variant]; options merged and passed to ProviderTransform.maxOutputTokens(input.model.api.npm, params.options, input.model.limit.output, 32000)) and 'git show 0c32afbc35d4:packages/opencode/src/provider/provider.ts' (custom providers default to npm '@ai-sdk/openai-compatible'; variants are recomputed per model via ProviderTransform.variants(model); getSDK passes name: model.providerID). 'git grep -i antigravity 0c32afbc35d4' shows antigravity exists only as community plugins in docs/ecosystem.mdx (opencode-antigravity-auth etc.), i.e., a user-configured OpenAI-compatible endpoint serving Claude models, matching B's broad model.id/api.id substring condition. C = PR #11665 'fix: variant logic for anthropic models through openai compat endpoint', merge f6948d0ffaa4 (2026-02-01). 'git show f6948d0ffaa4' shows C is an exact complete revert of B: it deletes B's variants branch and restores 'return Object.fromEntries(WIDELY_SUPPORTED_EFFORTS.map(...))', restores the pre-B maxOutputTokens condition (only @ai-sdk/anthropic and @ai-sdk/google-vertex/anthropic, camelCase budgetTokens only), and deletes B's tests. C's body: 'revert pr that was merged that broke logic for certain providers like antigravity / reverts: #10109'. This is a direct statement in C that B broke providers that previously worked. From the code, the named behaviour that worked before B and broke after B: chatting with Claude models served through OpenAI-compatible endpoints (antigravity and similar). Before B those requests carried reasoningEffort variants and the standard 32k-class max tokens and succeeded; after B the variant set changed (low/medium/high -> high/max, so a previously selectable/saved 'medium' variant silently disappears), the request body carries a thinking object these endpoints do not handle, and maxOutputTokens is reduced by the hard-coded budget (1 token for the 'max' variant when limit.output is unset, negative when the model cap is below 31999) \u2014 per C's statement this broke the providers. Rule 7 applies: the request flow was handled without error before B even though Claude 'thinking' over openai-compatible had never worked there; after B it errors/misbehaves, so it is a regression, not merely a defect in a never-working new path. Rejected labels: incomplete_generalization \u2014 C removes B's handling instead of extending it to more situations; unrelated \u2014 C explicitly reverts B ('reverts: #10109') and touches exactly B's lines; other_defect_in_B \u2014 the competing reading is that B's new snake_case-thinking path was simply defective for antigravity and nothing that worked broke, but this requires claiming the antigravity Claude flow never worked before B, which contradicts C's word 'broke' and the fact that the revert restores a previously functioning configuration; the chat requests themselves demonstrably worked before B. 'git log --all --grep 10109/11665' found only the two merge commits (no issue text collected).\", \"need_review_again\": true, \"review_note\": \"C is a revert of B (reverts always warrant review). C's description states B 'broke logic for certain providers like antigravity' but does not document the precise failure mechanism; my identification of the broken behaviour (changed variant keys low/medium/high -> high/max, thinking param sent to endpoints that do not support it, and maxOutputTokens reduced/negative for Claude-on-openai-compatible) rests on my own reading of transform.ts/llm.ts/provider.ts at 0c32afbc35d4. A reviewer should check the original antigravity issue/discussion to confirm the exact failure (HTTP error from the endpoint vs. variant-selection regression) and confirm that the antigravity Claude flow genuinely worked before B's merge, which would fully settle regression vs other_defect_in_B.\"}",
+ "seconds": 200.0,
+ "tokens": {
+  "input": 786107,
+  "output": 4679,
+  "reasoning": 19494
+ },
+ "n_tool_calls": 26,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/anomalyco__opencode__B10109__PR11665/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 0c32afbc35d4'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -i -e antigravity 0c32afbc35d4 -- packages/opencode/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show f6948d0ffaa4'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -i -e antigravity 0c32afbc35d4'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e WIDELY_SUPPORTED_EFFORTS -e OPENAI_EFFORTS 0c32afbc35d4 -- packages/opencode/src/provider/transform.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -8 f6948d0ffaa4'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"maxOutputTokens\" 0c32afbc35d4 -- packages/opencode/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"ProviderTransform.variants\" -e \"transform.variants\" 0c32afbc35d4 -- packages/opencode/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 0c32afbc35d4:packages/opencode/src/session/llm.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e reasoningEffort -e reasoning_effort -e budget_tokens -e budgetTokens 0c32afbc35d4 -- packages/opencode/src/provider/sdk/openai-co"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" ls-tree -r --name-only 0c32afbc35d4 -- packages/opencode/src/provider/sdk/openai-compatible'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 0c32afbc35d4:packages/opencode/src/provider/sdk/openai-compatible/src/responses/openai-responses-language-model.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 0c32afbc35d4:packages/opencode/src/provider/sdk/openai-compatible/src/openai-compatible-provider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"sdkKey\" 0c32afbc35d4 -- packages/opencode/src/provider/transform.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"openai-compatible\" 0c32afbc35d4 -- packages/opencode/src/provider/provider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 0c32afbc35d4:packages/opencode/src/provider/transform.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 0c32afbc35d4:packages/opencode/src/provider/provider.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -15 --all -- packages/opencode/src/provider/transform.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" branch -a'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -6 f6948d0ffaa4..d12161eecd -- packages/opencode/src/provider/transform.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline --grep 10109'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline --grep 11665'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"\\\\.variant\" -e \"variant =\" 0c32afbc35d4 -- packages/opencode/src/session'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"variant\" 0c32afbc35d4 -- packages/opencode/src/session/prompt.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" diff 0c32afbc35d4^ 0c32afbc35d4 -- packages/opencode/src/provider/transform.ts'}"
+  }
+ ],
+ "error": null
+}

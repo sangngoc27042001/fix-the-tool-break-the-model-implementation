@@ -1,0 +1,133 @@
+{
+ "pair": "QwenLM__qwen-code__B2188__PR3450",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "incomplete_generalization",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.52,
+   "other_defect_in_B": 0.08,
+   "unrelated": 0.37
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #2188, merge ed0d748f277e, 2026-03-11) is a large VS Code companion feature PR (sidebar view + multi-position chat layout). Its only change to the chat message flow is in packages/vscode-ide-companion/src/webview/hooks/message/useMessageHandling.ts (commit e1e0eb8631 'fix(vscode-ide-companion): improve thinking message ordering and context-aware new chat', verified with 'git diff ed0d748f277e^1 ed0d748f277e -- <file>'): in appendThinkingChunk the new thinking placeholder's timestamp changed from Date.now() to 'assistantTs - 1', where assistantTs is the current assistant placeholder's timestamp (stream's original timestamp) or Date.now() if no assistant placeholder is active, with the stated intent 'so thinking sorts above the response text when messages are ordered by time'. C (PR #3450, merge cfe142e9a3fc, 2026-04-20, resolves #3273 'Chat messages are displayed in the wrong order - when I ask a question, it appears ABOVE my previous answer') adds a per-turn currentStreamTimestampRef: startStreaming records the resolved timestamp, split assistant placeholders in appendStreamChunk use 'currentStreamTimestampRef.current ?? Date.now()' instead of plain Date.now(), endStreaming resets it, and the thinking fallback line B added ('? next[assistantIdx].timestamp : Date.now()') becomes ': (currentStreamTimestampRef.current ?? Date.now())'. C's body: 'one assistant reply could end up with multiple timestamps, so a later user message could sort between the earlier and later assistant segments'; its new regression test only checks that segments created after breakAssistantSegment keep the original stream timestamp (startStreaming(1000) -> both segments have timestamp 1000). NOT a regression: the mechanism C repairs existed identically before B. Verified: (1) the Date.now() fallback in appendStreamChunk and the Date.now() thinking timestamp are visible in the pre-B code (input.md G- section; 'git log -S \"timestamp: Date.now()\" ed0d748f277e^1 -- useMessageHandling.ts' traces them to long-standing commit 9cc48f12da '\u6539\u8fdb\u6d88\u606f\u6392\u5e8f\u548c\u663e\u793a\u903b\u8f91'); (2) B did not change App.tsx \u2014 the merge/sort by timestamp ('[...regularMessages, ...inProgressTools, ...completedTools].sort((a,b)=>(a.timestamp||0)-(b.timestamp||0))') already existed at ed0d748f277e^1:packages/vscode-ide-companion/src/webview/App.tsx:806-807; (3) B did not change useWebViewMessages.ts (breakAssistantSegment/startStreaming call sites at lines 465/626/714/740 are at identical line numbers before and after B) nor SessionMessageHandler.ts (streamStart sent with 'data: { timestamp: Date.now() }' at line 392 pre-B, user message stamped Date.now() at line 167 pre-B) \u2014 confirmed via 'git diff --stat ed0d748f277e^ ed0d748f277e -- packages/vscode-ide-companion/src/webview' (only useMessageHandling.ts plus provider/registration files and renames). B's change only moves thinking timestamps earlier (pinned to the assistant placeholder or Date.now()-1), so it cannot create the #3273 symptom of a later user message sorting above earlier assistant segments; that symptom comes from split assistant segments carrying arrival-time Date.now() (webview clock) while user messages and the first segment carry extension-host Date.now(), all sorted together \u2014 a pre-existing, cross-clock/multi-timestamp design issue. Hence nothing that worked before B is broken by B, rejecting 'regression'. Not 'other_defect_in_B': B's added code is not the locus of the defect (the defect lives in code B never touched), and B's own repair still works for the situation it targeted (thinking during an active stream sorts above the response); the split-turn behavior was equally unpinned before B. The chosen label 'incomplete_generalization' rests on: B's pinned-timestamp change was the first step of stabilizing timestamps within a turn, and C extends that repair to the situations B did not cover \u2014 split assistant placeholders (another call site, appendStreamChunk) and split-thinking fallback \u2014 literally reworking B's fallback line to use the stable stream timestamp ('we only fix the timestamps so split segments retain their original turn ordering'). Caveat: C never mentions B or the thinking fix, and the core defect predates B, so 'unrelated' (one-line coincidence on a long-standing bug) is a genuine alternative reading; the link was found by c_trace with lines_of_B=1, i.e. C touches exactly one line B added.",
+  "need_review_again": true,
+  "review_note": "Top probability is 0.52 and two labels are plausible: 'incomplete_generalization' (C completes B's pinned-timestamp approach for split segments and edits B's fallback line) vs 'unrelated' (C fixes a long-standing pre-B defect in appendStreamChunk/sort logic that B never touched; the single edited line of B is incidental). A reviewer should check: (1) whether #3273's reproduction plausibly requires the multi-timestamp mechanism that predates B (my reading: yes \u2014 split assistant segments got webview-clock Date.now() both before and after B, while user messages get extension-host Date.now(), and App.tsx sorts them all together); (2) whether the study's definition of 'B's repair' should include the drive-by thinking-ordering fix commit e1e0eb8631 inside the feature PR (the A-lineage repair B generalized was session-list extraction, which C does not concern at all) \u2014 if only the A-lineage repair counts, the label would be 'unrelated'."
+ },
+ "final_text": "All evidence is in place. Let me summarize the analysis:\n\n**What B did** (PR #2188, merge `ed0d748f277e`): a large VS Code companion feature PR (sidebar/multi-position chat). Its only change to the chat-message flow is in `useMessageHandling.ts` (commit `e1e0eb8631`, verified via `git diff ed0d748f277e^1 ed0d748f277e`): thinking placeholders get `timestamp: assistantTs - 1` (assistant placeholder's timestamp, else `Date.now()`) instead of `Date.now()` \u2014 so thinking sorts above the response text.\n\n**What C did** (PR #3450, resolves #3273 \"question appears ABOVE my previous answer\"): adds `currentStreamTimestampRef` so all assistant/thinking segments of one streamed turn share the stream's original timestamp, fixing split turns (after `breakAssistantSegment()`) whose later segments got arrival-time `Date.now()`.\n\n**Key verifications:**\n- The `Date.now()` fallback in `appendStreamChunk` predates B (present in `ed0d748f277e^` G- code; traceable to long-standing commit `9cc48f12da`).\n- B did not touch `App.tsx` sort logic (`[...messages, ...tools].sort(by timestamp)` existed at `ed0d748f277e^1:App.tsx:806-807`), `useWebViewMessages.ts` break/startStreaming call sites (identical line numbers before/after), or `SessionMessageHandler.ts` (`streamStart` with `Date.now()` at line 392 pre-B).\n- B's thinking change only moves thinking timestamps *earlier*; it cannot produce #3273's symptom (a later user message sorting above earlier assistant segments), and C does not fix any such thing.\n- C's diff reworks exactly one line B added (`: Date.now();` \u2192 `: (currentStreamTimestampRef.current ?? Date.now());`), extending B's pinned-timestamp idea to the split-segment situation B didn't cover.\n\nSo: no regression (nothing that worked before B broke); C completes B's pinned-timestamp repair for split turns, though a plausible alternative reading is \"unrelated\" since the core defect lived in pre-B code. Hence `incomplete_generalization` with `need_review_again: true`.\n\n{\"label\": \"incomplete_generalization\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.52, \"other_defect_in_B\": 0.08, \"unrelated\": 0.37}, \"broken_behavior\": \"\", \"reason\": \"B (PR #2188, merge ed0d748f277e, 2026-03-11) is a large VS Code companion feature PR (sidebar view + multi-position chat layout). Its only change to the chat message flow is in packages/vscode-ide-companion/src/webview/hooks/message/useMessageHandling.ts (commit e1e0eb8631 'fix(vscode-ide-companion): improve thinking message ordering and context-aware new chat', verified with 'git diff ed0d748f277e^1 ed0d748f277e -- <file>'): in appendThinkingChunk the new thinking placeholder's timestamp changed from Date.now() to 'assistantTs - 1', where assistantTs is the current assistant placeholder's timestamp (stream's original timestamp) or Date.now() if no assistant placeholder is active, with the stated intent 'so thinking sorts above the response text when messages are ordered by time'. C (PR #3450, merge cfe142e9a3fc, 2026-04-20, resolves #3273 'Chat messages are displayed in the wrong order - when I ask a question, it appears ABOVE my previous answer') adds a per-turn currentStreamTimestampRef: startStreaming records the resolved timestamp, split assistant placeholders in appendStreamChunk use 'currentStreamTimestampRef.current ?? Date.now()' instead of plain Date.now(), endStreaming resets it, and the thinking fallback line B added ('? next[assistantIdx].timestamp : Date.now()') becomes ': (currentStreamTimestampRef.current ?? Date.now())'. C's body: 'one assistant reply could end up with multiple timestamps, so a later user message could sort between the earlier and later assistant segments'; its new regression test only checks that segments created after breakAssistantSegment keep the original stream timestamp (startStreaming(1000) -> both segments have timestamp 1000). NOT a regression: the mechanism C repairs existed identically before B. Verified: (1) the Date.now() fallback in appendStreamChunk and the Date.now() thinking timestamp are visible in the pre-B code (input.md G- section; 'git log -S \\\"timestamp: Date.now()\\\" ed0d748f277e^1 -- useMessageHandling.ts' traces them to long-standing commit 9cc48f12da '\u6539\u8fdb\u6d88\u606f\u6392\u5e8f\u548c\u663e\u793a\u903b\u8f91'); (2) B did not change App.tsx \u2014 the merge/sort by timestamp ('[...regularMessages, ...inProgressTools, ...completedTools].sort((a,b)=>(a.timestamp||0)-(b.timestamp||0))') already existed at ed0d748f277e^1:packages/vscode-ide-companion/src/webview/App.tsx:806-807; (3) B did not change useWebViewMessages.ts (breakAssistantSegment/startStreaming call sites at lines 465/626/714/740 are at identical line numbers before and after B) nor SessionMessageHandler.ts (streamStart sent with 'data: { timestamp: Date.now() }' at line 392 pre-B, user message stamped Date.now() at line 167 pre-B) \u2014 confirmed via 'git diff --stat ed0d748f277e^ ed0d748f277e -- packages/vscode-ide-companion/src/webview' (only useMessageHandling.ts plus provider/registration files and renames). B's change only moves thinking timestamps earlier (pinned to the assistant placeholder or Date.now()-1), so it cannot create the #3273 symptom of a later user message sorting above earlier assistant segments; that symptom comes from split assistant segments carrying arrival-time Date.now() (webview clock) while user messages and the first segment carry extension-host Date.now(), all sorted together \u2014 a pre-existing, cross-clock/multi-timestamp design issue. Hence nothing that worked before B is broken by B, rejecting 'regression'. Not 'other_defect_in_B': B's added code is not the locus of the defect (the defect lives in code B never touched), and B's own repair still works for the situation it targeted (thinking during an active stream sorts above the response); the split-turn behavior was equally unpinned before B. The chosen label 'incomplete_generalization' rests on: B's pinned-timestamp change was the first step of stabilizing timestamps within a turn, and C extends that repair to the situations B did not cover \u2014 split assistant placeholders (another call site, appendStreamChunk) and split-thinking fallback \u2014 literally reworking B's fallback line to use the stable stream timestamp ('we only fix the timestamps so split segments retain their original turn ordering'). Caveat: C never mentions B or the thinking fix, and the core defect predates B, so 'unrelated' (one-line coincidence on a long-standing bug) is a genuine alternative reading; the link was found by c_trace with lines_of_B=1, i.e. C touches exactly one line B added.\", \"need_review_again\": true, \"review_note\": \"Top probability is 0.52 and two labels are plausible: 'incomplete_generalization' (C completes B's pinned-timestamp approach for split segments and edits B's fallback line) vs 'unrelated' (C fixes a long-standing pre-B defect in appendStreamChunk/sort logic that B never touched; the single edited line of B is incidental). A reviewer should check: (1) whether #3273's reproduction plausibly requires the multi-timestamp mechanism that predates B (my reading: yes \u2014 split assistant segments got webview-clock Date.now() both before and after B, while user messages get extension-host Date.now(), and App.tsx sorts them all together); (2) whether the study's definition of 'B's repair' should include the drive-by thinking-ordering fix commit e1e0eb8631 inside the feature PR (the A-lineage repair B generalized was session-list extraction, which C does not concern at all) \u2014 if only the A-lineage repair counts, the label would be 'unrelated'.\"}",
+ "seconds": 331.0,
+ "tokens": {
+  "input": 958481,
+  "output": 4493,
+  "reasoning": 35214
+ },
+ "n_tool_calls": 21,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B2188__PR3450/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 3 ed0d748f277e'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 8 ed0d748f277e -- packages/vscode-ide-companion/src/webview/hooks/message/useMessageHandling.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show e1e0eb8631 -- packages/vscode-ide-companion/src/webview/hooks/message/useMessageHandling.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e breakAssistantSegment -e startStreaming ed0d748f277e^ -- packages/vscode-ide-companion/src/webview'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e breakAssistantSegment -e startStreaming ed0d748f277e -- packages/vscode-ide-companion/src/webview'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show ed0d748f277e:packages/vscode-ide-companion/src/webview/hooks/useWebViewMessages.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"streamStart\" ed0d748f277e -- packages/vscode-ide-companion/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"sort(\" ed0d748f277e -- packages/vscode-ide-companion/src/webview packages/vscode-ide-companion/src/utils'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show ed0d748f277e:packages/vscode-ide-companion/src/webview/handlers/SessionMessageHandler.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show ed0d748f277e:packages/vscode-ide-companion/src/webview/App.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show ed0d748f277e:packages/vscode-ide-companion/src/webview/hooks/useMessageSubmit.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 5 9cc48f12da'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline ed0d748f277e..cfe142e9a3fc -- packages/vscode-ide-companion/src/webview/hooks/message/useMessageHandling.ts packages/vscode-ide-"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff --stat ed0d748f277e^ ed0d748f277e -- packages/vscode-ide-companion/src/webview'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff ed0d748f277e^ ed0d748f277e -- packages/vscode-ide-companion/src/webview/MessageHandler.ts packages/vscode-ide-companion/src/webview/provi"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show cfe142e9a3fc -- packages/vscode-ide-companion/src/webview/hooks/message/useMessageHandling.test.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"sort(\" -e \"Merge and sort\" ed0d748f277e^1 -- packages/vscode-ide-companion/src/webview/App.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" diff ed0d748f277e^1 ed0d748f277e -- packages/vscode-ide-companion/src/webview/hooks/message/useMessageHandling.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"streamStart\" -e \"timestamp: Date.now()\" ed0d748f277e^1 -- packages/vscode-ide-companion/src/webview/handlers/SessionMessageHandler"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 3 -S \"timestamp: Date.now()\" ed0d748f277e^1 -- packages/vscode-ide-companion/src/webview/hooks/message/useMessageHandling.ts'"
+  }
+ ],
+ "error": null
+}

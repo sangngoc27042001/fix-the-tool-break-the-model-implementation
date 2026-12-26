@@ -1,0 +1,113 @@
+{
+ "pair": "QwenLM__qwen-code__B6114__PR10145",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.15,
+   "other_defect_in_B": 0.3,
+   "unrelated": 0.52
+  },
+  "broken_behavior": "",
+  "reason": "B (#6114, merge 6509e8de08fc, 'feat(channels): show lifecycle status in adapters') generalized A's (#6105) lifecycle-metadata foundation into adapter-visible status: lifecycle\u2192typing mapping for Weixin/Telegram, reactions for DingTalk, card labels for Feishu, a unified cancel state machine (requestActivePromptCancellation), and chunk-holding during pending cancels. In packages/channels/weixin/src/WeixinAdapter.ts specifically, B replaced the pre-B unconditional fire-and-forget hooks ('protected override onPromptStart(chatId) { this.setTyping(chatId, true).catch(() => {}); }' and the matching onPromptEnd firing setTyping(chatId, false)) with a chat-scoped dedup state 'activeTypingChats: Set<string>' plus startTyping/stopTyping helpers and a new onTaskLifecycle override (started \u2192 startTyping, terminal \u2192 stopTyping). Evidence: `git show 6509e8de08fc -- packages/channels/weixin/src/WeixinAdapter.ts`.\n\nC (#10145, 5e9c24cf5612, 'fix(channels): Make same-chat delivery session-aware') makes delivery-only adapter state session-aware in three adapters: QQChannel.ts (per-message reply context via replyContextByMessageId + AsyncLocalStorage instead of the per-chat latest replyMsgId), WeixinAdapter.ts (typing ownership as chatId\u2192sessionId\u2192startedAt Map instead of the chat-scoped Set), and MockPluginChannel.ts (AsyncLocalStorage inbound context instead of a process-global pendingMessageId). C's body says the motivation is that 'Several adapters currently keep reply or activity state at chat or process scope even though Channel sessions themselves are independent', and that 'Correcting these delivery boundaries is the first prerequisite in the owner-scoped named-session proposal and is independently useful for existing same-chat concurrency' (related issue #10103). C's design doc (docs/design/channel-session-aware-delivery.md, added by C) states: 'Channel sessions are already independent, but a few adapters keep delivery-only state at chat or process scope.'\n\nWhy not regression: the behaviour C repairs never worked before B. (1) Weixin: the interference C fixes \u2014 'one completed Weixin session can cancel another live session's typing indicator' \u2014 existed before B. Pre-B, onPromptEnd(chatId) fired setTyping(chatId, false) unconditionally, so any turn ending in a chat sent CANCEL regardless of other active sessions; multiple sessions per chat were already possible (sessionScope predates B; `git grep -n -e onPromptStart -e onPromptEnd e1e99f76ff -- packages/channels/base/src/ChannelBase.ts` shows the loop path already called onPromptStart/onPromptEnd at lines 580/703 before B, same as after B at 582/706). B's replacement state is keyed by chatId exactly like the pre-B behaviour, so stopTyping still fires CANCEL for the whole chat when any one turn ends \u2014 B's change is behaviour-preserving with respect to this defect (it only removes redundant setTyping calls). The typing indicator itself dates to 24c9b0f333 ('feat(channels): add WeChat/Weixin channel support', `git log -S setTyping -- packages/channels/weixin/src/WeixinAdapter.ts`), long before A/B; the keepalive/backstop code visible on C's 'before' side was added by da861eb140 (#9358, between B and C). (2) QQ and plugin-example: `git show --stat 6509e8de08fc -- packages/channels/qqbot packages/channels/plugin-example` shows B touched only qqbot/src/send.test.ts (tests) and plugin-example/README.md (docs) \u2014 never QQChannel.ts or MockPluginChannel.ts. The per-chat replyMsgId and process-global pendingMessageId that C fixes are pre-existing designs; the ChannelOutputSegmentContext infrastructure C builds on was added by 27428e29e7 (#6930, after B, per `git log -S ChannelOutputSegmentContext -- packages/channels/base/src/types.ts`). (3) C's description and linked issue make no mention of B or any regression; C is framed as independent prerequisite work. C's Weixin tests ('keeps typing until every session in the same chat terminates', 'removes only the dead session from a shared chat') cover scenarios that were equally broken before B.\n\nWhy not incomplete_generalization: C does not extend B's repair action (lifecycle-event\u2192status mapping) to more providers or call sites \u2014 B already mapped lifecycle status in every adapter, and C adds no lifecycle mapping anywhere; C explicitly 'does not change ChannelBase or the public channel adapter interface'. C's axis is session-scoped delivery state, orthogonal to B's lifecycle-status/cancel/chunk work, and C's QQ/plugin fixes have no connection to B at all.\n\nWhy not other_defect_in_B (the closest alternative): C's Weixin diff does rework code B added (activeTypingChats \u2192 activeTypingSessions, B's startTyping/stopTyping, B's onTaskLifecycle override), so a reviewer could argue C 'fixes a defect in code B added'. But the defect is not attributable to B: the pre-B code B replaced had the identical chat-scoped interference (unconditional CANCEL on every prompt end), the feature has been chat-scoped since its inception (24c9b0f333), and the intermediate PR #9358 kept it chat-scoped. B's new path works as intended for the situations it targeted (single-session correctness, dedup, disconnect/disconnect-race guards); the multi-session limitation was inherited, not introduced. Moreover, the bulk of C's non-test diff (QQChannel.ts 157 lines, MockPluginChannel.ts 34 lines vs WeixinAdapter.ts 102 lines) fixes code B never touched.\n\nLabel chosen: unrelated \u2014 C is independent work fixing pre-existing chat/process-scoped delivery-state defects; it does not concern B's change (B's lifecycle-status display, cancel state machine, chunk holding, DingTalk reactions and Feishu labels are untouched by C). The only connection is the code-trace file overlap: C had to refactor B's Weixin typing state machine to make it session-aware. The link signal was c_trace (file/line overlap), which is exactly the accidental-link case the unrelated label covers.",
+  "need_review_again": true,
+  "review_note": "Two labels are plausible and my top probability is only ~0.52. The judgement hinges on whether one treats C's Weixin rework of B's chat-scoped activeTypingChats state as 'fixing a defect in code B added' (other_defect_in_B) versus fixing a pre-existing chat-scoped design that predates B (unrelated). A reviewer should verify the key fact \u2014 that the pre-B WeixinAdapter.onPromptEnd fired setTyping(chatId, false) unconditionally, i.e. the cross-session indicator clearing C repairs was already broken before B \u2014 via `git show 6509e8de08fc -- packages/channels/weixin/src/WeixinAdapter.ts` (the '-' lines show the pre-B unconditional hooks) and that B never touched QQChannel.ts/MockPluginChannel.ts (`git show --stat 6509e8de08fc -- packages/channels/qqbot packages/channels/plugin-example`). Also worth a second opinion on whether B's minor commit 'fix(telegram): track typing by session' makes C look like a provider-extension of B's work (incomplete_generalization); I rejected that because C's QQ/plugin reply-context work is on a different axis and C never extends B's lifecycle-status mapping."
+ },
+ "final_text": "I now have a complete picture. Let me summarize my analysis:\n\n**What B (#6114, 6509e8de08fc) did:** Generalized A's lifecycle-metadata foundation (#6105) into adapter-visible status: Weixin/Telegram typing, DingTalk reactions, Feishu card labels, a unified cancel state machine, and chunk-holding during pending cancels. Specifically in `WeixinAdapter.ts`, B replaced the unconditional fire-and-forget `setTyping(chatId, true/false)` in `onPromptStart`/`onPromptEnd` with a **chat-scoped** `activeTypingChats: Set<string>` dedup state plus `startTyping`/`stopTyping` and a new `onTaskLifecycle` override (started \u2192 startTyping, terminal \u2192 stopTyping).\n\n**What C (#10145, 5e9c24cf5612) did:** Made delivery-only adapter state session-aware across three adapters: QQ (per-message reply context instead of per-chat latest `replyMsgId`), Weixin (typing ownership as `chatId \u2192 sessionId \u2192 startedAt` instead of chat-scoped set), and the plugin example (AsyncLocalStorage instead of process-global `pendingMessageId`).\n\n**Key findings from git:**\n1. The defect C fixes (\"one completed Weixin session can cancel another live session's typing indicator\") **existed before B**: pre-B `WeixinAdapter.onPromptEnd(chatId)` fired `setTyping(chatId, false)` unconditionally \u2014 any turn end in a chat sent CANCEL regardless of other active sessions. B's chat-scoped set preserves exactly the same interference. The typing indicator dates to `24c9b0f333` (original Weixin support), long before A/B; the keepalive code on C's \"before\" side came from `da861eb140` (#9358, between B and C).\n2. B never touched `QQChannel.ts` or `MockPluginChannel.ts` (only `qqbot/src/send.test.ts` tests and `plugin-example/README.md`), so C's QQ and plugin fixes concern pre-existing designs unrelated to B. The `ChannelOutputSegmentContext` infrastructure C uses was added by `27428e29e7` (#6930), after B.\n3. C's own body/design doc frame it as independent work: \"the first prerequisite in the owner-scoped named-session proposal and is independently useful for existing same-chat concurrency\", related to #10103 \u2014 no mention of B or any regression.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.15, \"other_defect_in_B\": 0.3, \"unrelated\": 0.52}, \"broken_behavior\": \"\", \"reason\": \"B (#6114, merge 6509e8de08fc, 'feat(channels): show lifecycle status in adapters') generalized A's (#6105) lifecycle-metadata foundation into adapter-visible status: lifecycle\u2192typing mapping for Weixin/Telegram, reactions for DingTalk, card labels for Feishu, a unified cancel state machine (requestActivePromptCancellation), and chunk-holding during pending cancels. In packages/channels/weixin/src/WeixinAdapter.ts specifically, B replaced the pre-B unconditional fire-and-forget hooks ('protected override onPromptStart(chatId) { this.setTyping(chatId, true).catch(() => {}); }' and the matching onPromptEnd firing setTyping(chatId, false)) with a chat-scoped dedup state 'activeTypingChats: Set<string>' plus startTyping/stopTyping helpers and a new onTaskLifecycle override (started \u2192 startTyping, terminal \u2192 stopTyping). Evidence: `git show 6509e8de08fc -- packages/channels/weixin/src/WeixinAdapter.ts`.\\n\\nC (#10145, 5e9c24cf5612, 'fix(channels): Make same-chat delivery session-aware') makes delivery-only adapter state session-aware in three adapters: QQChannel.ts (per-message reply context via replyContextByMessageId + AsyncLocalStorage instead of the per-chat latest replyMsgId), WeixinAdapter.ts (typing ownership as chatId\u2192sessionId\u2192startedAt Map instead of the chat-scoped Set), and MockPluginChannel.ts (AsyncLocalStorage inbound context instead of a process-global pendingMessageId). C's body says the motivation is that 'Several adapters currently keep reply or activity state at chat or process scope even though Channel sessions themselves are independent', and that 'Correcting these delivery boundaries is the first prerequisite in the owner-scoped named-session proposal and is independently useful for existing same-chat concurrency' (related issue #10103). C's design doc (docs/design/channel-session-aware-delivery.md, added by C) states: 'Channel sessions are already independent, but a few adapters keep delivery-only state at chat or process scope.'\\n\\nWhy not regression: the behaviour C repairs never worked before B. (1) Weixin: the interference C fixes \u2014 'one completed Weixin session can cancel another live session's typing indicator' \u2014 existed before B. Pre-B, onPromptEnd(chatId) fired setTyping(chatId, false) unconditionally, so any turn ending in a chat sent CANCEL regardless of other active sessions; multiple sessions per chat were already possible (sessionScope predates B; `git grep -n -e onPromptStart -e onPromptEnd e1e99f76ff -- packages/channels/base/src/ChannelBase.ts` shows the loop path already called onPromptStart/onPromptEnd at lines 580/703 before B, same as after B at 582/706). B's replacement state is keyed by chatId exactly like the pre-B behaviour, so stopTyping still fires CANCEL for the whole chat when any one turn ends \u2014 B's change is behaviour-preserving with respect to this defect (it only removes redundant setTyping calls). The typing indicator itself dates to 24c9b0f333 ('feat(channels): add WeChat/Weixin channel support', `git log -S setTyping -- packages/channels/weixin/src/WeixinAdapter.ts`), long before A/B; the keepalive/backstop code visible on C's 'before' side was added by da861eb140 (#9358, between B and C). (2) QQ and plugin-example: `git show --stat 6509e8de08fc -- packages/channels/qqbot packages/channels/plugin-example` shows B touched only qqbot/src/send.test.ts (tests) and plugin-example/README.md (docs) \u2014 never QQChannel.ts or MockPluginChannel.ts. The per-chat replyMsgId and process-global pendingMessageId that C fixes are pre-existing designs; the ChannelOutputSegmentContext infrastructure C builds on was added by 27428e29e7 (#6930, after B, per `git log -S ChannelOutputSegmentContext -- packages/channels/base/src/types.ts`). (3) C's description and linked issue make no mention of B or any regression; C is framed as independent prerequisite work. C's Weixin tests ('keeps typing until every session in the same chat terminates', 'removes only the dead session from a shared chat') cover scenarios that were equally broken before B.\\n\\nWhy not incomplete_generalization: C does not extend B's repair action (lifecycle-event\u2192status mapping) to more providers or call sites \u2014 B already mapped lifecycle status in every adapter, and C adds no lifecycle mapping anywhere; C explicitly 'does not change ChannelBase or the public channel adapter interface'. C's axis is session-scoped delivery state, orthogonal to B's lifecycle-status/cancel/chunk work, and C's QQ/plugin fixes have no connection to B at all.\\n\\nWhy not other_defect_in_B (the closest alternative): C's Weixin diff does rework code B added (activeTypingChats \u2192 activeTypingSessions, B's startTyping/stopTyping, B's onTaskLifecycle override), so a reviewer could argue C 'fixes a defect in code B added'. But the defect is not attributable to B: the pre-B code B replaced had the identical chat-scoped interference (unconditional CANCEL on every prompt end), the feature has been chat-scoped since its inception (24c9b0f333), and the intermediate PR #9358 kept it chat-scoped. B's new path works as intended for the situations it targeted (single-session correctness, dedup, disconnect/disconnect-race guards); the multi-session limitation was inherited, not introduced. Moreover, the bulk of C's non-test diff (QQChannel.ts 157 lines, MockPluginChannel.ts 34 lines vs WeixinAdapter.ts 102 lines) fixes code B never touched.\\n\\nLabel chosen: unrelated \u2014 C is independent work fixing pre-existing chat/process-scoped delivery-state defects; it does not concern B's change (B's lifecycle-status display, cancel state machine, chunk holding, DingTalk reactions and Feishu labels are untouched by C). The only connection is the code-trace file overlap: C had to refactor B's Weixin typing state machine to make it session-aware. The link signal was c_trace (file/line overlap), which is exactly the accidental-link case the unrelated label covers.\", \"need_review_again\": true, \"review_note\": \"Two labels are plausible and my top probability is only ~0.52. The judgement hinges on whether one treats C's Weixin rework of B's chat-scoped activeTypingChats state as 'fixing a defect in code B added' (other_defect_in_B) versus fixing a pre-existing chat-scoped design that predates B (unrelated). A reviewer should verify the key fact \u2014 that the pre-B WeixinAdapter.onPromptEnd fired setTyping(chatId, false) unconditionally, i.e. the cross-session indicator clearing C repairs was already broken before B \u2014 via `git show 6509e8de08fc -- packages/channels/weixin/src/WeixinAdapter.ts` (the '-' lines show the pre-B unconditional hooks) and that B never touched QQChannel.ts/MockPluginChannel.ts (`git show --stat 6509e8de08fc -- packages/channels/qqbot packages/channels/plugin-example`). Also worth a second opinion on whether B's minor commit 'fix(telegram): track typing by session' makes C look like a provider-extension of B's work (incomplete_generalization); I rejected that because C's QQ/plugin reply-context work is on a different axis and C never extends B's lifecycle-status mapping.\"}",
+ "seconds": 344.9,
+ "tokens": {
+  "input": 684821,
+  "output": 4347,
+  "reasoning": 36795
+ },
+ "n_tool_calls": 17,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B6114__PR10145/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B6114__PR10145/input.md', 'offset': 1237}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -5 5e9c24cf5612'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -5 6509e8de08fc'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 6509e8de08fc'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -15 6509e8de08fc -- packages/channels/weixin/src/WeixinAdapter.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 6509e8de08fc -- packages/channels/weixin/src/WeixinAdapter.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e onPromptStart -e onPromptEnd 6509e8de08fc -- packages/channels/base/src/ChannelBase.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e onPromptStart -e onPromptEnd e1e99f76ff -- packages/channels/base/src/ChannelBase.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 5e9c24cf5612'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -10 5e9c24cf5612 -- packages/channels/weixin/src/WeixinAdapter.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 5e9c24cf5612:docs/design/channel-session-aware-delivery.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 6509e8de08fc -- packages/channels/qqbot packages/channels/plugin-example packages/channels/telegram'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -S setTyping -8 -- packages/channels/weixin/src/WeixinAdapter.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n ChannelOutputSegmentContext e1e99f76ff -- packages/channels/base/src/types.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 5e9c24cf5612 -- packages/channels/weixin/src/WeixinAdapter.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -S ChannelOutputSegmentContext -5 -- packages/channels/base/src/types.ts'}"
+  }
+ ],
+ "error": null
+}

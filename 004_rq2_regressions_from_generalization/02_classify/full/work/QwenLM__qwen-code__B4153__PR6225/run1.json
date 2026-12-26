@@ -1,0 +1,128 @@
+{
+ "pair": "QwenLM__qwen-code__B4153__PR6225",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.05,
+   "incomplete_generalization": 0.03,
+   "other_defect_in_B": 0.12,
+   "unrelated": 0.8
+  },
+  "broken_behavior": "",
+  "reason": "B (#4153, merge commit 5fe12d4cc08a, 2026-05-20, 'feat(core): extend cross-auth fast models to agents') generalized cross-provider/cross-auth fast-model resolution to subagents and forked-agent callers: it added buildForkedModelRuntime/buildForkedRuntimeContentGeneratorView/runWithForkedChatModel to packages/core/src/utils/forkedAgent.ts, made Config.getFastModel() return authType-qualified selectors (removing getFastModelForSideQuery, per B's diff of packages/core/src/config/config.ts), and moved the fast-model fallback from AppContainer.tsx into suggestionGenerator.ts ('const model = modelOverride ?? config.getFastModel() ?? cacheSafeParams.model;') and speculation.ts. C (#6225, merge commit 1a227f07c4ea, 2026-07-04, 'fix(cache): preserve tools prefix in side-query for Anthropic prompt-cache hits') fixes #5942 Defect 1: runForkedAgent's cache path applies NO_TOOLS = { tools: [] } to every side-query request config, so for Anthropic providers the cache key (system + tools) never matches the main conversation, producing guaranteed full-price side-queries (~17% of requests in the measured session) and cache-eviction cascades. C adds an opt-in preserveTools?: boolean to CachePathParams, sets requestConfig to {} instead of {...NO_TOOLS} when it is true, enables it in suggestionGenerator.ts and speculation.ts with the guard 'preserveTools: model === cacheSafeParams.model' (only worth preserving tools when the model matches the cached prefix), and defensively discards functionCall parts.\n\nWhy this is not a regression of B: the tool-stripping behavior C repairs was introduced by PR #3087 (commit 9e2f63a1ca, 'feat(memory): managed auto-memory and auto-dream system', dated Thu Apr 16 2026, i.e. before B's 2026-05-20 merge). Verified with: 'git log --oneline -S NO_TOOLS -- packages/core/src/utils/forkedAgent.ts' (oldest hit = 9e2f63a1ca) and 'git log --oneline 5fe12d4cc08a -- packages/core/src/utils/forkedAgent.ts' (shows 9e2f63a1ca in B's own ancestry). B's own diff of forkedAgent.ts (shown via 'git show 5fe12d4cc08a -- packages/core/src/utils/forkedAgent.ts') keeps 'const requestConfig: GenerateContentConfig = { ...NO_TOOLS };' verbatim (only re-indented into the new runWithForkedModelRuntime closure). So side-queries had stripped tools, and therefore could never hit the main conversation's Anthropic cache prefix, both before and after B; B changed which model/provider side-queries resolve to, not the tools/system prefix. Issue #5942 describes the defect as structural ('the call can never hit the main cache -> guaranteed cache_read = 0 every time') and benchmarks qwen-code against Claude Code on the same backend, not against qwen-code's own past; neither C's body nor the issue mentions B, #4153, or any change between B and C as the cause. C's body explicitly calls it an internal cache optimization with 'Breaking changes: None. Default behavior unchanged'.\n\nWhy not the other labels: (1) regression \u2014 no behaviour that worked before B is shown broken: side-query Anthropic cache hits never worked because NO_TOOLS (pre-B) always stripped tools; B's diff leaves that intact. (2) incomplete_generalization \u2014 C does not extend B's cross-auth fast-model repair to another provider/call site/error type; it is an orthogonal cache-prefix optimization. (3) other_defect_in_B \u2014 the defect C fixes (tools mismatch causing cache misses) lives in code B did not add or change: the NO_TOOLS constant and its application predate B, and C never modifies any of B's model-resolution lines (B's 'const model = modelOverride ?? config.getFastModel() ?? cacheSafeParams.model;' in suggestionGenerator.ts is verbatim in C's tree, confirmed via 'git show 1a227f07c4ea:packages/core/src/followup/suggestionGenerator.ts'); C's preserveTools guard 'model === cacheSafeParams.model' merely takes B's cross-auth routing into account (skip preserving tools when the model differs, since the cache would miss anyway), which is adaptation to B's feature, not repair of a defect in it. The c_trace link is explained by C's added lines sitting adjacent to B's lines in the same three files (forkedAgent.ts, speculation.ts, suggestionGenerator.ts), i.e. the link is by shared files/lines, while the substance of C concerns a pre-existing defect.",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I have completed my investigation. Here is a summary of what I found:\n\n**B (#4153, \"extend cross-auth fast models to agents\", merged 2026-05-20):** Reworked model selection for subagents/forked agents \u2014 `buildForkedModelRuntime` with `resolveModelId`/`buildModelIdContext`, `getFastModel()` made cross-auth aware (returning `authType:modelId` selectors, removing `getFastModelForSideQuery`), and fast-model fallback moved from `AppContainer` into `suggestionGenerator`/`speculation`. Crucially, B **kept** `requestConfig = { ...NO_TOOLS }` in `runForkedAgent`'s cache path (only re-indented it into the new closure).\n\n**Tool stripping predates B:** `git log -S NO_TOOLS -- packages/core/src/utils/forkedAgent.ts` shows the constant was introduced by 9e2f63a1ca (PR #3087, 2026-04-16), and `git log 5fe12d4cc08a -- <file>` confirms #3087 is in B's ancestry. So side-queries always stripped tools \u2014 before and after B.\n\n**C (#6225, \"preserve tools prefix in side-query for Anthropic prompt-cache hits\", merged 2026-07-04):** Fixes #5942 Defect 1 \u2014 `runForkedAgent` applies `NO_TOOLS = { tools: [] }`, so the Anthropic cache key (`system + tools`) never matches the main conversation \u2192 guaranteed cache misses (~17% of requests) and eviction cascades. C adds an opt-in `preserveTools` flag, enabled for suggestion generation and pipelined speculation with the guard `model === cacheSafeParams.model`. In C's code, B's model-resolution line (`const model = modelOverride ?? config.getFastModel() ?? cacheSafeParams.model;`) remains intact and untouched \u2014 C only adds a new cache-efficiency option next to it.\n\nThe defect C repairs (tools mismatch \u2192 cache miss) was introduced by #3087 months before B, described by the issue as structural (\"can never hit the main cache \u2192 guaranteed `cache_read = 0` every time\"), and never attributed to B. The c_trace link exists because C's diff sits adjacent to B's lines in the same three files, and C's `model === cacheSafeParams.model` guard even accounts for B's cross-auth routing \u2014 but that is adaptation, not repair of a regression. Nothing that worked before B is shown broken by B.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.05, \"incomplete_generalization\": 0.03, \"other_defect_in_B\": 0.12, \"unrelated\": 0.8}, \"broken_behavior\": \"\", \"reason\": \"B (#4153, merge commit 5fe12d4cc08a, 2026-05-20, 'feat(core): extend cross-auth fast models to agents') generalized cross-provider/cross-auth fast-model resolution to subagents and forked-agent callers: it added buildForkedModelRuntime/buildForkedRuntimeContentGeneratorView/runWithForkedChatModel to packages/core/src/utils/forkedAgent.ts, made Config.getFastModel() return authType-qualified selectors (removing getFastModelForSideQuery, per B's diff of packages/core/src/config/config.ts), and moved the fast-model fallback from AppContainer.tsx into suggestionGenerator.ts ('const model = modelOverride ?? config.getFastModel() ?? cacheSafeParams.model;') and speculation.ts. C (#6225, merge commit 1a227f07c4ea, 2026-07-04, 'fix(cache): preserve tools prefix in side-query for Anthropic prompt-cache hits') fixes #5942 Defect 1: runForkedAgent's cache path applies NO_TOOLS = { tools: [] } to every side-query request config, so for Anthropic providers the cache key (system + tools) never matches the main conversation, producing guaranteed full-price side-queries (~17% of requests in the measured session) and cache-eviction cascades. C adds an opt-in preserveTools?: boolean to CachePathParams, sets requestConfig to {} instead of {...NO_TOOLS} when it is true, enables it in suggestionGenerator.ts and speculation.ts with the guard 'preserveTools: model === cacheSafeParams.model' (only worth preserving tools when the model matches the cached prefix), and defensively discards functionCall parts.\\n\\nWhy this is not a regression of B: the tool-stripping behavior C repairs was introduced by PR #3087 (commit 9e2f63a1ca, 'feat(memory): managed auto-memory and auto-dream system', dated Thu Apr 16 2026, i.e. before B's 2026-05-20 merge). Verified with: 'git log --oneline -S NO_TOOLS -- packages/core/src/utils/forkedAgent.ts' (oldest hit = 9e2f63a1ca) and 'git log --oneline 5fe12d4cc08a -- packages/core/src/utils/forkedAgent.ts' (shows 9e2f63a1ca in B's own ancestry). B's own diff of forkedAgent.ts (shown via 'git show 5fe12d4cc08a -- packages/core/src/utils/forkedAgent.ts') keeps 'const requestConfig: GenerateContentConfig = { ...NO_TOOLS };' verbatim (only re-indented into the new runWithForkedModelRuntime closure). So side-queries had stripped tools, and therefore could never hit the main conversation's Anthropic cache prefix, both before and after B; B changed which model/provider side-queries resolve to, not the tools/system prefix. Issue #5942 describes the defect as structural ('the call can never hit the main cache -> guaranteed cache_read = 0 every time') and benchmarks qwen-code against Claude Code on the same backend, not against qwen-code's own past; neither C's body nor the issue mentions B, #4153, or any change between B and C as the cause. C's body explicitly calls it an internal cache optimization with 'Breaking changes: None. Default behavior unchanged'.\\n\\nWhy not the other labels: (1) regression \u2014 no behaviour that worked before B is shown broken: side-query Anthropic cache hits never worked because NO_TOOLS (pre-B) always stripped tools; B's diff leaves that intact. (2) incomplete_generalization \u2014 C does not extend B's cross-auth fast-model repair to another provider/call site/error type; it is an orthogonal cache-prefix optimization. (3) other_defect_in_B \u2014 the defect C fixes (tools mismatch causing cache misses) lives in code B did not add or change: the NO_TOOLS constant and its application predate B, and C never modifies any of B's model-resolution lines (B's 'const model = modelOverride ?? config.getFastModel() ?? cacheSafeParams.model;' in suggestionGenerator.ts is verbatim in C's tree, confirmed via 'git show 1a227f07c4ea:packages/core/src/followup/suggestionGenerator.ts'); C's preserveTools guard 'model === cacheSafeParams.model' merely takes B's cross-auth routing into account (skip preserving tools when the model differs, since the cache would miss anyway), which is adaptation to B's feature, not repair of a defect in it. The c_trace link is explained by C's added lines sitting adjacent to B's lines in the same three files (forkedAgent.ts, speculation.ts, suggestionGenerator.ts), i.e. the link is by shared files/lines, while the substance of C concerns a pre-existing defect.\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 222.3,
+ "tokens": {
+  "input": 749847,
+  "output": 3606,
+  "reasoning": 21440
+ },
+ "n_tool_calls": 20,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B4153__PR6225/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B4153__PR6225/input.md', 'offset': 1382}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 5fe12d4cc08a'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -S NO_TOOLS -- packages/core/src/utils/forkedAgent.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -3 9e2f63a1ca'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"SUGGESTION MODE\" -e \"side query\" 1a227f07c4ea -- packages/core/src/followup packages/core/src/utils/forkedAgent.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --no-patch --format=\"%h %ad %s\" 9e2f63a1ca 9e2f63a1ca^2'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 5fe12d4cc08a -- packages/core/src/followup/suggestionGenerator.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"systemInstruction\" -e \"setCacheSafeParams\" 1a227f07c4ea -- packages/core/src/utils/forkedAgent.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 5fe12d4cc08a:package.json'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"setCacheSafeParams\" -e \"SIDE_QUERY\" 1a227f07c4ea -- packages/core/src packages/cli/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -ln \"cacheSafeParams\" 1a227f07c4ea -- packages/core/src packages/cli/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 1a227f07c4ea:packages/core/src/utils/forkedAgent.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --no-patch --format=\"%h %ad %s\" 9e2f63a1ca'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 5fe12d4cc08a -- packages/core/src/utils/forkedAgent.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 5fe12d4cc08a -- packages/core/src/followup/speculation.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 5fe12d4cc08a -- packages/core/src/config/config.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --no-patch --format=\"%h %ad %s\" 1a227f07c4ea'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline 5fe12d4cc08a -- packages/core/src/utils/forkedAgent.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 1a227f07c4ea:packages/core/src/followup/suggestionGenerator.ts'}"
+  }
+ ],
+ "error": null
+}

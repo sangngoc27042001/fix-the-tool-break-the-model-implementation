@@ -1,0 +1,89 @@
+{
+ "pair": "QwenLM__qwen-code__B4172__issue4399",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.12,
+   "incomplete_generalization": 0.03,
+   "other_defect_in_B": 0.07,
+   "unrelated": 0.78
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #4172, merge b0ea9f484980, 2026-05-19) reworked auto-memory recall in packages/core/src/core/client.ts: it replaced A's 2.5s deadline race (resolveAutoMemoryWithDeadline + pendingRecallAbortController) with a non-blocking MemoryPrefetchHandle prefetch \u2014 cancelPendingMemoryPrefetch()/tryConsumeMemoryPrefetch() helpers, cancel-then-install on every UserQuery/Cron, a parent-signal abort bridge (signal.addEventListener('abort', onParentAbort, {once:true}) at line 1192 with removeEventListener in the promise's finally at line 1229), cancel calls at every early-return site, a normalCompletion flag with a finally-block safety net (lines 1900-1901), and a 30s AbortSignal.any ceiling on the side query in relevanceSelector.ts. C (issue #4399, opened 2026-05-21, closed with no fix) is a generic OOM report: '\u957f\u65f6\u95f4\u8fd0\u884c\u7ecf\u5e38\u51fa\u73b0\u5185\u5b58 \u9519\u8bef\uff0c\u5bfc\u81f4\u8fdb\u7a0b\u5d29\u6e83' with only a V8 GC log showing ~4GB heap after ~3.7h uptime (13250378 ms). It contains no repro, no version info, no application stack trace, and never mentions B, PR #4172, auto-memory recall, or any recent change. Git evidence: (1) `git log --all --grep=4399` found no commit referencing issue #4399 \u2014 it was never fixed or discussed in code. (2) The only memory-related defect the repo fixed in that window is PR #4366 (174e8de179, 2026-05-26, 'fix(core): stop AbortSignal listener leak in long sessions (MaxListenersExceededWarning)'), whose commit message attributes the leak to the agent-runtime nested parent\u2192child controller chain (tracked as issue #4423) and \u2014 decisively \u2014 states that during review the migration of core/client.ts was REVERTED: 'core/client.ts (recall \u2014 restored manual addEventListener + finally removeEventListener pattern from main)'. I.e., the maintainers audited B's prefetch-listener pattern and kept it as the correct pattern; `git show 174e8de179 -- packages/core/src/core/client.ts` returns empty, confirming the final fix never touched B's code. Moreover, listener accumulation (1509 listeners) is a warning-level issue, not a 4GB heap exhaustion. (3) Reading B's final client.ts (`git show b0ea9f484980:packages/core/src/core/client.ts`, plus `git grep -n -e normalCompletion -e cancelPendingMemoryPrefetch -e onParentAbort b0ea9f484980`) shows the prefetch lifecycle is bounded by construction: at most one handle, a new UserQuery cancels the previous prefetch before installing a new one, the listener is removed when the recall promise settles (which the .catch and the 30s ceiling guarantee), every early return cancels, and abnormal exits hit the finally safety net. No accumulation mechanism is visible. Therefore C does not show any behaviour that worked before B and broke because of B: the issue provides no causal link to B's change, the repo's own leak audit exonerates B's code, and no fix ever referenced the issue. Rejected labels: regression \u2014 the 'worked before B, broken after B, because of B' chain cannot be named from C's evidence (only temporal proximity, 2 days after merge, and an unspecified cross-reference signal); incomplete_generalization \u2014 C is an issue, not a change, and does not extend B's repair to any new situation; other_defect_in_B \u2014 no evidence the OOM stems from a defect in B's code (the repo's own audit kept B's pattern, and the lifecycle is bounded); unrelated \u2014 best supported: C's content has no demonstrable connection to B's change.",
+  "need_review_again": true,
+  "review_note": "Uncertain points a reviewer should check: (1) The actual cross-reference that linked issue #4399 to PR #4172 ('b_xref_issue' signal) is not visible \u2014 the issue body never mentions #4172, the clone contains no issue metadata, and there is no web access. If the GitHub thread contains a maintainer confirmation, a stack trace, or reporter version info tying the OOM to B's prefetch code, the label could change. (2) The issue was closed with no fix and no diagnostics, so a causal connection to B can be neither confirmed nor fully excluded; my claim that B's prefetch lifecycle is bounded rests partly on my own code reading, though it is corroborated by PR #4366's explicit decision to keep B's client.ts pattern. (3) Check whether the reporter's qwen-code version even includes B's merge (2026-05-19) \u2014 the issue gives no version.",
+  "review_note_extra": ""
+ },
+ "final_text": "I have all the evidence I need. Let me summarize my analysis:\n\n**What B did:** PR #4172 (merge `b0ea9f484980`) reworked auto-memory recall in `packages/core/src/core/client.ts` from A's 2.5s-deadline race into a non-blocking prefetch (`MemoryPrefetchHandle`): cancel-then-install on every UserQuery/Cron, a parent-signal abort bridge (`addEventListener('abort', onParentAbort, {once:true})` + `removeEventListener` in the promise's `finally`), `cancelPendingMemoryPrefetch`/`tryConsumeMemoryPrefetch` helpers at all cleanup/consume sites, a `normalCompletion` flag with a `finally` safety net, and a 30s side-query ceiling in `relevanceSelector.ts`.\n\n**What C is:** Issue #4399 is a bare OOM crash report (\"\u957f\u65f6\u95f4\u8fd0\u884c\u7ecf\u5e38\u51fa\u73b0\u5185\u5b58 \u9519\u8bef\uff0c\u5bfc\u81f4\u8fdb\u7a0b\u5d29\u6e83\") with only a V8 GC log (~4GB heap after ~3.7h uptime). No repro, no version, no app stack trace, no mention of B or auto-memory. It was closed with no fix, and no commit in the repo references #4399.\n\n**Key corroborating evidence:** The repo's own listener-leak fix, PR #4366 (`174e8de179`, 2026-05-26, \"stop AbortSignal listener leak in long sessions\"), attributed the leak to the agent-runtime nested controller chain (issue #4423), and during review **explicitly reverted the migration of `core/client.ts`**, keeping B's pattern: \"core/client.ts (recall \u2014 restored manual addEventListener + finally removeEventListener pattern from main)\". `git show 174e8de179 -- packages/core/src/core/client.ts` is empty \u2014 the final fix never touched B's code. And listener accumulation (MaxListenersExceededWarning) is not a 4GB heap OOM anyway. My reading of B's final `client.ts` confirms the prefetch lifecycle is bounded (one handle max, listeners removed in `finally`, all early-returns cancel, 30s ceiling).\n\nThe link between C and B is a bare cross-reference with no substantive connection; the issue names no behaviour tied to B's change. This does not meet the \"worked before B, broken after B, because of B\" bar.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.12, \"incomplete_generalization\": 0.03, \"other_defect_in_B\": 0.07, \"unrelated\": 0.78}, \"broken_behavior\": \"\", \"reason\": \"B (PR #4172, merge b0ea9f484980, 2026-05-19) reworked auto-memory recall in packages/core/src/core/client.ts: it replaced A's 2.5s deadline race (resolveAutoMemoryWithDeadline + pendingRecallAbortController) with a non-blocking MemoryPrefetchHandle prefetch \u2014 cancelPendingMemoryPrefetch()/tryConsumeMemoryPrefetch() helpers, cancel-then-install on every UserQuery/Cron, a parent-signal abort bridge (signal.addEventListener('abort', onParentAbort, {once:true}) at line 1192 with removeEventListener in the promise's finally at line 1229), cancel calls at every early-return site, a normalCompletion flag with a finally-block safety net (lines 1900-1901), and a 30s AbortSignal.any ceiling on the side query in relevanceSelector.ts. C (issue #4399, opened 2026-05-21, closed with no fix) is a generic OOM report: '\u957f\u65f6\u95f4\u8fd0\u884c\u7ecf\u5e38\u51fa\u73b0\u5185\u5b58 \u9519\u8bef\uff0c\u5bfc\u81f4\u8fdb\u7a0b\u5d29\u6e83' with only a V8 GC log showing ~4GB heap after ~3.7h uptime (13250378 ms). It contains no repro, no version info, no application stack trace, and never mentions B, PR #4172, auto-memory recall, or any recent change. Git evidence: (1) `git log --all --grep=4399` found no commit referencing issue #4399 \u2014 it was never fixed or discussed in code. (2) The only memory-related defect the repo fixed in that window is PR #4366 (174e8de179, 2026-05-26, 'fix(core): stop AbortSignal listener leak in long sessions (MaxListenersExceededWarning)'), whose commit message attributes the leak to the agent-runtime nested parent\u2192child controller chain (tracked as issue #4423) and \u2014 decisively \u2014 states that during review the migration of core/client.ts was REVERTED: 'core/client.ts (recall \u2014 restored manual addEventListener + finally removeEventListener pattern from main)'. I.e., the maintainers audited B's prefetch-listener pattern and kept it as the correct pattern; `git show 174e8de179 -- packages/core/src/core/client.ts` returns empty, confirming the final fix never touched B's code. Moreover, listener accumulation (1509 listeners) is a warning-level issue, not a 4GB heap exhaustion. (3) Reading B's final client.ts (`git show b0ea9f484980:packages/core/src/core/client.ts`, plus `git grep -n -e normalCompletion -e cancelPendingMemoryPrefetch -e onParentAbort b0ea9f484980`) shows the prefetch lifecycle is bounded by construction: at most one handle, a new UserQuery cancels the previous prefetch before installing a new one, the listener is removed when the recall promise settles (which the .catch and the 30s ceiling guarantee), every early return cancels, and abnormal exits hit the finally safety net. No accumulation mechanism is visible. Therefore C does not show any behaviour that worked before B and broke because of B: the issue provides no causal link to B's change, the repo's own leak audit exonerates B's code, and no fix ever referenced the issue. Rejected labels: regression \u2014 the 'worked before B, broken after B, because of B' chain cannot be named from C's evidence (only temporal proximity, 2 days after merge, and an unspecified cross-reference signal); incomplete_generalization \u2014 C is an issue, not a change, and does not extend B's repair to any new situation; other_defect_in_B \u2014 no evidence the OOM stems from a defect in B's code (the repo's own audit kept B's pattern, and the lifecycle is bounded); unrelated \u2014 best supported: C's content has no demonstrable connection to B's change.\", \"need_review_again\": true, \"review_note\": \"Uncertain points a reviewer should check: (1) The actual cross-reference that linked issue #4399 to PR #4172 ('b_xref_issue' signal) is not visible \u2014 the issue body never mentions #4172, the clone contains no issue metadata, and there is no web access. If the GitHub thread contains a maintainer confirmation, a stack trace, or reporter version info tying the OOM to B's prefetch code, the label could change. (2) The issue was closed with no fix and no diagnostics, so a causal connection to B can be neither confirmed nor fully excluded; my claim that B's prefetch lifecycle is bounded rests partly on my own code reading, though it is corroborated by PR #4366's explicit decision to keep B's client.ts pattern. (3) Check whether the reporter's qwen-code version even includes B's merge (2026-05-19) \u2014 the issue gives no version.\", \"review_note_extra\": \"\"}",
+ "seconds": 155.6,
+ "tokens": {
+  "input": 401119,
+  "output": 2889,
+  "reasoning": 14446
+ },
+ "n_tool_calls": 12,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B4172__issue4399/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat b0ea9f484980'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -15 --all -- packages/core/src/core/client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline --all --grep=4399'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline --all --grep=\"prefetch\" -i'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline b0ea9f484980..HEAD -- packages/core/src/memory/recall.ts packages/core/src/memory/relevanceSelector.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline --all --grep=\"leak\" -i --since=2026-05-18 --until=2026-07-15'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 174e8de179 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 174e8de179 -- packages/core/src/core/client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"normalCompletion\" -e \"cancelPendingMemoryPrefetch\" -e \"onParentAbort\" b0ea9f484980 -- packages/core/src/core/client.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show b0ea9f484980:packages/core/src/core/client.ts', 'timeout': 30000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline --all --grep=\"recall\" -i --since=2026-05-19 --until=2026-06-30'}"
+  }
+ ],
+ "error": null
+}

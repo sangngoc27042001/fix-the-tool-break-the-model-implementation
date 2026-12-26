@@ -1,0 +1,153 @@
+{
+ "pair": "QwenLM__qwen-code__B7223__PR7336",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "incomplete_generalization",
+  "p": {
+   "regression": 0.05,
+   "incomplete_generalization": 0.55,
+   "other_defect_in_B": 0.1,
+   "unrelated": 0.3
+  },
+  "broken_behavior": "",
+  "reason": "B (#7223, merge 7b43ef01c0c7, 2026-07-20) generalized A's (#6696) nested-subagent filter: `git show 7b43ef01c0c7` shows it added `meta?.['qwenDiscreteMessage'] === true` to the skip condition in `AcpBridge.handleSessionUpdate` and `DaemonChannelBridge.handleSessionUpdate`, so every discrete ACP message is excluded from channel replies. C (#7336, merged the same day) fixes issue #7334 ('background agent final responses are dropped'): it splits B's condition so that a discrete message with `_meta.source === 'background_notification_response'` and `rewritten !== true` emits a new `backgroundResponse` event instead of being dropped, and adds a whole dedicated delivery path (new event in ChannelAgentBridge, `ChannelBase.dispatchBackgroundResponse`, `registerBackgroundResponseRelay` in packages/cli/src/commands/channel/runtime.ts, wiring in start.ts for single/multi-channel, gateway restart, and daemon-worker.ts). All other discrete messages (internal `background_notification`, `todo_stop_guard`) remain filtered, preserving B's behaviour.\n\nWhy this is not a regression: the behaviour the issue complains about (the final background response never reaching the original chat) did NOT work before B either. Evidence: (1) `git grep -n -e background_notification -e backgroundResponse 7b43ef01c0c7^1 -- packages/channels packages/cli/src/commands/channel` returned no matches \u2014 channels had no background-notification delivery mechanism at all before B; the feature itself came from 9e60a6dd23 (2026-06-08, 'feat(vscode): surface ACP background notifications (#4358)'), a VS Code feature. (2) Before B, `textChunk` events were consumed only while a prompt was actively running: ChannelBase attached listeners only at ChannelBase.ts:1106/1400/4662 (prompt paths, detached in finally at 1197/1469/4732) and the bridges had internal collectors only inside `prompt()` (AcpBridge.ts:235, DaemonChannelBridge.ts:350). A background response is emitted when the session is idle (parent prompt already finished), so even before B its textChunk had no listener and was never delivered. (3) In Session.ts before B, the wake-up turn accumulates model text into `responseText` and emits it solely as the discrete `background_notification_response` update (`#emitBackgroundNotificationResponse`, Session.ts:5031-5057, call site 4916-4922). (4) Issue #7334 itself states B was correct: 'That PR correctly prevented discrete ACP messages from contaminating the active prompt response. The missing piece is a dedicated asynchronous delivery path for the final background_notification_response only'. (5) C's body says 'Adds a dedicated Channel delivery path... This preserves the isolation introduced by #7223', and C's before/after evidence ('Before: ... observed no backgroundResponse event') describes a brand-new event, not a previously working behaviour. B did change one thing for discrete messages arriving DURING an active prompt (before B they were appended to the parent reply \u2014 the contamination A/B were created to stop), but that was B's intended repair and is not the issue's scenario ('Let the parent turn end while the subagent is still running').\n\nWhy not other labels: not `regression` \u2014 no behaviour that worked before B is broken; the user-visible outcome in the reported scenario was identical before and after B (response not delivered), because no consumer existed for idle-session textChunks. Not `other_defect_in_B` \u2014 B's code does exactly what it was designed to do (exclude discrete messages from replies); C does not fix a bug in B's lines but adds a never-before-existing delivery capability; the 'defect' is a missing feature, and both the issue and C explicitly credit B's isolation as correct. Not `unrelated` \u2014 C is not coincidental: it directly rewrites B's two conditionals (the exact lines B added), explicitly structures its fix around preserving B's isolation, and the linking issue discusses B by name; it is not a rename/formatting/CI change. `incomplete_generalization` fits best: C extends B's discrete-message repair at the channel boundary to a situation B did not cover (the final background_notification_response needs a delivery path rather than silent discard), with nothing previously working broken.\n\nGit commands run: `git show --stat 7b43ef01c0c7`; `git show 7b43ef01c0c7 -- <the two bridge files>`; `git grep qwenDiscreteMessage 7b43ef01c0c7^1 -- packages`; `git grep -n background_notification_response 7b43ef01c0c7^1 -- packages`; `git grep -n -B/-A around Session.ts:5012-5057 and 4857-4922`; `git log --oneline -5 7b43ef01c0c7^1 -S background_notification_response -- Session.ts` (found 9e60a6dd23); `git grep textChunk 7b43ef01c0c7^1 -- packages/channels/base/src/ChannelBase.ts` and repo-wide `.on('textChunk'` search; `git grep background_notification/backgroundResponse 7b43ef01c0c7^1 -- packages/channels packages/cli/src/commands/channel` (no matches); `git grep supportsProactiveSend/pushProactive 7b43ef01c0c7^1 -- ChannelBase.ts` (proactive-send machinery already existed for permissions/loops/webhooks); `git show --no-patch 3586f4817` and grep at that sha (issue reporter's build, 2026-07-20 19:23, already contains B's filter).",
+  "need_review_again": true,
+  "review_note": "Top probability is only ~0.55, and the classification hinges on a boundary judgement plus one code-reading inference. (1) The inference that idle-session background responses were never delivered before B rests on my reading that all pre-B textChunk listeners were per-prompt (ChannelBase.ts:1106/1400/4662 with finally-detach, and bridge-internal prompt() collectors); it is corroborated by issue #7334's 'The missing piece is a dedicated asynchronous delivery path' and C's 'Adds a dedicated Channel delivery path', but a reviewer may want to confirm no other consumer of bridge textChunk existed (I searched packages/channels and packages/cli/src/commands/channel and found none). (2) The main label ambiguity is incomplete_generalization vs unrelated: C is primarily a new feature (new event + delivery plumbing) that happens to split B's filter lines; if the study codes 'new feature carved out of B's filter' as unrelated, this pair would flip. A reviewer should check the study's treatment of feature-additions that modify the generalization PR's lines. B and C merged the same day (2026-07-20), suggesting C was an immediate follow-up to B during the same work cycle."
+ },
+ "final_text": "I have gathered enough evidence. Let me summarize my analysis before producing the label.\n\n**What B did (verified via `git show 7b43ef01c0c7`):** added `meta?.['qwenDiscreteMessage'] === true` to the skip condition in `AcpBridge.handleSessionUpdate` and `DaemonChannelBridge.handleSessionUpdate`, so all discrete ACP messages are excluded from channel replies.\n\n**What C does (diff in input.md):** splits B's condition \u2014 `parentToolCallId` still breaks, but a discrete message with `source === 'background_notification_response'` and `rewritten !== true` now emits a brand-new `backgroundResponse` event; plus new delivery plumbing (`ChannelBase.dispatchBackgroundResponse`, `registerBackgroundResponseRelay`, wiring in start.ts/daemon-worker.ts). It keeps B's filtering for all other discrete messages (\"preserves the isolation introduced by #7223\").\n\n**Key counterfactual checks:**\n- The background-notification feature predates B (`9e60a6dd23`, 2026-06-08, \"feat(vscode): surface ACP background notifications (#4358)\").\n- `git grep` at B's parent (`7b43ef01c0c7^1`): **zero** matches for `background_notification`/`backgroundResponse` in `packages/channels` and `packages/cli/src/commands/channel` \u2014 channels had no background delivery path at all.\n- Before B, `textChunk` was consumed only during an active prompt: ChannelBase attached listeners at lines 1106/1400/4662 and detached them in `finally` (1197/1469/4732); the bridges' internal collectors (AcpBridge.ts:235, DaemonChannelBridge.ts:350) live only inside `prompt()`. A discrete response emitted while the session is idle had no consumer \u2014 so the issue's scenario (final answer never reaching the chat) had the same user-visible outcome *before* B.\n- Session.ts before B: the wake-up turn accumulates `responseText` and emits it *only* as the discrete `background_notification_response` (`#emitBackgroundNotificationResponse`, Session.ts:5031\u20135057).\n- Issue #7334 explicitly says B was right: \"That PR correctly prevented discrete ACP messages from contaminating the active prompt response. The missing piece is a dedicated asynchronous delivery path.\" C's own body says \"Adds a dedicated Channel delivery path.\"\n\nSo nothing that worked before B is broken; C extends B's discrete-message handling to a situation B didn't cover (delivering the final background response), via a new feature path.\n\n{\"label\": \"incomplete_generalization\", \"p\": {\"regression\": 0.05, \"incomplete_generalization\": 0.55, \"other_defect_in_B\": 0.1, \"unrelated\": 0.3}, \"broken_behavior\": \"\", \"reason\": \"B (#7223, merge 7b43ef01c0c7, 2026-07-20) generalized A's (#6696) nested-subagent filter: `git show 7b43ef01c0c7` shows it added `meta?.['qwenDiscreteMessage'] === true` to the skip condition in `AcpBridge.handleSessionUpdate` and `DaemonChannelBridge.handleSessionUpdate`, so every discrete ACP message is excluded from channel replies. C (#7336, merged the same day) fixes issue #7334 ('background agent final responses are dropped'): it splits B's condition so that a discrete message with `_meta.source === 'background_notification_response'` and `rewritten !== true` emits a new `backgroundResponse` event instead of being dropped, and adds a whole dedicated delivery path (new event in ChannelAgentBridge, `ChannelBase.dispatchBackgroundResponse`, `registerBackgroundResponseRelay` in packages/cli/src/commands/channel/runtime.ts, wiring in start.ts for single/multi-channel, gateway restart, and daemon-worker.ts). All other discrete messages (internal `background_notification`, `todo_stop_guard`) remain filtered, preserving B's behaviour.\\n\\nWhy this is not a regression: the behaviour the issue complains about (the final background response never reaching the original chat) did NOT work before B either. Evidence: (1) `git grep -n -e background_notification -e backgroundResponse 7b43ef01c0c7^1 -- packages/channels packages/cli/src/commands/channel` returned no matches \u2014 channels had no background-notification delivery mechanism at all before B; the feature itself came from 9e60a6dd23 (2026-06-08, 'feat(vscode): surface ACP background notifications (#4358)'), a VS Code feature. (2) Before B, `textChunk` events were consumed only while a prompt was actively running: ChannelBase attached listeners only at ChannelBase.ts:1106/1400/4662 (prompt paths, detached in finally at 1197/1469/4732) and the bridges had internal collectors only inside `prompt()` (AcpBridge.ts:235, DaemonChannelBridge.ts:350). A background response is emitted when the session is idle (parent prompt already finished), so even before B its textChunk had no listener and was never delivered. (3) In Session.ts before B, the wake-up turn accumulates model text into `responseText` and emits it solely as the discrete `background_notification_response` update (`#emitBackgroundNotificationResponse`, Session.ts:5031-5057, call site 4916-4922). (4) Issue #7334 itself states B was correct: 'That PR correctly prevented discrete ACP messages from contaminating the active prompt response. The missing piece is a dedicated asynchronous delivery path for the final background_notification_response only'. (5) C's body says 'Adds a dedicated Channel delivery path... This preserves the isolation introduced by #7223', and C's before/after evidence ('Before: ... observed no backgroundResponse event') describes a brand-new event, not a previously working behaviour. B did change one thing for discrete messages arriving DURING an active prompt (before B they were appended to the parent reply \u2014 the contamination A/B were created to stop), but that was B's intended repair and is not the issue's scenario ('Let the parent turn end while the subagent is still running').\\n\\nWhy not other labels: not `regression` \u2014 no behaviour that worked before B is broken; the user-visible outcome in the reported scenario was identical before and after B (response not delivered), because no consumer existed for idle-session textChunks. Not `other_defect_in_B` \u2014 B's code does exactly what it was designed to do (exclude discrete messages from replies); C does not fix a bug in B's lines but adds a never-before-existing delivery capability; the 'defect' is a missing feature, and both the issue and C explicitly credit B's isolation as correct. Not `unrelated` \u2014 C is not coincidental: it directly rewrites B's two conditionals (the exact lines B added), explicitly structures its fix around preserving B's isolation, and the linking issue discusses B by name; it is not a rename/formatting/CI change. `incomplete_generalization` fits best: C extends B's discrete-message repair at the channel boundary to a situation B did not cover (the final background_notification_response needs a delivery path rather than silent discard), with nothing previously working broken.\\n\\nGit commands run: `git show --stat 7b43ef01c0c7`; `git show 7b43ef01c0c7 -- <the two bridge files>`; `git grep qwenDiscreteMessage 7b43ef01c0c7^1 -- packages`; `git grep -n background_notification_response 7b43ef01c0c7^1 -- packages`; `git grep -n -B/-A around Session.ts:5012-5057 and 4857-4922`; `git log --oneline -5 7b43ef01c0c7^1 -S background_notification_response -- Session.ts` (found 9e60a6dd23); `git grep textChunk 7b43ef01c0c7^1 -- packages/channels/base/src/ChannelBase.ts` and repo-wide `.on('textChunk'` search; `git grep background_notification/backgroundResponse 7b43ef01c0c7^1 -- packages/channels packages/cli/src/commands/channel` (no matches); `git grep supportsProactiveSend/pushProactive 7b43ef01c0c7^1 -- ChannelBase.ts` (proactive-send machinery already existed for permissions/loops/webhooks); `git show --no-patch 3586f4817` and grep at that sha (issue reporter's build, 2026-07-20 19:23, already contains B's filter).\", \"need_review_again\": true, \"review_note\": \"Top probability is only ~0.55, and the classification hinges on a boundary judgement plus one code-reading inference. (1) The inference that idle-session background responses were never delivered before B rests on my reading that all pre-B textChunk listeners were per-prompt (ChannelBase.ts:1106/1400/4662 with finally-detach, and bridge-internal prompt() collectors); it is corroborated by issue #7334's 'The missing piece is a dedicated asynchronous delivery path' and C's 'Adds a dedicated Channel delivery path', but a reviewer may want to confirm no other consumer of bridge textChunk existed (I searched packages/channels and packages/cli/src/commands/channel and found none). (2) The main label ambiguity is incomplete_generalization vs unrelated: C is primarily a new feature (new event + delivery plumbing) that happens to split B's filter lines; if the study codes 'new feature carved out of B's filter' as unrelated, this pair would flip. A reviewer should check the study's treatment of feature-additions that modify the generalization PR's lines. B and C merged the same day (2026-07-20), suggesting C was an immediate follow-up to B during the same work cycle.\"}",
+ "seconds": 182.1,
+ "tokens": {
+  "input": 874262,
+  "output": 5387,
+  "reasoning": 15984
+ },
+ "n_tool_calls": 25,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B7223__PR7336/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 7b43ef01c0c7'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n qwenDiscreteMessage 7b43ef01c0c7^1 -- packages'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 7b43ef01c0c7 -- packages/channels/base/src/AcpBridge.ts packages/channels/base/src/DaemonChannelBridge.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n background_notification_response 7b43ef01c0c7^1 -- packages'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 7b43ef01c0c7^1:packages/cli/src/acp-integration/session/Session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 15 -A 8 \"qwenDiscreteMessage: true\" 7b43ef01c0c7^1 -- packages/cli/src/acp-integration/session/Session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 20 -A 10 \"source: \\'background_notification_response\\'\" 7b43ef01c0c7^1 -- packages/cli/src/acp-integration/session/Session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"textChunk\" -e \"handleTextChunk\" -e \"onTextChunk\" 7b43ef01c0c7^1 -- packages/channels/base/src/ChannelBase.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 40 -A 5 \"promptBridge.on(\\'textChunk\\', onChunk)\" 7b43ef01c0c7^1 -- packages/channels/base/src/ChannelBase.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n \"textChunk\" 7b43ef01c0c7^1 -- packages/cli/src/commands/channel packages/channels/base/src/runtime.ts packages/channels/base/src/index"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -5 7b43ef01c0c7^1 -S background_notification_response -- packages/cli/src/acp-integration/session/Session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --no-patch --format=\"%H %ad %s\" 9e60a6dd23'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 5 -A 30 \"#emitBackgroundNotificationResponse(\" 7b43ef01c0c7^1 -- packages/cli/src/acp-integration/session/Session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "error",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 60 \"if (responseText.length > 0) {\" 7b43ef01c0c7^1 -- packages/cli/src/acp-integration/session/Session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 60 \"await this.#emitBackgroundNotificationResponse\" 7b43ef01c0c7^1 -- packages/cli/src/acp-integration/session/Session.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"supportsProactiveSend\" -e \"pushProactive\" 7b43ef01c0c7^1 -- packages/channels/base/src/ChannelBase.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \".on(\\'textChunk\\'\" -e \".on(\\\\\"textChunk\\\\\"\" 7b43ef01c0c7^1 -- packages'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 45 -A 15 \"this.on(\\'textChunk\\', onChunk)\" 7b43ef01c0c7^1 -- packages/channels/base/src/AcpBridge.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 30 -A 25 \"this.supportsProactiveSend()\" 7b43ef01c0c7^1 -- packages/channels/base/src/ChannelBase.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"background_notification\" -e \"backgroundResponse\" 7b43ef01c0c7^1 -- packages/channels packages/cli/src/commands/channel'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"collectBuffers\" -e \"drainCollectBufferForCurrentPrompt\" -e \"bufferCollect\" 7b43ef01c0c7^1 -- packages/channels/base/src/ChannelBas"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -B 25 -A 10 \"let buffer = this.collectBuffers.get(sessionId)\" 7b43ef01c0c7^1 -- packages/channels/base/src/ChannelBase.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --no-patch --format=\"%H %ad %s\" 3586f4817'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"qwenDiscreteMessage\" -e \"parentToolCallId\" 3586f4817 -- packages/channels/base/src/AcpBridge.ts packages/channels/base/src/DaemonC"
+  }
+ ],
+ "error": null
+}

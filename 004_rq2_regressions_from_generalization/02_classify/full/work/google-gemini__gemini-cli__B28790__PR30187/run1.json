@@ -1,0 +1,98 @@
+{
+ "pair": "google-gemini__gemini-cli__B28790__PR30187",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.93,
+   "incomplete_generalization": 0.03,
+   "other_defect_in_B": 0.02,
+   "unrelated": 0.02
+  },
+  "broken_behavior": "A 429 quota/capacity-exhaustion response carrying a multi-hour reset delay (e.g. 'You have exhausted your capacity on this model. Your quota will reset after 14h31m...' with a ~16h RetryInfo), handled in ACP/unattended mode: before B it was classified as TerminalQuotaError and failed fast (immediate model-fallback dialog in interactive mode, immediate error in unattended/ACP mode - #28599 had explicitly made capacity exhaustion terminal 'to prevent retry hangs'); after B, B's new isCapacityExceeded silent-retry block in retryWithBackoff matches the same message/reason and silently retries with the server's uncapped retryDelayMs, sleeping for hours ('Retrying after 57798009ms') while the ACP client receives no session/update, error or stop reason - the request hangs.",
+  "reason": "WHAT B CHANGED: B (#28790, merge fa2f27aee046, 2026-08-13) modified only packages/core/src/utils/retry.ts and packages/core/src/availability/modelAvailabilityService.ts (verified: `git show --stat fa2f27aee046`). In retryWithBackoff it added an isCapacityExceeded block: a TerminalQuotaError whose reason is MODEL_CAPACITY_EXHAUSTED/MODEL_CAPACITY_EXCEEDED or whose message matches /exhausted your capacity|capacity exceeded|MODEL_CAPACITY_EXHAUSTED/i is converted to a RetryableQuotaError and silently retried - unattended mode (no onPersistent429, which is how ACP sessions run per issue #29805) retries up to maxAttempts using classifiedError.retryDelayMs as the delay, with no cap; interactive mode allows up to 3 silent retries using the server delay before the fallback dialog. B did not touch the classification in googleQuotaErrors.ts.\n\nWHAT WORKED BEFORE B: Verified via `git grep -n -B 10 -A 30 \"exhausted your capacity\" fa2f27aee046^ -- packages/core/src/utils/googleQuotaErrors.ts`: before B, the same message regex (added by #28599, d55e366f6 'fix(core): classify capacity exhaustion as terminal to prevent retry hangs', 2026-07-30, confirmed in B's ancestry via `git log --oneline fa2f27aee046^ --grep=\"28599\"`) classified 429s matching the capacity message as TerminalQuotaError in both the unstructured path (line 300) and structured path (line 453); MODEL_CAPACITY_* reasons were 'Always treated ... terminal error to trigger immediate model fallback' (line 348 comment); and MAX_RETRYABLE_DELAY_SECONDS = 300 meant any RetryInfo delay over 5 minutes became TerminalQuotaError ('the user is effectively locked out, so we trigger the fallback/credits flow instead of silently waiting', lines 117-120, 286, 384, 412). Pre-B retry.ts (input.md G-) threw or invoked onPersistent429 immediately on TerminalQuotaError - it never slept. Reachability check: pre-B, a 16h-delay 429 could never become RetryableQuotaError (every long-delay path returns TerminalQuotaError), and TerminalQuotaError never entered the retry-sleep branch, so the observed multi-hour sleep is only reachable through B's new code.\n\nWHAT C CHANGES AND WHY: C (#30187, merge 4d5574968, fixes #29805) edits exactly B's block: silent retry only when retryDelayMs is undefined or <= maxDelayMs; QUOTA_EXHAUSTED / 'quota will reset after' messages with long delays are treated as terminal; a RetryableQuotaError with retryDelayMs > maxDelayMs is thrown immediately; jittered delays are capped at maxDelayMs. It also adds ACP retry-event forwarding (new feature). The issue states the cause: 'The capacity regex (/exhausted your capacity|capacity exceeded|MODEL_CAPACITY_EXHAUSTED/i) matches the quota-exhausted message. The request is therefore retried as transient capacity, using the server's multi-hour delay, instead of being treated as terminal', and 'The CLI logs Retrying after 57798009ms. The ACP client receives nothing ... still waiting after 75s', and explicitly ties it to B: 'I'm aware of #28599 and #28790, which moved capacity classification back and forth. This proposal leaves short capacity retries alone and only changes delays that no user would wait for.'\n\nWHY REGRESSION: The input (capacity-exhausted 429 with multi-hour reset delay) was handled without hanging before B - rejected/fallback via TerminalQuotaError, a behaviour deliberately established two weeks earlier by #28599 whose title is 'to prevent retry hangs'. After B it hangs for hours because of B's new silent-retry path. This is the rule-7 form (handled before B even by rejecting/falling back; hangs after B) and rule 5 (C both extends - QUOTA_EXHAUSTED short-delay retries, ACP notifications - and repairs a broken behaviour -> regression).\n\nOTHER LABELS REJECTED: incomplete_generalization - C does not merely extend B to new situations; the reported hang is behaviour that worked (fast fail) before B. other_defect_in_B - would require the broken behaviour to never have worked before B, but fail-fast on capacity exhaustion demonstrably worked pre-B via #28599 and the pre-B TerminalQuotaError path; B reintroduced the hang. unrelated - C's retry.ts change directly targets B's added block (C's '-' lines match B's code verbatim) and the issue names #28790; it is not a rename/rewrite/docs-only change. Checked intermediate commits touching retry.ts between B and C (`git log --oneline fa2f27aee046..4d557496887e -- packages/core/src/utils/retry.ts`): 44d764ee5 (#29655) only bounded ValidationRequiredError retries and 33d540e86 (#30182) only added NON_RETRYABLE_NETWORK_CODES to isRetryableError - neither touches the capacity path, so B's block survived intact until C (confirmed by C's diff context).",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "All evidence is gathered. Here's my analysis:\n\n## Summary\n\n**B** (#28790, `fa2f27aee046`, 2026-08-13) added a \"silent retry\" block to `retryWithBackoff` in `packages/core/src/utils/retry.ts`: `TerminalQuotaError`s whose reason is `MODEL_CAPACITY_*` or whose message matches `/exhausted your capacity|capacity exceeded|MODEL_CAPACITY_EXHAUSTED/i` are converted to `RetryableQuotaError` and silently retried using the server's `retryDelayMs` \u2014 with **no cap** \u2014 before falling back/throwing.\n\n**Before B**, such inputs failed fast. Two weeks earlier, #28599 (`d55e366f6`, \"classify capacity exhaustion as terminal to prevent retry hangs\") had made exactly this input class terminal in `googleQuotaErrors.ts`: the same message regex \u2192 `TerminalQuotaError`, plus `MAX_RETRYABLE_DELAY_SECONDS = 300` (delays above 5 min \u2192 terminal, \"instead of silently waiting\"). Pre-B `retry.ts` threw/fell back immediately on `TerminalQuotaError` \u2014 it never slept. I verified a 16h-delay 429 could not reach the retry-sleep branch pre-B at all.\n\n**C** (#30187, fixes #29805) caps B's block: silent retries only when `retryDelayMs \u2264 maxDelayMs`, long-delay quota exhaustion treated as terminal, `RetryableQuotaError` with over-cap delay rejected immediately. The issue explicitly attributes the hang to the capacity regex (\"retried as transient capacity, using the server's multi-hour delay, instead of being treated as terminal\") and names #28790: \"I'm aware of #28599 and #28790, which moved capacity classification back and forth.\"\n\nSo: capacity-exhausted 429 with a multi-hour reset delay \u2192 **before B**: immediate fallback/error (no hang); **after B**: ~16h silent sleep (\"Retrying after 57798009ms\"), ACP client gets nothing \u2192 hang. This is rule-7 regression (handled before B even by rejection/fallback; hangs after B because of B's new path). The intermediate commits (#29655, #30182) touched only validation-retry bounding and network error codes, not this path. The ACP retry-notification half of C is a new feature, but per rule 5 (extension + repair \u2192 regression), the label is `regression`.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.93, \"incomplete_generalization\": 0.03, \"other_defect_in_B\": 0.02, \"unrelated\": 0.02}, \"broken_behavior\": \"A 429 quota/capacity-exhaustion response carrying a multi-hour reset delay (e.g. 'You have exhausted your capacity on this model. Your quota will reset after 14h31m...' with a ~16h RetryInfo), handled in ACP/unattended mode: before B it was classified as TerminalQuotaError and failed fast (immediate model-fallback dialog in interactive mode, immediate error in unattended/ACP mode - #28599 had explicitly made capacity exhaustion terminal 'to prevent retry hangs'); after B, B's new isCapacityExceeded silent-retry block in retryWithBackoff matches the same message/reason and silently retries with the server's uncapped retryDelayMs, sleeping for hours ('Retrying after 57798009ms') while the ACP client receives no session/update, error or stop reason - the request hangs.\", \"reason\": \"WHAT B CHANGED: B (#28790, merge fa2f27aee046, 2026-08-13) modified only packages/core/src/utils/retry.ts and packages/core/src/availability/modelAvailabilityService.ts (verified: `git show --stat fa2f27aee046`). In retryWithBackoff it added an isCapacityExceeded block: a TerminalQuotaError whose reason is MODEL_CAPACITY_EXHAUSTED/MODEL_CAPACITY_EXCEEDED or whose message matches /exhausted your capacity|capacity exceeded|MODEL_CAPACITY_EXHAUSTED/i is converted to a RetryableQuotaError and silently retried - unattended mode (no onPersistent429, which is how ACP sessions run per issue #29805) retries up to maxAttempts using classifiedError.retryDelayMs as the delay, with no cap; interactive mode allows up to 3 silent retries using the server delay before the fallback dialog. B did not touch the classification in googleQuotaErrors.ts.\\n\\nWHAT WORKED BEFORE B: Verified via `git grep -n -B 10 -A 30 \\\"exhausted your capacity\\\" fa2f27aee046^ -- packages/core/src/utils/googleQuotaErrors.ts`: before B, the same message regex (added by #28599, d55e366f6 'fix(core): classify capacity exhaustion as terminal to prevent retry hangs', 2026-07-30, confirmed in B's ancestry via `git log --oneline fa2f27aee046^ --grep=\\\"28599\\\"`) classified 429s matching the capacity message as TerminalQuotaError in both the unstructured path (line 300) and structured path (line 453); MODEL_CAPACITY_* reasons were 'Always treated ... terminal error to trigger immediate model fallback' (line 348 comment); and MAX_RETRYABLE_DELAY_SECONDS = 300 meant any RetryInfo delay over 5 minutes became TerminalQuotaError ('the user is effectively locked out, so we trigger the fallback/credits flow instead of silently waiting', lines 117-120, 286, 384, 412). Pre-B retry.ts (input.md G-) threw or invoked onPersistent429 immediately on TerminalQuotaError - it never slept. Reachability check: pre-B, a 16h-delay 429 could never become RetryableQuotaError (every long-delay path returns TerminalQuotaError), and TerminalQuotaError never entered the retry-sleep branch, so the observed multi-hour sleep is only reachable through B's new code.\\n\\nWHAT C CHANGES AND WHY: C (#30187, merge 4d5574968, fixes #29805) edits exactly B's block: silent retry only when retryDelayMs is undefined or <= maxDelayMs; QUOTA_EXHAUSTED / 'quota will reset after' messages with long delays are treated as terminal; a RetryableQuotaError with retryDelayMs > maxDelayMs is thrown immediately; jittered delays are capped at maxDelayMs. It also adds ACP retry-event forwarding (new feature). The issue states the cause: 'The capacity regex (/exhausted your capacity|capacity exceeded|MODEL_CAPACITY_EXHAUSTED/i) matches the quota-exhausted message. The request is therefore retried as transient capacity, using the server's multi-hour delay, instead of being treated as terminal', and 'The CLI logs Retrying after 57798009ms. The ACP client receives nothing ... still waiting after 75s', and explicitly ties it to B: 'I'm aware of #28599 and #28790, which moved capacity classification back and forth. This proposal leaves short capacity retries alone and only changes delays that no user would wait for.'\\n\\nWHY REGRESSION: The input (capacity-exhausted 429 with multi-hour reset delay) was handled without hanging before B - rejected/fallback via TerminalQuotaError, a behaviour deliberately established two weeks earlier by #28599 whose title is 'to prevent retry hangs'. After B it hangs for hours because of B's new silent-retry path. This is the rule-7 form (handled before B even by rejecting/falling back; hangs after B) and rule 5 (C both extends - QUOTA_EXHAUSTED short-delay retries, ACP notifications - and repairs a broken behaviour -> regression).\\n\\nOTHER LABELS REJECTED: incomplete_generalization - C does not merely extend B to new situations; the reported hang is behaviour that worked (fast fail) before B. other_defect_in_B - would require the broken behaviour to never have worked before B, but fail-fast on capacity exhaustion demonstrably worked pre-B via #28599 and the pre-B TerminalQuotaError path; B reintroduced the hang. unrelated - C's retry.ts change directly targets B's added block (C's '-' lines match B's code verbatim) and the issue names #28790; it is not a rename/rewrite/docs-only change. Checked intermediate commits touching retry.ts between B and C (`git log --oneline fa2f27aee046..4d557496887e -- packages/core/src/utils/retry.ts`): 44d764ee5 (#29655) only bounded ValidationRequiredError retries and 33d540e86 (#30182) only added NON_RETRYABLE_NETWORK_CODES to isRetryableError - neither touches the capacity path, so B's block survived intact until C (confirmed by C's diff context).\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 186.8,
+ "tokens": {
+  "input": 303092,
+  "output": 3564,
+  "reasoning": 21562
+ },
+ "n_tool_calls": 14,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B28790__PR30187/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"MODEL_CAPACITY_EXHAUSTED\" -e \"QUOTA_EXHAUSTED\" fa2f27aee046^ -- packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat fa2f27aee046'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -B 10 -A 30 \"exhausted your capacity\" fa2f27aee046^ -- packages/core/src/utils/googleQuotaErrors.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -B 5 -A 25 \"retryInfo\" fa2f27aee046^ -- packages/core/src/utils/googleQuotaErrors.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -B 5 -A 40 \"class TerminalQuotaError\" fa2f27aee046^ -- packages/core/src/utils/googleQuotaErrors.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -B 3 -A 3 \"MAX_RETRYABLE_DELAY_SECONDS\" fa2f27aee046^ -- packages/core/src/utils/googleQuotaErrors.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline fa2f27aee046..4d557496887e -- packages/core/src/utils/retry.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --all --grep=\"28599\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat d55e366f6'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 33d540e86 -- packages/core/src/utils/retry.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline fa2f27aee046^ --grep=\"28599\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 4d557496887e'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 44d764ee5 -- packages/core/src/utils/retry.ts'}"
+  }
+ ],
+ "error": null
+}

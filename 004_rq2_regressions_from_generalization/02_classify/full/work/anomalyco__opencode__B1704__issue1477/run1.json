@@ -1,0 +1,128 @@
+{
+ "pair": "anomalyco__opencode__B1704__issue1477",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "regression",
+  "p": {
+   "regression": 0.55,
+   "incomplete_generalization": 0.33,
+   "other_defect_in_B": 0.07,
+   "unrelated": 0.05
+  },
+  "broken_behavior": "Pasting text that contains an inline @path to an existing file (e.g. 'Please check @/abs/path/m1.txt, and also @/abs/path/m2.txt thanks' \u2014 a message copied from opencode or elsewhere). Before B (code at parent 7bbc643600, i.e. after A/#1257): the paste handler only special-cased pastes that started with '@' or where the entire paste was an existing path, so such prose was inserted as literal text with NO attachment \u2014 the mentioned file was not added to the context, which is what issue #1477 asks for ('there is no need to add the whole file to the context'). After B (81a3e0247444): the new Case-1 scan finds every inline '@path' token in the raw paste and replaces it with a file attachment, forcibly including the file in the context \u2014 exactly the behaviour the issue complains about ('enforce including a file just because someone is mentioning a filename'). The issue was reopened ~2 days after B's merge and B was fully reverted the same day (febf902dc4, 2025-08-11) with no stated reason.",
+  "reason": "WHAT B CHANGED: PR #1704 (squashed as commit 81a3e0247444, merged 2025-08-09, parent 7bbc643600; earlier fix A = 289a4d9b18, #1257, 2025-07-23) rewrote the tea.PasteMsg handler in packages/tui/internal/components/chat/editor.go. Post-B there are three attachment cases plus a default: Case 1 scans the raw pasted text for inline '@path' tokens (up to whitespace, trailing punctuation trimmed) and, for every existing path, inserts a file attachment in place of the token (new helper pathExists, unescapeClipboardText, AttachmentInsertedMsg); Case 2 replaces a typed '@' immediately before the cursor with an attachment when a path is pasted; Case 3 attaches a whole-pasted plain path only if its mime is image/* or application/pdf; the default inserts raw text (or summarizes long pastes). B's PR body says 'Fixes #1477' and describes the third bullet as 'Pasting a path without typing @ or including an @ in the pasted message itself just pastes the text without creating an attachment, so we can mention large files or folders without including them in the context.'\n\nWHAT C IS: issue #1477, opened 2025-07-31 (before B's merge), vague body: 'how the heck can i paste in a filename without the @ ... it makes absolutely no sense to enforce including a file just because someone is mentioning a filename. if i say \"rename the file xxx to yyyy\" there is no need to add the whole file to the context'. It was linked to B via signal [d_reopen] 2 days after B's merge, i.e. it was reopened after B claimed to fix it, and its final state is CLOSED with no closing PR found (git log --all --grep \"1477\" matches only unrelated PR numbers #14770/#14773; no commit references the issue).\n\nCODE ANALYSIS (commands run): (1) git log --oneline -8 81a3e0247444 and git show --stat 81a3e0247444 confirmed B's shape (editor.go +204/-49, new editor_test.go with 277 lines, tui.go +3). (2) git blame -L 757,860 7bbc643600 -- packages/tui/internal/components/chat/editor.go showed pre-B createAttachmentFromFile returned a reference attachment even for text/plain files, and pre-B paste flow was: (a) A's branch \u2014 only if the whole paste starts with '@' and the trimmed remainder is an existing path -> attachment; (b) else unquote the whole paste and os.Stat it \u2014 only a whole-paste that is itself an existing path -> attachment; (c) else literal text. Therefore, pre-B, pasted PROSE containing an inline '@path' (not at the start) was inserted as literal text with no attachment, while pasting a bare existing path (even .txt) attached it. (3) git show 81a3e0247444 -- packages/tui/internal/components/chat/editor_test.go showed B's intended behaviour in its own tests: TestPasteMultipleInlineAtPaths_AttachesEach asserts pasting 'Please check @p1, and also @p2 thanks' yields 2 attachments; TestPasteStartsWithAt, TestPasteAfterAt, TestPlainTextPaste_NoAttachment_NoMsg, TestPlainPathPng_AttachesImage, TestPlainPathPdf_AttachesPDF cover the rest. (4) git log --oneline -25 81a3e0247444..b8c9dafa77 -- editor.go and git show --stat febf902dc4 revealed that B was fully REVERTED on 2025-08-11 (commit febf902dc4, 'Revert \"feat: improve file attachment pasting (#1704)\"', author adamdotdevin, message only 'This reverts commit 81a3e02474445bc4d22c7857d4c3b1f591c1cb56.' \u2014 no reason stated), exactly 2 days after B's merge, the same window in which the d_reopen signal fired for issue #1477; git log 81a3e0247444..febf902dc4 shows ~70 commits (releases v0.4.11-v0.4.19) in between, so B shipped briefly and was rolled back. A later paste-related fix, 7216a8c86d (#3489, Oct 2025), concerns text-attachment display in the editor (GetTextSource), not the @-paste dispute.\n\nWHY REGRESSION: the issue's core complaint \u2014 enforced inclusion of a file merely because a filename is mentioned \u2014 is literally true of B's new Case-1 behaviour for pasted prose containing inline @paths, and it is FALSE of that same input pre-B (it pasted as plain text, satisfying the issue's request). So the behaviour 'mentioning an existing @path in pasted text does not force the file into context' worked before B and fails after B because of B's change; B's own test TestPasteMultipleInlineAtPaths_AttachesEach proves the new behaviour. The issue was reopened ~2 days after B's merge and B was entirely reverted the same day without a stated reason \u2014 the project rolled B back to the state where inline-@ pastes are plain text again (the revert restores both the literal-text behaviour and the old whole-path auto-attach), which is consistent with the maintainers concluding B's new behaviour was harmful. Per the task rules: rule 5 (both extension and broken-behaviour readings plausible -> regression) and the spirit of rule 6 (revert without stated reason plus a nameable behaviour change -> regression with need_review_again=true) both point here.\n\nWHY NOT THE OTHERS: incomplete_generalization is the main alternative \u2014 one could read B's repair as 'stop force-attaching pasted paths' (its third bullet) and say the issue shows the repair did not extend to whole-paste '@file.txt' (attaching since A/#1257, kept by B's Case 1) or to @-completion mentions (untouched by B). But B did not merely fail to cover the @ situations \u2014 it deliberately made inline @paths in pastes attach (headline feature plus tests), and that deliberate change broke the pre-B plain-text handling of exactly the input class the issue describes; rule 5 then requires regression. other_defect_in_B is rejected because C is not a fix, predates B, and the complained-of behaviour (forced attachment on mention) existed in some form before B (old whole-path os.Stat branch; A's @ branch). unrelated is rejected because C is the very issue B cites with 'Fixes #1477' and the reopen/revert events tie C directly to B's change, not to coincidence.\n\nCAVEAT: the issue body has no repro steps and no comments are available in the repo, so I cannot verify which scenario triggered the reopen; the regression reading rests on my code analysis plus the reopen/revert timing rather than on an explicit statement in C.",
+  "need_review_again": true,
+  "review_note": "Uncertain points a reviewer should check: (1) The issue #1477 body predates B and is vague; the reopen (~2025-08-11, d_reopen signal) content is unknown. If the reopen was about whole-paste '@file.txt' (attaching since A/#1257, unchanged by B) or about @-completion mentions (untouched by B), the correct label would be incomplete_generalization rather than regression \u2014 those scenarios are not B-caused. The regression label rests on the inline-@ pasted-prose case, which provably changed from literal text (pre-B, code at 7bbc643600) to forced attachment (post-B, 81a3e0247444, proven by B's test TestPasteMultipleInlineAtPaths_AttachesEach), and on the issue's wording matching that post-B behaviour. (2) The revert febf902dc4 (2025-08-11) states no reason; a reviewer should check the GitHub issue comments/reopen comment and any revert discussion to confirm the revert was a response to #1477 (or to B breaking paste behaviour) rather than an unrelated problem with B. (3) Verify the reopen date really is 2025-08-10/11 (the link was 'found 2 days after B's merge'), since the issue's final CLOSED state has no tracked closing PR."
+ },
+ "final_text": "I've gathered the evidence I need. Let me summarize what I found before giving the label.\n\n**Key findings from the repo (read-only git commands):**\n\n1. **B** = squashed commit `81a3e0247444` \"feat: improve file attachment pasting (#1704)\" (2025-08-09), parent `7bbc643600`. It rewrote the TUI `tea.PasteMsg` handler in `packages/tui/internal/components/chat/editor.go`: **Case 1** scans the raw paste for inline `@path` tokens and replaces each existing-path token with a file attachment; **Case 2** handles typed-`@` + paste; **Case 3** attaches plain-path pastes only for images/PDFs; default = literal text. Its body says \"Fixes #1477\". **A** = `289a4d9b18` (#1257, 2025-07-23) only added the whole-paste-starts-with-`@` branch.\n\n2. **Pre-B behavior verified** via `git blame -L 757,860 7bbc643600 -- .../editor.go`: `createAttachmentFromFile` made a reference attachment even for `text/plain`, so pre-B, pasting *any whole existing path* attached it \u2014 but pasted **prose containing inline `@path`** (e.g. \"Please check @/tmp/x/m1.txt, and thanks\") fell through (`HasPrefix(text,\"@\")` false; `os.Stat` of the whole string fails) and was inserted as **literal text with no attachment**.\n\n3. **Post-B behavior verified** via B's own added tests (`git show 81a3e0247444 -- editor_test.go`): `TestPasteMultipleInlineAtPaths_AttachesEach` asserts that pasting \"Please check @p1, and also @p2 thanks\" produces **2 attachments** \u2014 the exact input class that was literal text before B. This is precisely the issue's complaint: \"it makes absolutely no sense to enforce including a file just because someone is mentioning a filename.\"\n\n4. **Timeline of C**: issue #1477 opened 2025-07-31 (before B), reopened ~2 days after B's merge (the `d_reopen` link signal), and `git log 81a3e0247444..febf902dc4` revealed **`febf902dc4` (2025-08-11) \"Revert 'feat: improve file attachment pasting (#1704)'\"** by a maintainer, with **no stated reason** \u2014 the same day the reopen signal fired. No commit anywhere references #1477 (`git log --all --grep \"1477\"` only matches unrelated #14770/#14773).\n\nThe decisive uncertainty: the issue body predates B and is vague, so I can't verify whether the reopen concerned the inline-`@` prose case (broken by B \u2192 regression), the whole-paste `@file.txt` case (attaching since A, unchanged by B \u2192 incomplete_generalization), or something else; the reasonless revert can't be conclusively tied to the issue either.\n\n{\"label\": \"regression\", \"p\": {\"regression\": 0.55, \"incomplete_generalization\": 0.33, \"other_defect_in_B\": 0.07, \"unrelated\": 0.05}, \"broken_behavior\": \"Pasting text that contains an inline @path to an existing file (e.g. 'Please check @/abs/path/m1.txt, and also @/abs/path/m2.txt thanks' \u2014 a message copied from opencode or elsewhere). Before B (code at parent 7bbc643600, i.e. after A/#1257): the paste handler only special-cased pastes that started with '@' or where the entire paste was an existing path, so such prose was inserted as literal text with NO attachment \u2014 the mentioned file was not added to the context, which is what issue #1477 asks for ('there is no need to add the whole file to the context'). After B (81a3e0247444): the new Case-1 scan finds every inline '@path' token in the raw paste and replaces it with a file attachment, forcibly including the file in the context \u2014 exactly the behaviour the issue complains about ('enforce including a file just because someone is mentioning a filename'). The issue was reopened ~2 days after B's merge and B was fully reverted the same day (febf902dc4, 2025-08-11) with no stated reason.\", \"reason\": \"WHAT B CHANGED: PR #1704 (squashed as commit 81a3e0247444, merged 2025-08-09, parent 7bbc643600; earlier fix A = 289a4d9b18, #1257, 2025-07-23) rewrote the tea.PasteMsg handler in packages/tui/internal/components/chat/editor.go. Post-B there are three attachment cases plus a default: Case 1 scans the raw pasted text for inline '@path' tokens (up to whitespace, trailing punctuation trimmed) and, for every existing path, inserts a file attachment in place of the token (new helper pathExists, unescapeClipboardText, AttachmentInsertedMsg); Case 2 replaces a typed '@' immediately before the cursor with an attachment when a path is pasted; Case 3 attaches a whole-pasted plain path only if its mime is image/* or application/pdf; the default inserts raw text (or summarizes long pastes). B's PR body says 'Fixes #1477' and describes the third bullet as 'Pasting a path without typing @ or including an @ in the pasted message itself just pastes the text without creating an attachment, so we can mention large files or folders without including them in the context.'\\n\\nWHAT C IS: issue #1477, opened 2025-07-31 (before B's merge), vague body: 'how the heck can i paste in a filename without the @ ... it makes absolutely no sense to enforce including a file just because someone is mentioning a filename. if i say \\\"rename the file xxx to yyyy\\\" there is no need to add the whole file to the context'. It was linked to B via signal [d_reopen] 2 days after B's merge, i.e. it was reopened after B claimed to fix it, and its final state is CLOSED with no closing PR found (git log --all --grep \\\"1477\\\" matches only unrelated PR numbers #14770/#14773; no commit references the issue).\\n\\nCODE ANALYSIS (commands run): (1) git log --oneline -8 81a3e0247444 and git show --stat 81a3e0247444 confirmed B's shape (editor.go +204/-49, new editor_test.go with 277 lines, tui.go +3). (2) git blame -L 757,860 7bbc643600 -- packages/tui/internal/components/chat/editor.go showed pre-B createAttachmentFromFile returned a reference attachment even for text/plain files, and pre-B paste flow was: (a) A's branch \u2014 only if the whole paste starts with '@' and the trimmed remainder is an existing path -> attachment; (b) else unquote the whole paste and os.Stat it \u2014 only a whole-paste that is itself an existing path -> attachment; (c) else literal text. Therefore, pre-B, pasted PROSE containing an inline '@path' (not at the start) was inserted as literal text with no attachment, while pasting a bare existing path (even .txt) attached it. (3) git show 81a3e0247444 -- packages/tui/internal/components/chat/editor_test.go showed B's intended behaviour in its own tests: TestPasteMultipleInlineAtPaths_AttachesEach asserts pasting 'Please check @p1, and also @p2 thanks' yields 2 attachments; TestPasteStartsWithAt, TestPasteAfterAt, TestPlainTextPaste_NoAttachment_NoMsg, TestPlainPathPng_AttachesImage, TestPlainPathPdf_AttachesPDF cover the rest. (4) git log --oneline -25 81a3e0247444..b8c9dafa77 -- editor.go and git show --stat febf902dc4 revealed that B was fully REVERTED on 2025-08-11 (commit febf902dc4, 'Revert \\\"feat: improve file attachment pasting (#1704)\\\"', author adamdotdevin, message only 'This reverts commit 81a3e02474445bc4d22c7857d4c3b1f591c1cb56.' \u2014 no reason stated), exactly 2 days after B's merge, the same window in which the d_reopen signal fired for issue #1477; git log 81a3e0247444..febf902dc4 shows ~70 commits (releases v0.4.11-v0.4.19) in between, so B shipped briefly and was rolled back. A later paste-related fix, 7216a8c86d (#3489, Oct 2025), concerns text-attachment display in the editor (GetTextSource), not the @-paste dispute.\\n\\nWHY REGRESSION: the issue's core complaint \u2014 enforced inclusion of a file merely because a filename is mentioned \u2014 is literally true of B's new Case-1 behaviour for pasted prose containing inline @paths, and it is FALSE of that same input pre-B (it pasted as plain text, satisfying the issue's request). So the behaviour 'mentioning an existing @path in pasted text does not force the file into context' worked before B and fails after B because of B's change; B's own test TestPasteMultipleInlineAtPaths_AttachesEach proves the new behaviour. The issue was reopened ~2 days after B's merge and B was entirely reverted the same day without a stated reason \u2014 the project rolled B back to the state where inline-@ pastes are plain text again (the revert restores both the literal-text behaviour and the old whole-path auto-attach), which is consistent with the maintainers concluding B's new behaviour was harmful. Per the task rules: rule 5 (both extension and broken-behaviour readings plausible -> regression) and the spirit of rule 6 (revert without stated reason plus a nameable behaviour change -> regression with need_review_again=true) both point here.\\n\\nWHY NOT THE OTHERS: incomplete_generalization is the main alternative \u2014 one could read B's repair as 'stop force-attaching pasted paths' (its third bullet) and say the issue shows the repair did not extend to whole-paste '@file.txt' (attaching since A/#1257, kept by B's Case 1) or to @-completion mentions (untouched by B). But B did not merely fail to cover the @ situations \u2014 it deliberately made inline @paths in pastes attach (headline feature plus tests), and that deliberate change broke the pre-B plain-text handling of exactly the input class the issue describes; rule 5 then requires regression. other_defect_in_B is rejected because C is not a fix, predates B, and the complained-of behaviour (forced attachment on mention) existed in some form before B (old whole-path os.Stat branch; A's @ branch). unrelated is rejected because C is the very issue B cites with 'Fixes #1477' and the reopen/revert events tie C directly to B's change, not to coincidence.\\n\\nCAVEAT: the issue body has no repro steps and no comments are available in the repo, so I cannot verify which scenario triggered the reopen; the regression reading rests on my code analysis plus the reopen/revert timing rather than on an explicit statement in C.\", \"need_review_again\": true, \"review_note\": \"Uncertain points a reviewer should check: (1) The issue #1477 body predates B and is vague; the reopen (~2025-08-11, d_reopen signal) content is unknown. If the reopen was about whole-paste '@file.txt' (attaching since A/#1257, unchanged by B) or about @-completion mentions (untouched by B), the correct label would be incomplete_generalization rather than regression \u2014 those scenarios are not B-caused. The regression label rests on the inline-@ pasted-prose case, which provably changed from literal text (pre-B, code at 7bbc643600) to forced attachment (post-B, 81a3e0247444, proven by B's test TestPasteMultipleInlineAtPaths_AttachesEach), and on the issue's wording matching that post-B behaviour. (2) The revert febf902dc4 (2025-08-11) states no reason; a reviewer should check the GitHub issue comments/reopen comment and any revert discussion to confirm the revert was a response to #1477 (or to B breaking paste behaviour) rather than an unrelated problem with B. (3) Verify the reopen date really is 2025-08-10/11 (the link was 'found 2 days after B's merge'), since the issue's final CLOSED state has no tracked closing PR.\"}",
+ "seconds": 382.5,
+ "tokens": {
+  "input": 680981,
+  "output": 4721,
+  "reasoning": 43171
+ },
+ "n_tool_calls": 20,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': 'input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -8 81a3e0247444'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"1477\" 81a3e0247444'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 81a3e0247444'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"func (m *editorComponent) createAttachment\" -e \"func (m *editorComponent) pathExists\" -e \"func (m *editorComponent) unescapeClip"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline --all --grep \"1257\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" grep -n -e \"createAttachmentFromFile\" -e \"createAttachmentFromPath\" 7bbc643600 -- packages/tui'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 289a4d9b18'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" blame -L 757,860 7bbc643600 -- packages/tui/internal/components/chat/editor.go'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -5'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline --grep \"1477\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -25 81a3e0247444..b8c9dafa77 -- packages/tui/internal/components/chat/editor.go'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat febf902dc4'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show --stat 7216a8c86d'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -8 febf902dc4'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 7216a8c86d -- packages/tui/internal/components/chat/editor.go packages/tui/internal/tui/tui.go'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" show 81a3e0247444 -- packages/tui/internal/components/chat/editor_test.go'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline -6 febf902dc4..04b51f2610'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --all --oneline --grep \"1704\"'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/anomalyco_opencode.git\" log --oneline 81a3e0247444..febf902dc4'}"
+  }
+ ],
+ "error": null
+}

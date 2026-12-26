@@ -1,0 +1,163 @@
+{
+ "pair": "google-gemini__gemini-cli__B17422__PR22069",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.12,
+   "other_defect_in_B": 0.1,
+   "unrelated": 0.75
+  },
+  "broken_behavior": "",
+  "reason": "B (#17422, merge 77aef861fef4, 2026-01-24) changed only LocalAgentExecutor.create in packages/core/src/agents/local-executor.ts: it extracted the string-toolRef registration loop into a registerToolByName closure (identical logic), added an else branch that registers all parent tools via parentToolRegistry.getAllToolNames() when definition.toolConfig is absent, and moved agentToolRegistry.sortTools() out of the if. Verified with 'git show --stat 77aef861fef4' (only local-executor.ts + its test) and 'git show 77aef861fef4 -- packages/core/src/agents/local-executor.ts'. B did not touch tool-names.ts, agentLoader.ts, mcp-tool.ts, tool-registry.ts, or prepareToolsList.\n\nC (#22069, merge 8432bcee752b, 2026-03-12) fixes subagent MCP tool FQN handling (isValidToolName now validates mcp_server_tool instead of the deprecated server__tool format; removes the dead '__' fallback in ToolRegistry.getTool; rewrites MCP schema names to FQNs in getFunctionDeclarationsFiltered; removes asFullyQualifiedTool) and adds * / mcp_* / mcp_server_* wildcard resolution in registerToolByName plus allowWildcards in agentLoader.\n\nThe key evidence is the timeline. 'git log --oneline 77aef861fef4..8432bcee752b -- <paths>' and 'git show --no-patch --format=%h %ad %s 931e668b4 eccc200f4 b7a8f0d1f' show that every change C repairs was merged AFTER B and BEFORE C: #17574 (eccc200f4, Jan 26) enforced server prefixes for MCP tools in agent definitions; #20801 (b7a8f0d1f, Mar 2) added the asFullyQualifiedTool() upgrade inside B's closure and the FQN rewriting in getFunctionDeclarations/getAllToolNames/getAllTools ('git show b7a8f0d1f' confirms); #21425 (931e668b4, Mar 6) standardized MCP naming to the mcp_ FQN format, which is what made the pre-existing '__'-based isValidToolName (added in #15112, long before B; 'git log -S \"includes(\\\"__\\\")\"' shows 2b426c1d9 added it, C removed it) reject standard FQNs. So the broken behaviour C repairs (mcp_ FQNs rejected at config load; schema exporting stripped bare names while the registry held FQNs) was created by post-B PRs, not by B.\n\nPre-B baseline verified at 77aef861fef4: 'git grep -B5 -A60 \"export function isValidToolName\" 77aef861fef4 -- packages/core/src/tools/tool-names.ts' shows isValidToolName accepted built-ins, discovered tools, '*' only when allowWildcards, and legacy server__tool only; 'git grep isValidToolName 77aef861fef4 -- packages/core/src/agents/agentLoader.ts' shows subagent tools arrays were refined with isValidToolName(val) WITHOUT allowWildcards, so '*' and 'mcp_*' were rejected at load time both before and after B \u2014 wildcard support in subagent configs never worked, so C's wildcard code is a new feature, not a repair of anything B broke. The legacy server__tool MCP flow worked before B (DiscoveredMCPTool stored under its bare name; getTool's '__' fallback from #17054/97aac696f, Jan 21, resolved qualified references; getFunctionDeclarationsFiltered exported the bare schema name; authorization used the same bare names \u2014 internally consistent), and B changed no step of that flow: its string-ref registration logic is the same code moved into a closure, and the new else branch only fires when toolConfig is absent (previously that case yielded no tools at all \u2014 the bug B fixed). C's 'git log -S toolNamesToLoad' shows prepareToolsList's filtering predates B (introduced in #15110) and B never modified it.\n\nWhy not regression: C restores nothing that worked before B and broke with B; every defect C addresses traces to #17574/#20801/#21425 (all post-B). Why not incomplete_generalization: B's repair was specifically 'tool list omitted -> inherit all tools'; C does not extend that repair to another provider, call site or error type \u2014 wildcards attach to explicit tool lists (a different trigger that never worked before B), and the MCP validation/schema work concerns a naming standard changed after B. Why not other_defect_in_B: the MCP handling C removes/fixes inside registerToolByName (the asFullyQualifiedTool upgrade, stripped schema names) was added by #20801 six weeks after B; B's original closure had consistent bare-name behaviour that worked with the legacy format, and B's own else-branch/sortTools changes are untouched by C and were not defective at merge time (B's test only asserted registry contents). The link is coincidental: C edits the same function B created to host wildcard support, which is what the c_trace signal detected.",
+  "need_review_again": true,
+  "review_note": "The unrelated-vs-alternatives judgement rests on my git archaeology (establishing that #17574, #20801 and #21425 postdate B and that agentLoader rejected wildcards before B) rather than on any statement in C, which never mentions B. A reviewer should spot-check: (1) 'git show --no-patch 931e668b4 b7a8f0d1f eccc200f4' dates (Mar 6 / Mar 2 / Jan 26, all after B's Jan 24 merge); (2) that B's diff touches only LocalAgentExecutor.create; (3) the plausible alternate labels: incomplete_generalization if one considers C's wildcard support a generalization of B's tool-inheritance feature (I reject this because wildcards were rejected at config load before B and B's repair concerned the omitted-list case only), and other_defect_in_B if one counts C's edits inside B's registerToolByName closure as fixing B's code (I reject this because the defective MCP lines were added by #20801, not B)."
+ },
+ "final_text": "## Analysis summary\n\n**What B did** (verified via `git show 77aef861fef4`): B's entire non-test change is confined to `LocalAgentExecutor.create` in `local-executor.ts` \u2014 it extracted the string-toolRef registration loop into a `registerToolByName` closure (logic byte-identical), added an `else` branch registering all parent tools when `definition.toolConfig` is absent, and moved `sortTools()` out of the `if`. B did **not** touch `tool-names.ts`, `agentLoader.ts`, `mcp-tool.ts`, `tool-registry.ts`, or `prepareToolsList`.\n\n**What C does**: fixes subagent handling of standard `mcp_server_tool` FQNs (validation in `isValidToolName`, dead `__` fallback in `getTool`, schema-name rewriting in `getFunctionDeclarationsFiltered`, removing `asFullyQualifiedTool`), and adds `*`/`mcp_*`/`mcp_server_*` wildcard support.\n\n**Timeline evidence** (the decisive fact): every MCP-naming change C repairs was merged *after* B and *before* C:\n- `eccc200f4` (#17574, Jan 26): enforce server prefixes for MCP tools in agent definitions\n- `b7a8f0d1f` (#20801, Mar 2): added the `asFullyQualifiedTool()` upgrade inside B's closure and FQN rewriting in `getFunctionDeclarations`/`getAllToolNames`\n- `931e668b4` (#21425, Mar 6): standardized MCP naming to `mcp_` FQN, which made the pre-existing `__`-based `isValidToolName` (from #15112, pre-B) reject standard FQNs\n\n**Pre-B baseline** (verified at `77aef861fef4`): `isValidToolName` accepted only built-ins, discovered tools, policy `*` (only with `allowWildcards`), and legacy `server__tool`; `agentLoader` validated subagent `tools` **without** `allowWildcards`, so `*`/`mcp_*` were rejected at load time both before and after B \u2014 wildcards never worked in subagent configs, so C's wildcard support is a new feature, not a repair. The legacy `server__tool` MCP flow worked before B (via #17054's `getTool` fallback, bare-name schema export, consistent bare-name authorization) and B changed no step of that flow.\n\nTherefore C repairs breakage created by post-B PRs (#21425/#20801/#17574), not by B; nothing that worked before B is restored by C, and C does not extend B's \"omitted tool list \u2192 all tools\" repair to any other situation. The link is coincidental code overlap (C edits the helper function B happened to create), which is what the `c_trace` signal picked up.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.12, \"other_defect_in_B\": 0.1, \"unrelated\": 0.75}, \"broken_behavior\": \"\", \"reason\": \"B (#17422, merge 77aef861fef4, 2026-01-24) changed only LocalAgentExecutor.create in packages/core/src/agents/local-executor.ts: it extracted the string-toolRef registration loop into a registerToolByName closure (identical logic), added an else branch that registers all parent tools via parentToolRegistry.getAllToolNames() when definition.toolConfig is absent, and moved agentToolRegistry.sortTools() out of the if. Verified with 'git show --stat 77aef861fef4' (only local-executor.ts + its test) and 'git show 77aef861fef4 -- packages/core/src/agents/local-executor.ts'. B did not touch tool-names.ts, agentLoader.ts, mcp-tool.ts, tool-registry.ts, or prepareToolsList.\\n\\nC (#22069, merge 8432bcee752b, 2026-03-12) fixes subagent MCP tool FQN handling (isValidToolName now validates mcp_server_tool instead of the deprecated server__tool format; removes the dead '__' fallback in ToolRegistry.getTool; rewrites MCP schema names to FQNs in getFunctionDeclarationsFiltered; removes asFullyQualifiedTool) and adds * / mcp_* / mcp_server_* wildcard resolution in registerToolByName plus allowWildcards in agentLoader.\\n\\nThe key evidence is the timeline. 'git log --oneline 77aef861fef4..8432bcee752b -- <paths>' and 'git show --no-patch --format=%h %ad %s 931e668b4 eccc200f4 b7a8f0d1f' show that every change C repairs was merged AFTER B and BEFORE C: #17574 (eccc200f4, Jan 26) enforced server prefixes for MCP tools in agent definitions; #20801 (b7a8f0d1f, Mar 2) added the asFullyQualifiedTool() upgrade inside B's closure and the FQN rewriting in getFunctionDeclarations/getAllToolNames/getAllTools ('git show b7a8f0d1f' confirms); #21425 (931e668b4, Mar 6) standardized MCP naming to the mcp_ FQN format, which is what made the pre-existing '__'-based isValidToolName (added in #15112, long before B; 'git log -S \\\"includes(\\\\\\\"__\\\\\\\")\\\"' shows 2b426c1d9 added it, C removed it) reject standard FQNs. So the broken behaviour C repairs (mcp_ FQNs rejected at config load; schema exporting stripped bare names while the registry held FQNs) was created by post-B PRs, not by B.\\n\\nPre-B baseline verified at 77aef861fef4: 'git grep -B5 -A60 \\\"export function isValidToolName\\\" 77aef861fef4 -- packages/core/src/tools/tool-names.ts' shows isValidToolName accepted built-ins, discovered tools, '*' only when allowWildcards, and legacy server__tool only; 'git grep isValidToolName 77aef861fef4 -- packages/core/src/agents/agentLoader.ts' shows subagent tools arrays were refined with isValidToolName(val) WITHOUT allowWildcards, so '*' and 'mcp_*' were rejected at load time both before and after B \u2014 wildcard support in subagent configs never worked, so C's wildcard code is a new feature, not a repair of anything B broke. The legacy server__tool MCP flow worked before B (DiscoveredMCPTool stored under its bare name; getTool's '__' fallback from #17054/97aac696f, Jan 21, resolved qualified references; getFunctionDeclarationsFiltered exported the bare schema name; authorization used the same bare names \u2014 internally consistent), and B changed no step of that flow: its string-ref registration logic is the same code moved into a closure, and the new else branch only fires when toolConfig is absent (previously that case yielded no tools at all \u2014 the bug B fixed). C's 'git log -S toolNamesToLoad' shows prepareToolsList's filtering predates B (introduced in #15110) and B never modified it.\\n\\nWhy not regression: C restores nothing that worked before B and broke with B; every defect C addresses traces to #17574/#20801/#21425 (all post-B). Why not incomplete_generalization: B's repair was specifically 'tool list omitted -> inherit all tools'; C does not extend that repair to another provider, call site or error type \u2014 wildcards attach to explicit tool lists (a different trigger that never worked before B), and the MCP validation/schema work concerns a naming standard changed after B. Why not other_defect_in_B: the MCP handling C removes/fixes inside registerToolByName (the asFullyQualifiedTool upgrade, stripped schema names) was added by #20801 six weeks after B; B's original closure had consistent bare-name behaviour that worked with the legacy format, and B's own else-branch/sortTools changes are untouched by C and were not defective at merge time (B's test only asserted registry contents). The link is coincidental: C edits the same function B created to host wildcard support, which is what the c_trace signal detected.\", \"need_review_again\": true, \"review_note\": \"The unrelated-vs-alternatives judgement rests on my git archaeology (establishing that #17574, #20801 and #21425 postdate B and that agentLoader rejected wildcards before B) rather than on any statement in C, which never mentions B. A reviewer should spot-check: (1) 'git show --no-patch 931e668b4 b7a8f0d1f eccc200f4' dates (Mar 6 / Mar 2 / Jan 26, all after B's Jan 24 merge); (2) that B's diff touches only LocalAgentExecutor.create; (3) the plausible alternate labels: incomplete_generalization if one considers C's wildcard support a generalization of B's tool-inheritance feature (I reject this because wildcards were rejected at config load before B and B's repair concerned the omitted-list case only), and other_defect_in_B if one counts C's edits inside B's registerToolByName closure as fixing B's code (I reject this because the defective MCP lines were added by #20801, not B).\"}",
+ "seconds": 258.7,
+ "tokens": {
+  "input": 938911,
+  "output": 4904,
+  "reasoning": 26147
+ },
+ "n_tool_calls": 27,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B17422__PR22069/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 77aef861fef4'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline 77aef861fef4..8432bcee752b -- packages/core/src/agents/local-executor.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show b7a8f0d1f --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -S getFunctionDeclarationsFiltered 8432bcee752b -- packages/core/src/tools/tool-registry.ts packages/core/src/agents/loc"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show b7a8f0d1f -- packages/core/src/agents/local-executor.ts packages/core/src/tools/tool-registry.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 77aef861fef4 -- packages/core/src/agents/local-executor.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"prepareToolsList\" -e \"getFunctionDeclarations\" 8432bcee752b -- packages/core/src/agents/local-executor.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 8432bcee752b:packages/core/src/agents/local-executor.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -A 30 \"private prepareToolsList\" 77aef861fef4 -- packages/core/src/agents/local-executor.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"toolConfig\" 77aef861fef4 -- packages/core/src/agents/agentLoader.ts packages/core/src/agents/types.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -B 10 -A 10 \"toolConfig: markdown.tools\" 77aef861fef4 -- packages/core/src/agents/agentLoader.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 77aef861fef4 -- packages/core/src/agents/local-executor.test.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -S toolNamesToLoad 8432bcee752b -- packages/core/src/agents/local-executor.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -S \"includes(\\'__\\')\" 8432bcee752b -- packages/core/src/tools/tool-names.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"MCP_TOOL_PREFIX\" -e \"MCP_QUALIFIED_NAME_SEPARATOR\" -e \"isMcpToolName\" 8432bcee752b -- packages/core/src/tools/mcp-tool.ts'"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -S MCP_TOOL_PREFIX 8432bcee752b -- packages/core/src/tools/mcp-tool.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --no-patch --format=\"%h %ad %s\" 931e668b4 eccc200f4 b7a8f0d1f'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline 77aef861fef4..8432bcee752b -- packages/core/src/tools/tool-names.ts packages/core/src/agents/agentLoader.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -B 5 -A 60 \"export function isValidToolName\" 77aef861fef4 -- packages/core/src/tools/tool-names.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"getFullyQualifiedName\" -e \"this.name\" -e \"super(\" 77aef861fef4 -- packages/core/src/tools/mcp-tool.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -S \"t.getFullyQualifiedName() === name\" 8432bcee752b -- packages/core/src/tools/tool-registry.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -B 8 -A 25 \"getFullyQualifiedName(): string\" 77aef861fef4 -- packages/core/src/tools/mcp-tool.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --no-patch --format=\"%h %ad %s\" 97aac696f'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -B 6 -A 8 \"isValidToolName\" 77aef861fef4 -- packages/core/src/agents/agentLoader.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -B 30 \"getFullyQualifiedPrefix\" 77aef861fef4 -- packages/core/src/tools/mcp-tool.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline --ancestry-path 77aef861fef4..8432bcee752b -- packages/core/src/tools/mcp-tool.ts packages/core/src/tools/tool-registry."
+  }
+ ],
+ "error": null
+}

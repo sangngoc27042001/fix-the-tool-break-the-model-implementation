@@ -1,0 +1,83 @@
+{
+ "pair": "OpenHands__OpenHands__B13909__PR15034",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.02,
+   "incomplete_generalization": 0.04,
+   "other_defect_in_B": 0.04,
+   "unrelated": 0.9
+  },
+  "broken_behavior": "",
+  "reason": "B (#13909, merge 0eafa9fd15ee) was a Jira Cloud change: it added V1 conversation support (jira_view.py, new jira_v1_callback_processor.py), changed label parsing in jira_payload.py, replaced the inline {'body': markdown_to_jira_markup(message)} from A with a new helper format_jira_comment_body() in jira_manager.py, and refactored infer_repo_from_message in enterprise/integrations/utils.py. I verified with 'git diff 0eafa9fd15ee^1 0eafa9fd15ee -- enterprise/integrations/utils.py' that B's only change inside infer_repo_from_message was replacing 'matches: list[str]' / matches.append(...) with 'matches: dict[str, bool]' / matches[...] = True and returning list(matches) \u2014 same insertion order, same membership checks, same regex patterns: behavior-preserving. B also appended the new function format_jira_comment_body at the end of the file and did not touch markdown_to_jira_markup or any pattern.\n\nC (#15034, merge 9a16d2750388) fixes Jira Data Center repo-mention and picker-mention resolution (customer tickets FDE-86, FDE-84). Its behavioral changes are in code that did not exist at B's merge or that B never touched:\n1) infer_repo_from_message: C widens the right boundary of bitbucket_dc_scm_pattern and direct_pattern and adds a _clean() helper. 'git grep -n -e bitbucket -e direct_pattern 0eafa9fd15ee^1 -- enterprise/integrations/utils.py' shows the pre-B function had NO Bitbucket DC patterns at all (git_url_pattern only matched github.com|gitlab.com|bitbucket.org), and the direct_pattern right boundary was already '(?=\\s|$|}}|[\\]\\)\\'\",.:`])' \u2014 identical to C's old side, unchanged by B. 'git log -S bitbucket_dc_scm_pattern' shows those patterns were added after B by 448873519a (#14520, 'Get Jira Data Center Resolver working in OHE'). So C's failing forms (e.g. 'Is this merged into PF/meta-fnos-pf?' with trailing '?', clone URLs ending '.git?', wiki-wrapped '[url]') never worked before B: '?' was not a valid boundary and no DC URL pattern existed.\n2) jira_dc_manager.py picker mentions: 'git log -S _comment_addresses_openhands' shows this function was added after B by e2a05a9d41 (#15001, 'feat(jira-dc): ... picker mentions'). C reworks that post-B feature's matching for FDE-84. B's file list (git show --stat 0eafa9fd15ee) confirms B never touched jira_dc_manager.py, jira_dc_view.py, or openhands/app_server/integrations/provider.py.\n3) markdown_to_jira_markup code-language fallback: 'git show 0eafa9fd15ee^1:enterprise/integrations/utils.py' shows the code-block regex r'```(\\w+)\\n(.*?)\\n```' -> '{code:\\1}...' is byte-identical to C's old side; B did not change this function, so the '{code:text}' warning defect predates both A and B.\n4) The hardcoded 'openhands' trigger C replaces with OH_LABEL is in jira_dc_manager.py (untouched by B), and C itself states 'No behavior change where the macro is openhands'.\n\nThe [c_trace] link fired only because C's diff edits the 'matches[f'{owner}/{repo}'] = True' lines B wrote in its behavior-preserving list-to-dict refactor; C's actual behavioral fixes target functionality introduced by later PRs (#14520, #15001) or pre-existing never-working boundaries. Regression is rejected: no behaviour that worked before B is shown broken by B (B's refactor is semantically identical and the failure forms never worked pre-B). incomplete_generalization is rejected: C does not extend any of B's fixes (V1 support, label-split parsing, format helper) to new situations; it addresses a different integration's resolution logic. other_defect_in_B is rejected: the code C repairs was not added or changed by B (the .git-stripping C generalizes via _clean() predates B verbatim; the picker-mention code is post-B #15001).",
+  "need_review_again": true,
+  "review_note": "The 'unrelated' label rests on my own git-history analysis (C's description never mentions B and attributes the failures vaguely to 'after upgrading'), not on a statement in C. A reviewer should spot-check four facts: (1) 'git diff 0eafa9fd15ee^1 0eafa9fd15ee -- enterprise/integrations/utils.py' shows B's infer_repo_from_message change is a behavior-preserving list-to-dict refactor; (2) 'git log -S bitbucket_dc_scm_pattern 9a16d2750388 -- enterprise/integrations/utils.py' shows the DC patterns C fixes were added post-B by #14520; (3) 'git log -S _comment_addresses_openhands ...' shows the picker-mention code C reworks was added post-B by #15001; (4) 'git show --stat 0eafa9fd15ee' confirms B touched no jira_dc files. The main residual judgement is unrelated vs incomplete_generalization: one could squint at C as 'extending' B's utils.py code, but B made no repo-inference fix to extend."
+ },
+ "final_text": "I now have complete evidence. Let me summarize my findings:\n\n**What B (#13909) changed:**\n- `jira_manager.py`, `jira_payload.py`, `jira_view.py`, new `jira_v1_callback_processor.py`, `routes/integration/jira.py` \u2014 all Jira **Cloud** code (V1 conversation support, label-parsing split, `format_jira_comment_body` helper).\n- `utils.py`: a **behavior-preserving refactor** of `infer_repo_from_message` (list \u2192 ordered dict for `matches`, identical iteration/membership semantics) plus a new `format_jira_comment_body()` function. It did **not** touch any regex pattern or `markdown_to_jira_markup`.\n- B did **not** touch `jira_dc_manager.py`, `jira_dc_view.py`, or `provider.py` at all (verified via `git show --stat`).\n\n**What C (#15034) fixes, and when that code appeared:**\n- Bitbucket DC repo patterns (`bitbucket_dc_scm_pattern` etc.) \u2014 introduced **after B** by `448873519a` (#14520), verified with `git log -S`. Before B, `git_url_pattern` only matched github.com/gitlab.com/bitbucket.org and no DC patterns existed at all.\n- Picker-mention matching (`_comment_addresses_openhands`) \u2014 introduced **after B** by `e2a05a9d41` (#15001), verified with `git log -S`.\n- The `direct_pattern` right boundary that C widens (`?`, `!`, `;`, `|`) predates B and was not changed by B; the failing forms (`PF/meta-fnos-pf?`, `.git?` clone URLs, `[url]`-wrapped URLs) never matched pre-B either.\n- The `markdown_to_jira_markup` `{code:text}` defect \u2014 the function is byte-identical pre-B and pre-C on that code-block regex; B never changed it. C fixes a long-standing defect.\n- Hardcoded `'openhands'` trigger in `jira_dc_manager.py` \u2014 file B never touched; C itself says \"No behavior change where the macro is `openhands`\".\n\nThe only textual overlap with B is that C edits the `matches[f'{owner}/{repo}'] = True` lines B wrote in its refactor \u2014 a coincidental trace link, not a behavioral connection. Nothing that worked before B is broken by B.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.02, \"incomplete_generalization\": 0.04, \"other_defect_in_B\": 0.04, \"unrelated\": 0.9}, \"broken_behavior\": \"\", \"reason\": \"B (#13909, merge 0eafa9fd15ee) was a Jira Cloud change: it added V1 conversation support (jira_view.py, new jira_v1_callback_processor.py), changed label parsing in jira_payload.py, replaced the inline {'body': markdown_to_jira_markup(message)} from A with a new helper format_jira_comment_body() in jira_manager.py, and refactored infer_repo_from_message in enterprise/integrations/utils.py. I verified with 'git diff 0eafa9fd15ee^1 0eafa9fd15ee -- enterprise/integrations/utils.py' that B's only change inside infer_repo_from_message was replacing 'matches: list[str]' / matches.append(...) with 'matches: dict[str, bool]' / matches[...] = True and returning list(matches) \u2014 same insertion order, same membership checks, same regex patterns: behavior-preserving. B also appended the new function format_jira_comment_body at the end of the file and did not touch markdown_to_jira_markup or any pattern.\\n\\nC (#15034, merge 9a16d2750388) fixes Jira Data Center repo-mention and picker-mention resolution (customer tickets FDE-86, FDE-84). Its behavioral changes are in code that did not exist at B's merge or that B never touched:\\n1) infer_repo_from_message: C widens the right boundary of bitbucket_dc_scm_pattern and direct_pattern and adds a _clean() helper. 'git grep -n -e bitbucket -e direct_pattern 0eafa9fd15ee^1 -- enterprise/integrations/utils.py' shows the pre-B function had NO Bitbucket DC patterns at all (git_url_pattern only matched github.com|gitlab.com|bitbucket.org), and the direct_pattern right boundary was already '(?=\\\\s|$|}}|[\\\\]\\\\)\\\\'\\\",.:`])' \u2014 identical to C's old side, unchanged by B. 'git log -S bitbucket_dc_scm_pattern' shows those patterns were added after B by 448873519a (#14520, 'Get Jira Data Center Resolver working in OHE'). So C's failing forms (e.g. 'Is this merged into PF/meta-fnos-pf?' with trailing '?', clone URLs ending '.git?', wiki-wrapped '[url]') never worked before B: '?' was not a valid boundary and no DC URL pattern existed.\\n2) jira_dc_manager.py picker mentions: 'git log -S _comment_addresses_openhands' shows this function was added after B by e2a05a9d41 (#15001, 'feat(jira-dc): ... picker mentions'). C reworks that post-B feature's matching for FDE-84. B's file list (git show --stat 0eafa9fd15ee) confirms B never touched jira_dc_manager.py, jira_dc_view.py, or openhands/app_server/integrations/provider.py.\\n3) markdown_to_jira_markup code-language fallback: 'git show 0eafa9fd15ee^1:enterprise/integrations/utils.py' shows the code-block regex r'```(\\\\w+)\\\\n(.*?)\\\\n```' -> '{code:\\\\1}...' is byte-identical to C's old side; B did not change this function, so the '{code:text}' warning defect predates both A and B.\\n4) The hardcoded 'openhands' trigger C replaces with OH_LABEL is in jira_dc_manager.py (untouched by B), and C itself states 'No behavior change where the macro is openhands'.\\n\\nThe [c_trace] link fired only because C's diff edits the 'matches[f'{owner}/{repo}'] = True' lines B wrote in its behavior-preserving list-to-dict refactor; C's actual behavioral fixes target functionality introduced by later PRs (#14520, #15001) or pre-existing never-working boundaries. Regression is rejected: no behaviour that worked before B is shown broken by B (B's refactor is semantically identical and the failure forms never worked pre-B). incomplete_generalization is rejected: C does not extend any of B's fixes (V1 support, label-split parsing, format helper) to new situations; it addresses a different integration's resolution logic. other_defect_in_B is rejected: the code C repairs was not added or changed by B (the .git-stripping C generalizes via _clean() predates B verbatim; the picker-mention code is post-B #15001).\", \"need_review_again\": true, \"review_note\": \"The 'unrelated' label rests on my own git-history analysis (C's description never mentions B and attributes the failures vaguely to 'after upgrading'), not on a statement in C. A reviewer should spot-check four facts: (1) 'git diff 0eafa9fd15ee^1 0eafa9fd15ee -- enterprise/integrations/utils.py' shows B's infer_repo_from_message change is a behavior-preserving list-to-dict refactor; (2) 'git log -S bitbucket_dc_scm_pattern 9a16d2750388 -- enterprise/integrations/utils.py' shows the DC patterns C fixes were added post-B by #14520; (3) 'git log -S _comment_addresses_openhands ...' shows the picker-mention code C reworks was added post-B by #15001; (4) 'git show --stat 0eafa9fd15ee' confirms B touched no jira_dc files. The main residual judgement is unrelated vs incomplete_generalization: one could squint at C as 'extending' B's utils.py code, but B made no repo-inference fix to extend.\"}",
+ "seconds": 120.8,
+ "tokens": {
+  "input": 305955,
+  "output": 3028,
+  "reasoning": 22348
+ },
+ "n_tool_calls": 11,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B13909__PR15034/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B13909__PR15034/input.md', 'offset': 1293}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log -n 8 --oneline 9a16d2750388'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat 0eafa9fd15ee'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" diff 0eafa9fd15ee^1 0eafa9fd15ee -- enterprise/integrations/utils.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log -n 12 --oneline 9a16d2750388 -- enterprise/integrations/jira_dc/jira_dc_manager.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log -n 12 --oneline 9a16d2750388 -- enterprise/integrations/utils.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e \"bitbucket\" -e \"direct_pattern\" 0eafa9fd15ee^1 -- enterprise/integrations/utils.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -S \"bitbucket_dc_scm_pattern\" 9a16d2750388 -- enterprise/integrations/utils.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -S \"_comment_addresses_openhands\" 9a16d2750388 -- enterprise/integrations/jira_dc/jira_dc_manager.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 0eafa9fd15ee^1:enterprise/integrations/utils.py'}"
+  }
+ ],
+ "error": null
+}

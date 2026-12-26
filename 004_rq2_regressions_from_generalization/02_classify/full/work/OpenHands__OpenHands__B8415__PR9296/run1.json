@@ -1,0 +1,78 @@
+{
+ "pair": "OpenHands__OpenHands__B8415__PR9296",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.02,
+   "incomplete_generalization": 0.02,
+   "other_defect_in_B": 0.16,
+   "unrelated": 0.8
+  },
+  "broken_behavior": "",
+  "reason": "B (PR #8415, merge 90aab29bc0aa, 2025-05-10) generalized A's (PR #7140) workaround in LLM.init_model_info() in openhands/llm/llm.py. Verified via `git show 90aab29bc0aa -- openhands/llm/llm.py`: B's only behavior change is replacing A's condition `if 'claude-3-7-sonnet' in self.config.model:` with `if any(model in self.config.model for model in ['claude-3-7-sonnet', 'claude-3.7-sonnet']):` so that models whose name contains either pattern get `self.config.max_output_tokens = 64000` when it is unset (litellm had set the max to 128k, which requires a beta header). The merge also touched frontend/src/i18n/declaration.ts (frontend noise). The surrounding default-setting block (`max_output_tokens = 4096` fallback, then override from model_info['max_output_tokens'] / model_info['max_tokens']) is visible in the input's before-B code (G-) and predates both A and B; `git log --oneline -S \"Safe default for any potentially viable model\" 1e33624951bd -- openhands/llm/llm.py` traces its introduction to b4408b41c9 (PR #3925, '(feat) LLM class: add safety_settings for Gemini; improve max_output_tokens defaulting').\n\nC (PR #9296, merge 1e33624951bd, 2025-06-23, 44 days after B) 'Simplifies max_output_tokens handling'. Verified via `git show --stat 1e33624951bd` (only openhands/llm/llm.py and tests/unit/test_llm.py changed, despite the PR body's claims about async_llm.py/streaming_llm.py) and `git show 1e33624951bd -- openhands/llm/llm.py`: C deletes the entire `if self.config.max_output_tokens is None:` default block \u2014 the 4096 fallback, the model_info overrides, and A/B's claude-3.7 64000 hardcode \u2014 so max_output_tokens stays None; tests were updated to expect None. Note the merged code still unconditionally includes 'max_completion_tokens': self.config.max_output_tokens in the kwargs partial (llm.py ~line 164; only a blank line was added there); the body's claimed 'conditional parameter inclusion' never landed (async_llm.py:32 and streaming_llm.py:26 still pass max_tokens unconditionally at that commit, per `git grep -n -e max_completion_tokens -e max_output_tokens -e max_tokens 1e33624951bd -- openhands/llm/`).\n\nC fixes issue #9227: '[Bug]: Context length is hit when asking simple question: what day is today?' \u2014 a local OpenHands user on Sambanova DeepSeek-V3-0324 (32,768-token context) gets 'litellm.BadRequestError: SambanovaException - The maximum context length of DeepSeek-V3-0324 is 32768. However, answering your request will take 39732 tokens. Please reduce the length of the messages or the specified max_completion_tokens value.'\n\nWhy not regression: the overflow is caused by OpenHands always sending a max_completion_tokens (the 4096 fallback or a model_info value) which, added to the prompt, exceeds the small context. That logic existed identically before and after B. B's condition fires only for model names containing 'claude-3-7-sonnet' or 'claude-3.7-sonnet'; neither is a substring of a Sambanova DeepSeek-V3-0324 model string, so B's change cannot have altered the behavior of the model in #9227. The #9227 behavior did not work before B either (same code path, same result), so no behavior that worked before B is broken by B. `git log --oneline 90aab29bc0aa..1e33624951bd -- openhands/llm/llm.py` shows the 8 intermediate commits (#8426, #8463, #8480, #8610, #8642, #8712, #9012, #9261) also did not touch the max_output_tokens default.\n\nWhy not other_defect_in_B: the defect C repairs is not in code B added or changed. B's lines (the any(...) pattern condition) work as intended for their target \u2014 matching dotted claude-3.7-sonnet names, fixing #8413 \u2014 and C does not repair any defect in them; C removes them only as part of a blanket simplification that also removes A's original hardcode and the whole defaulting approach. The defect-causing lines (4096 default, model_info overrides) come from #3925, not B. Counterfactual test: had B never been merged, #9227 would still have occurred and C's fix would still have been needed (its diff would differ only in the removed condition line). The label's examples (a bug in a brand-new path; B's own repair failing for its targeted situations) do not apply.\n\nWhy not incomplete_generalization: C does not extend B's repair to more situations; it removes it entirely.\n\nWhy unrelated: C is a refactor/simplification of the max_output_tokens handling that fixes an old defect unrelated to B's change; the code overlap exists only because C deletes the whole block B generalized. C is also not a plain revert of B (it states a reason and removes A's original line too, rather than restoring B's pre-change state).",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I've gathered enough evidence. Let me summarize what I verified before giving the label.\n\n**Verification steps (read-only git on the clone):**\n\n1. `git show --stat 90aab29bc0aa` (B) \u2014 only `openhands/llm/llm.py` (5 lines) + a frontend i18n file.\n2. `git show 90aab29bc0aa -- openhands/llm/llm.py` \u2014 B's only behavior change: `if 'claude-3-7-sonnet' in self.config.model:` \u2192 `if any(model in self.config.model for model in ['claude-3-7-sonnet', 'claude-3.7-sonnet']):`, forcing `max_output_tokens = 64000` for those claude name patterns when unset.\n3. `git show --stat 1e33624951bd` (C) \u2014 only `llm.py` + `tests/unit/test_llm.py` (the body's claims about `async_llm.py`/`streaming_llm.py` are not in the merge).\n4. `git show 1e33624951bd -- openhands/llm/llm.py` and the full file at that commit \u2014 C deletes the entire `if self.config.max_output_tokens is None:` default block (4096 fallback + `model_info` overrides + A/B's 64000 hardcode). The `kwargs` still unconditionally include `'max_completion_tokens': self.config.max_output_tokens` (now possibly `None`); no conditional-inclusion logic actually landed.\n5. `git log --oneline -S \"Safe default for any potentially viable model\" ...` \u2014 the default logic was introduced by `b4408b41c9` (PR #3925), long before A and B.\n6. `git log --oneline 90aab29bc0aa..1e33624951bd -- openhands/llm/llm.py` \u2014 none of the 8 intermediate commits touched the `max_output_tokens` default.\n\n**Analysis:** C fixes #9227 (Sambanova `DeepSeek-V3-0324`, 32k context: \"answering your request will take 39732 tokens ... reduce ... max_completion_tokens\"). That overflow is caused by the pre-existing default logic (always sending a `max_completion_tokens`), which existed identically before and after B. B's condition only fires for model names containing `claude-3-7-sonnet`/`claude-3.7-sonnet` \u2014 neither is a substring of a Sambanova DeepSeek model string, so B cannot have changed that model's behavior. The bug never worked before B either, and C's fix would have been needed even without B (counterfactual test). C deletes B's lines only as part of a blanket simplification that also removes A's original hardcode \u2014 not a repair of anything B caused.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.02, \"incomplete_generalization\": 0.02, \"other_defect_in_B\": 0.16, \"unrelated\": 0.80}, \"broken_behavior\": \"\", \"reason\": \"B (PR #8415, merge 90aab29bc0aa, 2025-05-10) generalized A's (PR #7140) workaround in LLM.init_model_info() in openhands/llm/llm.py. Verified via `git show 90aab29bc0aa -- openhands/llm/llm.py`: B's only behavior change is replacing A's condition `if 'claude-3-7-sonnet' in self.config.model:` with `if any(model in self.config.model for model in ['claude-3-7-sonnet', 'claude-3.7-sonnet']):` so that models whose name contains either pattern get `self.config.max_output_tokens = 64000` when it is unset (litellm had set the max to 128k, which requires a beta header). The merge also touched frontend/src/i18n/declaration.ts (frontend noise). The surrounding default-setting block (`max_output_tokens = 4096` fallback, then override from model_info['max_output_tokens'] / model_info['max_tokens']) is visible in the input's before-B code (G-) and predates both A and B; `git log --oneline -S \\\"Safe default for any potentially viable model\\\" 1e33624951bd -- openhands/llm/llm.py` traces its introduction to b4408b41c9 (PR #3925, '(feat) LLM class: add safety_settings for Gemini; improve max_output_tokens defaulting').\\n\\nC (PR #9296, merge 1e33624951bd, 2025-06-23, 44 days after B) 'Simplifies max_output_tokens handling'. Verified via `git show --stat 1e33624951bd` (only openhands/llm/llm.py and tests/unit/test_llm.py changed, despite the PR body's claims about async_llm.py/streaming_llm.py) and `git show 1e33624951bd -- openhands/llm/llm.py`: C deletes the entire `if self.config.max_output_tokens is None:` default block \u2014 the 4096 fallback, the model_info overrides, and A/B's claude-3.7 64000 hardcode \u2014 so max_output_tokens stays None; tests were updated to expect None. Note the merged code still unconditionally includes 'max_completion_tokens': self.config.max_output_tokens in the kwargs partial (llm.py ~line 164; only a blank line was added there); the body's claimed 'conditional parameter inclusion' never landed (async_llm.py:32 and streaming_llm.py:26 still pass max_tokens unconditionally at that commit, per `git grep -n -e max_completion_tokens -e max_output_tokens -e max_tokens 1e33624951bd -- openhands/llm/`).\\n\\nC fixes issue #9227: '[Bug]: Context length is hit when asking simple question: what day is today?' \u2014 a local OpenHands user on Sambanova DeepSeek-V3-0324 (32,768-token context) gets 'litellm.BadRequestError: SambanovaException - The maximum context length of DeepSeek-V3-0324 is 32768. However, answering your request will take 39732 tokens. Please reduce the length of the messages or the specified max_completion_tokens value.'\\n\\nWhy not regression: the overflow is caused by OpenHands always sending a max_completion_tokens (the 4096 fallback or a model_info value) which, added to the prompt, exceeds the small context. That logic existed identically before and after B. B's condition fires only for model names containing 'claude-3-7-sonnet' or 'claude-3.7-sonnet'; neither is a substring of a Sambanova DeepSeek-V3-0324 model string, so B's change cannot have altered the behavior of the model in #9227. The #9227 behavior did not work before B either (same code path, same result), so no behavior that worked before B is broken by B. `git log --oneline 90aab29bc0aa..1e33624951bd -- openhands/llm/llm.py` shows the 8 intermediate commits (#8426, #8463, #8480, #8610, #8642, #8712, #9012, #9261) also did not touch the max_output_tokens default.\\n\\nWhy not other_defect_in_B: the defect C repairs is not in code B added or changed. B's lines (the any(...) pattern condition) work as intended for their target \u2014 matching dotted claude-3.7-sonnet names, fixing #8413 \u2014 and C does not repair any defect in them; C removes them only as part of a blanket simplification that also removes A's original hardcode and the whole defaulting approach. The defect-causing lines (4096 default, model_info overrides) come from #3925, not B. Counterfactual test: had B never been merged, #9227 would still have occurred and C's fix would still have been needed (its diff would differ only in the removed condition line). The label's examples (a bug in a brand-new path; B's own repair failing for its targeted situations) do not apply.\\n\\nWhy not incomplete_generalization: C does not extend B's repair to more situations; it removes it entirely.\\n\\nWhy unrelated: C is a refactor/simplification of the max_output_tokens handling that fixes an old defect unrelated to B's change; the code overlap exists only because C deletes the whole block B generalized. C is also not a plain revert of B (it states a reason and removes A's original line too, rather than restoring B's pre-change state).\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 277.7,
+ "tokens": {
+  "input": 183950,
+  "output": 2971,
+  "reasoning": 30021
+ },
+ "n_tool_calls": 10,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/OpenHands__OpenHands__B8415__PR9296/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat 90aab29bc0aa'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show --stat 1e33624951bd'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 90aab29bc0aa -- openhands/llm/llm.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 1e33624951bd -- openhands/llm/llm.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" grep -n -e max_completion_tokens -e max_output_tokens -e max_tokens 1e33624951bd -- openhands/llm/'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 1e33624951bd -- tests/unit/test_llm.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" show 1e33624951bd:openhands/llm/llm.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline 90aab29bc0aa..1e33624951bd -- openhands/llm/llm.py'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/OpenHands_OpenHands.git\" log --oneline -S \"Safe default for any potentially viable model\" 1e33624951bd -- openhands/llm/llm.py'}"
+  }
+ ],
+ "error": null
+}

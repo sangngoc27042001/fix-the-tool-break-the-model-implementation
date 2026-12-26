@@ -1,0 +1,93 @@
+{
+ "pair": "QwenLM__qwen-code__B7651__PR13521",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "incomplete_generalization",
+  "p": {
+   "regression": 0.08,
+   "incomplete_generalization": 0.55,
+   "other_defect_in_B": 0.1,
+   "unrelated": 0.27
+  },
+  "broken_behavior": "",
+  "reason": "B (#7651, merge de1c31772442, 2026-07-25) generalized A (#5073): it split the volatile managed auto-memory section (instructions + MEMORY.md indexes) out of the userMemory blob (MemoryManager.appendToUserMemory -> buildAutoMemoryPrompt; prompt.ts lost appendManagedAutoMemoryToUserMemory), stored it as Config.autoMemoryPrompt, appended it last at every assembly site (client.ts x2, agent-core.ts via buildSystemPromptSuffix, ArenaManager), and extended A's context-size warning, /context accounting and /memory show to cover both layers. B's commit message states the pre-B problem it addressed: the section 'was pre-concatenated into the middle of the userMemory blob \u2014 ahead of appendSystemPrompt and git status... Every save therefore invalidated the prompt-cache prefix from the middle of the system prompt.' C (#13521, merge a044cc097109, 2026-10-09) fixes #11550: the indexes are still embedded in the system instruction, so every memory refresh changes an early request prefix, and the first save switched condensed guidance to full guidance. C splits B's volatile layer into a stable index-free policy (kept in the system instruction via getAutoMemoryPrompt) and a volatile catalog (new getAutoMemoryContext + buildAutoMemoryIndexContext) appended at each request tail and never persisted (appendAutoMemoryContext in llm-chat.ts, client.generateContent, summaryCommand, codex/ACP executors), removes the condensed path (always full policy, a disclosed tradeoff: 'Using the full policy for an empty corpus increases startup input'), and adds the catalog term to the warning, /context row and memory display. WHY NOT REGRESSION: the behaviour C repairs existed both before and after B. B's own commit message documents the pre-B prefix invalidation, and B strictly improved it (moved the volatile section from the middle to the end of the system prompt); C goes further (out of the system prompt entirely). The condensed->full switch C removes was introduced by #6104 (commit 230f4af276, 'fix: lazy-load memory prompt when indexes are empty', dated 2026-07-02, before B) \u2014 verified with `git log --all -S CONDENSED_WHEN_TO_ACCESS_SECTION -- packages/core/src/memory/prompt.ts` and `git show --no-patch 230f4af276`. B updated every consumer it split (warning, /context, /memory show, Arena, remember agent, all assembly sites), so no consumer lost a step that worked pre-B; C's diff against getWarnings/contextCommand/useShowMemoryCommand merely adds the new catalog term to B's two-term joins. WHY NOT other_defect_in_B: every defect-repair commit inside C concerns C's own new mechanism, not B's code \u2014 e.g. 'Three consumers inherit the policy without passing through either site, so on this branch they lost the indexes main sent them inline' (/summary, codex/ACP), 'reproduced the catalog-only Anthropic defect on 42a7551326' (a commit on C's branch), the envelope-escaping and cache-breakpoint fixes all target buildAutoMemoryIndexContext/appendAutoMemoryContext, which did not exist before C. B's code worked as intended for its stated goal (volatile layer last, shortest possible invalidated prefix). WHY incomplete_generalization over unrelated: the link is not coincidental. C builds directly on B's structure \u2014 it keeps B's getAutoMemoryPrompt() field, adds getAutoMemoryContext() beside it, and edits exactly the lines B added/changed (Config.getWarnings, contextCommand auto-memory row, useShowMemoryCommand join, agent-core comment) \u2014 extending B's repair ('volatile memory layer kept out of the stable prompt prefix and covered in warnings/accounting/display') to situations B did not cover: the request-tail catalog, additional call sites (/summary side-query, codex/ACP peer executors, generateContent) and a new warning/accounting term. Nothing that worked before B is broken. Caveat: C never mentions B or #7651; its primary motivation is a separate issue (#11550, referenced in docs/design/managed-memory-cache-prefix.md), which is why unrelated retains a non-trivial probability and the label rests partly on my own code reading.",
+  "need_review_again": true,
+  "review_note": "Two labels are plausible: incomplete_generalization (C extends B's volatile-layering/coverage repair to the new catalog field and more call sites) vs unrelated (C's core motivation is a distinct issue, #11550, and C never references B; the link is only via shared lines from the c_trace signal). The negative findings are solid \u2014 the behaviour C fixes (indexes inside the system instruction invalidating the prompt prefix; condensed->full first-save switch) is documented by B's own commit message as pre-existing, and the condensed path predates B (#6104, 2026-07-02) \u2014 so regression and other_defect_in_B are effectively ruled out. A reviewer should decide whether the study counts a later, stronger fix in the same problem area that builds on B's fields and consumers as 'extending B's repair' (incomplete_generalization) or as a separate feature (unrelated); check docs/design/managed-memory-cache-prefix.md at a044cc097109 and the framing of #11550 there."
+ },
+ "final_text": "I have completed my investigation. Here is my assessment.\n\n## Summary of findings\n\n**What B (#7651) did:** Split the volatile auto-memory section (policy + MEMORY.md indexes) out of the `userMemory` blob (`appendToUserMemory` \u2192 `buildAutoMemoryPrompt`), stored it as `Config.autoMemoryPrompt`, appended it last at every assembly site (client.ts \u00d72, agent-core.ts, ArenaManager), and extended A's context-size warning, `/context` accounting and `/memory show` to cover both layers. B's own commit message documents the pre-B state: the section \"was pre-concatenated into the middle of the userMemory blob\u2026 **Every save therefore invalidated the prompt-cache prefix from the middle of the system prompt**.\"\n\n**What C (#13521) does:** Fixes #11550 \u2014 the MEMORY.md indexes are still embedded in the system instruction, so every memory refresh changes an early request prefix, and the first save switches condensed\u2192full guidance. C splits B's volatile layer into a stable index-free **policy** (system instruction) + a volatile **catalog** appended at the request tail (never persisted), removes the condensed path, extends the warning/`/context`/display to the catalog term, and delivers the catalog to consumers outside LlmChat (`/summary`, codex/ACP peers).\n\n**Key evidence:**\n- `git grep CONDENSED_WHEN_TO_ACCESS_SECTION de1c31772442` + `git log -S` \u2192 the condensed path was introduced by #6104 (230f4af276, **2026-07-02**, before B's 2026-07-25 merge), so the condensed\u2192full switch C eliminates predates B.\n- The prefix-instability C fixes existed **before** B (B's commit message states it explicitly); B improved it (volatile moved to the end) but kept indexes in the system instruction. Nothing that worked before B is broken by B.\n- All of C's internal \"defect\" fixes (Anthropic converter breakpoints, catalog-only anchors, envelope escaping, peer delivery) concern **C's own new mechanism** \u2014 commit messages say \"on this branch they lost the indexes\", \"reproduced the catalog-only Anthropic defect on `42a7551326`\" (a commit on C's branch).\n- C modifies exactly B's lines/fields (`getWarnings` terms, contextCommand auto-memory row, useShowMemoryCommand join, agent-core comments), extending B's repair to the new catalog and more call sites.\n\n{\"label\": \"incomplete_generalization\", \"p\": {\"regression\": 0.08, \"incomplete_generalization\": 0.55, \"other_defect_in_B\": 0.1, \"unrelated\": 0.27}, \"broken_behavior\": \"\", \"reason\": \"B (#7651, merge de1c31772442, 2026-07-25) generalized A (#5073): it split the volatile managed auto-memory section (instructions + MEMORY.md indexes) out of the userMemory blob (MemoryManager.appendToUserMemory -> buildAutoMemoryPrompt; prompt.ts lost appendManagedAutoMemoryToUserMemory), stored it as Config.autoMemoryPrompt, appended it last at every assembly site (client.ts x2, agent-core.ts via buildSystemPromptSuffix, ArenaManager), and extended A's context-size warning, /context accounting and /memory show to cover both layers. B's commit message states the pre-B problem it addressed: the section 'was pre-concatenated into the middle of the userMemory blob \u2014 ahead of appendSystemPrompt and git status... Every save therefore invalidated the prompt-cache prefix from the middle of the system prompt.' C (#13521, merge a044cc097109, 2026-10-09) fixes #11550: the indexes are still embedded in the system instruction, so every memory refresh changes an early request prefix, and the first save switched condensed guidance to full guidance. C splits B's volatile layer into a stable index-free policy (kept in the system instruction via getAutoMemoryPrompt) and a volatile catalog (new getAutoMemoryContext + buildAutoMemoryIndexContext) appended at each request tail and never persisted (appendAutoMemoryContext in llm-chat.ts, client.generateContent, summaryCommand, codex/ACP executors), removes the condensed path (always full policy, a disclosed tradeoff: 'Using the full policy for an empty corpus increases startup input'), and adds the catalog term to the warning, /context row and memory display. WHY NOT REGRESSION: the behaviour C repairs existed both before and after B. B's own commit message documents the pre-B prefix invalidation, and B strictly improved it (moved the volatile section from the middle to the end of the system prompt); C goes further (out of the system prompt entirely). The condensed->full switch C removes was introduced by #6104 (commit 230f4af276, 'fix: lazy-load memory prompt when indexes are empty', dated 2026-07-02, before B) \u2014 verified with `git log --all -S CONDENSED_WHEN_TO_ACCESS_SECTION -- packages/core/src/memory/prompt.ts` and `git show --no-patch 230f4af276`. B updated every consumer it split (warning, /context, /memory show, Arena, remember agent, all assembly sites), so no consumer lost a step that worked pre-B; C's diff against getWarnings/contextCommand/useShowMemoryCommand merely adds the new catalog term to B's two-term joins. WHY NOT other_defect_in_B: every defect-repair commit inside C concerns C's own new mechanism, not B's code \u2014 e.g. 'Three consumers inherit the policy without passing through either site, so on this branch they lost the indexes main sent them inline' (/summary, codex/ACP), 'reproduced the catalog-only Anthropic defect on 42a7551326' (a commit on C's branch), the envelope-escaping and cache-breakpoint fixes all target buildAutoMemoryIndexContext/appendAutoMemoryContext, which did not exist before C. B's code worked as intended for its stated goal (volatile layer last, shortest possible invalidated prefix). WHY incomplete_generalization over unrelated: the link is not coincidental. C builds directly on B's structure \u2014 it keeps B's getAutoMemoryPrompt() field, adds getAutoMemoryContext() beside it, and edits exactly the lines B added/changed (Config.getWarnings, contextCommand auto-memory row, useShowMemoryCommand join, agent-core comment) \u2014 extending B's repair ('volatile memory layer kept out of the stable prompt prefix and covered in warnings/accounting/display') to situations B did not cover: the request-tail catalog, additional call sites (/summary side-query, codex/ACP peer executors, generateContent) and a new warning/accounting term. Nothing that worked before B is broken. Caveat: C never mentions B or #7651; its primary motivation is a separate issue (#11550, referenced in docs/design/managed-memory-cache-prefix.md), which is why unrelated retains a non-trivial probability and the label rests partly on my own code reading.\", \"need_review_again\": true, \"review_note\": \"Two labels are plausible: incomplete_generalization (C extends B's volatile-layering/coverage repair to the new catalog field and more call sites) vs unrelated (C's core motivation is a distinct issue, #11550, and C never references B; the link is only via shared lines from the c_trace signal). The negative findings are solid \u2014 the behaviour C fixes (indexes inside the system instruction invalidating the prompt prefix; condensed->full first-save switch) is documented by B's own commit message as pre-existing, and the condensed path predates B (#6104, 2026-07-02) \u2014 so regression and other_defect_in_B are effectively ruled out. A reviewer should decide whether the study counts a later, stronger fix in the same problem area that builds on B's fields and consumers as 'extending B's repair' (incomplete_generalization) or as a separate feature (unrelated); check docs/design/managed-memory-cache-prefix.md at a044cc097109 and the framing of #11550 there.\"}",
+ "seconds": 170.0,
+ "tokens": {
+  "input": 510414,
+  "output": 2987,
+  "reasoning": 17874
+ },
+ "n_tool_calls": 13,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': 'input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': 'input.md', 'offset': 1244, 'limit': 2000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat a044cc097109'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat de1c31772442'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n \"CONDENSED_WHEN_TO_ACCESS_SECTION\" de1c31772442 -- packages/core/src/memory/prompt.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --all --oneline --grep=\"11550\" -n 20'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n \"11550\" a044cc097109 -- docs packages/core/src packages/cli/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --all --oneline -S \"CONDENSED_WHEN_TO_ACCESS_SECTION\" -n 10 -- packages/core/src/memory/prompt.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --no-patch --format=\"%h %ad %s\" 230f4af276'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show de1c31772442 -- packages/core/src/memory/manager.ts packages/core/src/memory/prompt.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show a044cc097109:docs/design/managed-memory-cache-prefix.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show a044cc097109 -- packages/cli/src/ui/commands/summaryCommand.ts packages/cli/src/external-agents/acp-subagent-executor.ts packages/cli/src"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show de1c31772442 -- packages/core/src/agents/runtime/agent-core.ts packages/core/src/core/prompts.ts'}"
+  }
+ ],
+ "error": null
+}

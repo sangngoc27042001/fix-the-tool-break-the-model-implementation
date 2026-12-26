@@ -1,0 +1,108 @@
+{
+ "pair": "QwenLM__qwen-code__B5038__PR11216",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.04,
+   "other_defect_in_B": 0.06,
+   "unrelated": 0.87
+  },
+  "broken_behavior": "",
+  "reason": "B (#5038, merge d0a3cd65baee, 2026-06-18) generalized A's (#5107) duplicate tool-call-id repair: repeated provider tool-call ids within an agentic loop now get a synthetic error response instead of re-execution. Verified with `git show --stat d0a3cd65baee`: B changed only nonInteractiveCli.ts (processToolCallBatch + import), agent-core.ts, useGeminiStream.ts, ACP Session.ts, toolCallIdUtils.ts, turn.ts (adds providerCallId field and createDuplicateProviderToolCallResponse) and crawler.ts \u2014 it never touched packages/core/src/utils/rateLimit.ts, anthropicContentGenerator.ts, or the streaming event loop.\n\nC (#11216, merge 7210f1a64f45, 2026-09-08) fixes issue #11215: an Anthropic-compatible endpoint can return HTTP 200 and then report throttling inside the SSE stream without a numeric status; isRateLimitError returned false, so the turn stopped instead of retrying (issue text: 'At main commit f33c40a6afa... direct SDK-plus-source reproduction reports isRateLimitError=false and unknown/unclassified'). C adds statusless-throttle recognition in rateLimit.ts, normalizes the observed api_error to an internal 429 in the Anthropic streaming adapter, and makes headless main/notification-drain turns discard buffered tool requests on Retry/ModelFallback. C's own description frames both as new/observed gaps, not as repairs of previously working behavior.\n\nWhy neither C fix can be a regression of B: (1) The rate-limit classifier gap is pre-B \u2014 `git log -S \"isRateLimitError\" -- packages/core/src/utils/rateLimit.ts` shows the utility added by 6eb6812f5e (Feb 2026, before B) and B never modified that file, so statusless throttles were not retried identically before and after B. (2) The Retry/ModelFallback event machinery that C's tool-discard change addresses was introduced AFTER B: `git log -S \"ModelFallback = 'model_fallback'\" -- packages/core/src/core/turn.ts` and `-S \"toolCallRequests.length = 0\" -- packages/cli/src/nonInteractiveCli.ts` both point to 0d1d24052c (#6273, model fallback chain, 2026-07-05), and `git log -S \"LlmEventType.Retry\" -- packages/cli/src/nonInteractiveCli.ts` shows headless CLI handling of Retry appears only in C itself. Before that feature the 'buffered tool calls survive a retry' scenario did not exist, so B cannot have broken it. C's diff even removes a line added by #6273 (the ModelFallback-only `toolCallRequests.length = 0`), not by B.\n\nC's only overlap with B's code is a behavior-preserving refactor in turn.ts: `git show 7210f1a64f45 -- packages/core/src/core/turn.ts` shows createNotStartedToolErrorResponse extracted from B's createDuplicateProviderToolCallResponse, which now delegates with identical defaults (ToolErrorType.EXECUTION_FAILED, executionStatus 'not_started'); the new helper is reused only for the unrelated 'Skipped because the provider attempt was retried before execution.' results in the JSON output adapters. This is exactly the lines_of_B=1 c_trace link (C changed the single line 'errorType: ToolErrorType.EXECUTION_FAILED' that B added), i.e., a rewrite of B's line without behavior change \u2014 rule 3.\n\nRejected labels: regression \u2014 no behavior that worked before B fails after B; both defects C fixes are independent of B's dedupe logic. incomplete_generalization \u2014 C does not extend duplicate-provider-id suppression to any new provider, call site, or stage; it never touches the dedupe path. other_defect_in_B \u2014 C fixes no defect in code B added; the refactor of createDuplicateProviderToolCallResponse keeps its behavior identical, and the repaired gaps live in the rate-limit classifier (untouched by B) and the post-B retry/fallback feature (#6273).",
+  "need_review_again": false,
+  "review_note": ""
+ },
+ "final_text": "I've reviewed the input and verified the key facts against the repository. Here is my analysis:\n\n## Summary\n\n**B (#5038)** generalized A's (#5107) duplicate-tool-call-id repair: within an agentic loop, a repeated *provider* tool-call id is now answered with a synthetic error response (`createDuplicateProviderToolCallResponse`, added in `turn.ts`) instead of re-executing the tool. Its changes are confined to `processToolCallBatch` in `nonInteractiveCli.ts`, `agent-core.ts`, `useGeminiStream.ts`, ACP `Session.ts`, `toolCallIdUtils.ts`, and `turn.ts`.\n\n**C (#11216)** fixes issue #11215: Anthropic-compatible endpoints that return HTTP 200 and then report throttling *inside* the SSE stream without a numeric status were propagated instead of retried. C (1) extends `isRateLimitError`/retry classification for statusless throttles, (2) normalizes the observed `api_error` \"Streaming error: 404\u2026\" to an internal 429 in the Anthropic adapter, and (3) makes headless main/drain turns discard buffered tool requests on Retry/ModelFallback so tools from a failed attempt can't execute after recovery.\n\n**Why this is not a regression of B** (verified via git):\n- `git show --stat d0a3cd65baee`: B never touched `packages/core/src/utils/rateLimit.ts`, `anthropicContentGenerator.ts`, or the streaming event loop. `isRateLimitError` dates to `6eb6812f5e` (Feb 2026, pre-B), and the statusless-throttle gap exists identically before and after B \u2014 issue #11215 reproduces it on the Sep 2026 baseline (`f33c40a6af`, `isRateLimitError=false`).\n- The Retry/ModelFallback event machinery that C's \"discard pending tool requests\" part addresses was introduced *after* B by `0d1d24052c` (#6273, model fallback chain, Jul 2026; confirmed via `git log -S \"ModelFallback = 'model_fallback'\"` on `turn.ts` and `-S \"toolCallRequests.length = 0\"` on `nonInteractiveCli.ts`). Before that feature, the \"buffered tool calls survive a retry\" scenario didn't exist, so B cannot have broken it.\n- C's only touch on B's code is a **behavior-preserving refactor** in `turn.ts` (`git show 7210f1a64f45 -- packages/core/src/core/turn.ts`): it extracts `createNotStartedToolErrorResponse` from B's `createDuplicateProviderToolCallResponse`, which now delegates with the same defaults (`EXECUTION_FAILED`, `not_started`). The new helper is reused for the unrelated \"discarded attempt\" synthetic results. This matches the `lines_of_B=1` / `[c_trace]` link: C changed one line B added, by rewriting it without changing behavior.\n\n**Other labels rejected:** not `regression` (no behavior worked before B and broke after it \u2014 both gaps C fixes are independent of B); not `incomplete_generalization` (C does not extend duplicate-provider-id suppression to any new provider, call site, or stage; it never touches the dedupe logic); not `other_defect_in_B` (C repairs no defect in B's dedupe code \u2014 the refactor keeps B's path byte-for-byte behaviorally identical, and the defects C fixes live in the rate-limit classifier and the post-B retry feature).\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.04, \"other_defect_in_B\": 0.06, \"unrelated\": 0.87}, \"broken_behavior\": \"\", \"reason\": \"B (#5038, merge d0a3cd65baee, 2026-06-18) generalized A's (#5107) duplicate tool-call-id repair: repeated provider tool-call ids within an agentic loop now get a synthetic error response instead of re-execution. Verified with `git show --stat d0a3cd65baee`: B changed only nonInteractiveCli.ts (processToolCallBatch + import), agent-core.ts, useGeminiStream.ts, ACP Session.ts, toolCallIdUtils.ts, turn.ts (adds providerCallId field and createDuplicateProviderToolCallResponse) and crawler.ts \u2014 it never touched packages/core/src/utils/rateLimit.ts, anthropicContentGenerator.ts, or the streaming event loop.\\n\\nC (#11216, merge 7210f1a64f45, 2026-09-08) fixes issue #11215: an Anthropic-compatible endpoint can return HTTP 200 and then report throttling inside the SSE stream without a numeric status; isRateLimitError returned false, so the turn stopped instead of retrying (issue text: 'At main commit f33c40a6afa... direct SDK-plus-source reproduction reports isRateLimitError=false and unknown/unclassified'). C adds statusless-throttle recognition in rateLimit.ts, normalizes the observed api_error to an internal 429 in the Anthropic streaming adapter, and makes headless main/notification-drain turns discard buffered tool requests on Retry/ModelFallback. C's own description frames both as new/observed gaps, not as repairs of previously working behavior.\\n\\nWhy neither C fix can be a regression of B: (1) The rate-limit classifier gap is pre-B \u2014 `git log -S \\\"isRateLimitError\\\" -- packages/core/src/utils/rateLimit.ts` shows the utility added by 6eb6812f5e (Feb 2026, before B) and B never modified that file, so statusless throttles were not retried identically before and after B. (2) The Retry/ModelFallback event machinery that C's tool-discard change addresses was introduced AFTER B: `git log -S \\\"ModelFallback = 'model_fallback'\\\" -- packages/core/src/core/turn.ts` and `-S \\\"toolCallRequests.length = 0\\\" -- packages/cli/src/nonInteractiveCli.ts` both point to 0d1d24052c (#6273, model fallback chain, 2026-07-05), and `git log -S \\\"LlmEventType.Retry\\\" -- packages/cli/src/nonInteractiveCli.ts` shows headless CLI handling of Retry appears only in C itself. Before that feature the 'buffered tool calls survive a retry' scenario did not exist, so B cannot have broken it. C's diff even removes a line added by #6273 (the ModelFallback-only `toolCallRequests.length = 0`), not by B.\\n\\nC's only overlap with B's code is a behavior-preserving refactor in turn.ts: `git show 7210f1a64f45 -- packages/core/src/core/turn.ts` shows createNotStartedToolErrorResponse extracted from B's createDuplicateProviderToolCallResponse, which now delegates with identical defaults (ToolErrorType.EXECUTION_FAILED, executionStatus 'not_started'); the new helper is reused only for the unrelated 'Skipped because the provider attempt was retried before execution.' results in the JSON output adapters. This is exactly the lines_of_B=1 c_trace link (C changed the single line 'errorType: ToolErrorType.EXECUTION_FAILED' that B added), i.e., a rewrite of B's line without behavior change \u2014 rule 3.\\n\\nRejected labels: regression \u2014 no behavior that worked before B fails after B; both defects C fixes are independent of B's dedupe logic. incomplete_generalization \u2014 C does not extend duplicate-provider-id suppression to any new provider, call site, or stage; it never touches the dedupe path. other_defect_in_B \u2014 C fixes no defect in code B added; the refactor of createDuplicateProviderToolCallResponse keeps its behavior identical, and the repaired gaps live in the rate-limit classifier (untouched by B) and the post-B retry/fallback feature (#6273).\", \"need_review_again\": false, \"review_note\": \"\"}",
+ "seconds": 98.3,
+ "tokens": {
+  "input": 470911,
+  "output": 3272,
+  "reasoning": 8642
+ },
+ "n_tool_calls": 16,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B5038__PR11216/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/QwenLM__qwen-code__B5038__PR11216/input.md', 'offset': 1110, 'limit': 2000}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat 7210f1a64f45'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show --stat d0a3cd65baee'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d0a3cd65baee -- packages/core/src/core/turn.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show 7210f1a64f45 -- packages/core/src/core/turn.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 8 -S \"isRateLimitError\" -- packages/core/src/utils/rateLimit.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 8 -S \"toolCallRequests.length = 0\" -- packages/cli/src/nonInteractiveCli.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show d0a3cd65baee -- packages/cli/src/nonInteractiveCli.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" show -s --format=\"%h %ad %s\" 0d1d24052c 6eb6812f5e f33c40a6afa'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 6 -S \"getHistoryFunctionResponseIds\" -- packages/core/src/core/geminiChat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 6 -S \"LlmEventType.Retry\" -- packages/cli/src/nonInteractiveCli.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 6 -S \"isRetryableStreamTransportError\" -- packages/core/src/core/stream-transport-retry.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 6 -S \"LlmEventType.Retry\" -- packages/core/src/core/llm-chat.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" grep -n -e \"Retry = \" -e \"ModelFallback = \" 7210f1a64f45 -- packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/QwenLM_qwen-code.git\" log --oneline -n 6 -S \"ModelFallback = \\'model_fallback\\'\" -- packages/core/src/core/turn.ts'}"
+  }
+ ],
+ "error": null
+}

@@ -1,0 +1,108 @@
+{
+ "pair": "google-gemini__gemini-cli__B17146__PR24763",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.03,
+   "incomplete_generalization": 0.07,
+   "other_defect_in_B": 0.12,
+   "unrelated": 0.78
+  },
+  "broken_behavior": "",
+  "reason": "B (#17146, merge 018dc0d5cfc1, 2026-01-26, 'fix(core): stream grep/ripgrep output to prevent OOM') generalized A's (#5911) memory-safety fix by adding execStreaming to packages/core/src/utils/shell-utils.ts and switching grep.ts/ripGrep.ts to streamed search with timeouts and match caps. I verified with 'git show 018dc0d5cfc1 -- packages/core/src/utils/shell-utils.ts' that B's execStreaming was a plain spawn-based generator with NO sandbox integration (no sandboxManager, no prepareCommand, no cleanup) \u2014 the cleanup concept did not exist on these paths at B's merge. The defect C repairs was introduced later: 'git log -S prepareCommand 018dc0d5cfc1..a39461718c46 -- packages/core/src/utils/shell-utils.ts' returns exactly one commit, fa024133e (#22231, 'feat(core): integrate SandboxManager to sandbox all process-spawning tools', merged 2026-03-13, i.e. AFTER B), whose diff ('git show fa024133e -- packages/core/src/utils/shell-utils.ts packages/core/src/tools/grep.ts packages/core/src/tools/ripGrep.ts') added sandboxManager.prepareCommand \u2014 which returns a cleanup callback \u2014 to spawnAsync, execStreaming, grep.ts isCommandAvailable and the execStreaming call sites in grep.ts/ripGrep.ts, tool-registry.ts, and shellExecutionService.ts, without ever calling prepared.cleanup?.(). C (#24763, a39461718c46, 2026-04-08, 'fix(core): ensure robust sandbox cleanup in all process execution paths') then adds exactly those missing cleanup calls with try...finally wrappers in grep.ts, shell-utils.ts, sandboxedFileSystemService.ts, shellExecutionService.ts, and tool-registry.ts; I pulled C's full tool-registry diff and confirmed it is pure cleanup/re-indentation with no behavioral change to streaming or matching. C's description says 'The original implementation missed calling prepared.cleanup?.() in several execution paths, leading to resource leaks' and references only a review comment on PR #24480 \u2014 it never mentions B, grep streaming, OOM, or timeouts. The c_trace link (lines_of_B=1) arises because C's shell-utils.ts hunks rewrite the body of B's execStreaming function, but the repaired concern (sandbox sidecar/temp-file cleanup leak) originates from #22231's retrofit, not from B's change. Regression rejected: no behaviour worked before B and broke after B \u2014 before #22231 there was no cleanup mechanism to leak, and B's version of execStreaming had no sandbox involvement, so B could not have broken sandbox cleanup; C reports no problem with B's streaming/timeout/cap behaviour. incomplete_generalization rejected: C does not extend B's repair (streaming output to prevent OOM) to more call sites; it adds sandbox-cleanup calls orthogonal to B's streaming fix and changes no streaming behaviour. other_defect_in_B rejected: the missing-cleanup defect lives in code #22231 inserted around B's function, not in B's code as merged; B's execStreaming was not defective at B's merge. Hence unrelated: C concerns a later feature's resource-cleanup defect; the line overlap with B is coincidental.",
+  "need_review_again": true,
+  "review_note": "The attribution of the missing-cleanup defect to PR #22231 (fa024133e) rests on my own git archaeology (B's execStreaming had no sandbox code at 018dc0d5cfc1; fa024133e later added prepareCommand without cleanup calls), not on an explicit statement in C disclaiming B. A reviewer should verify: (1) 'git show 018dc0d5cfc1 -- packages/core/src/utils/shell-utils.ts' shows B's execStreaming without sandboxManager/prepareCommand/cleanup; (2) 'git show fa024133e' shows prepareCommand added to execStreaming/spawnAsync/grep.ts call sites with no cleanup call; (3) C's diff only adds cleanup invocations. The plausible alternative label is other_defect_in_B, on the view that C modifies B's function body; the counter-argument is that the buggy omission was introduced by #22231's sandbox retrofit, which postdates B by ~6 weeks."
+ },
+ "final_text": "I now have complete evidence. Let me summarize the analysis.\n\n## Analysis\n\n**B (#17146, merge `018dc0d5cfc1`, 2026-01-26)** \u2014 \"stream grep/ripgrep output to prevent OOM\". Generalizes A's (#5911) memory-safety fix from grep.ts to ripGrep. It **added `execStreaming` to `shell-utils.ts` as a plain `spawn`-based streaming generator with no sandbox integration whatsoever** (verified via `git show 018dc0d5cfc1 -- packages/core/src/utils/shell-utils.ts`: the whole new function contains no `sandboxManager`, `prepareCommand`, or `cleanup`). It also switched grep.ts/ripGrep.ts to stream with timeouts and match caps.\n\n**The missing-cleanup defect was born in a different PR.** `git log -S \"prepareCommand\" 018dc0d5cfc1..a39461718c46 -- packages/core/src/utils/shell-utils.ts` returns exactly one commit: **`fa024133e` (#22231, \"integrate SandboxManager to sandbox all process-spawning tools\", 2026-03-13, after B)**. That PR retrofitted `prepareCommand` (which returns a `cleanup` callback) onto B's `execStreaming`/`spawnAsync`, onto `grep.ts` `isCommandAvailable` + its two `execStreaming` call sites, onto `ripGrep.ts`, `tool-registry.ts`, `shellExecutionService.ts`, etc. \u2014 and never called `prepared.cleanup?.()` in any of those new paths (its diff confirms this).\n\n**C (#24763, `a39461718c46`, 2026-04-08)** adds exactly the missing `cleanup`/`prepared.cleanup?.()` calls with `try...finally` wrappers across all five files. C's own description: \"The original implementation missed calling `prepared.cleanup?.()` in several execution paths, leading to resource leaks\" \u2014 the \"original implementation\" is #22231's sandbox integration. C never mentions B, streaming, OOM, or timeouts, and changes no streaming/matching behavior (the tool-registry diff I pulled in full is pure re-indentation + cleanup).\n\n**Why C was linked to B:** c_trace \u2014 C's hunks in `shell-utils.ts` rewrite the body of B's `execStreaming` function, so the lines overlap. But the concern repaired (sandbox cleanup leak) belongs to #22231, not to B's change. Before #22231 there was no `cleanup` mechanism on these paths, so nothing that worked before B was broken by B; B's `execStreaming` had no sandbox at all and could not have leaked sandbox resources.\n\nRejections: not `regression` (no behavior worked before B and broke after; the leak mechanism postdates B); not `incomplete_generalization` (C does not extend B's streaming/OOM repair to more call sites \u2014 it adds sandbox cleanup calls); not `other_defect_in_B` (the defective missing-cleanup code is #22231's insertion layered onto B's function; B's own version was not defective).\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.03, \"incomplete_generalization\": 0.07, \"other_defect_in_B\": 0.12, \"unrelated\": 0.78}, \"broken_behavior\": \"\", \"reason\": \"B (#17146, merge 018dc0d5cfc1, 2026-01-26, 'fix(core): stream grep/ripgrep output to prevent OOM') generalized A's (#5911) memory-safety fix by adding execStreaming to packages/core/src/utils/shell-utils.ts and switching grep.ts/ripGrep.ts to streamed search with timeouts and match caps. I verified with 'git show 018dc0d5cfc1 -- packages/core/src/utils/shell-utils.ts' that B's execStreaming was a plain spawn-based generator with NO sandbox integration (no sandboxManager, no prepareCommand, no cleanup) \u2014 the cleanup concept did not exist on these paths at B's merge. The defect C repairs was introduced later: 'git log -S prepareCommand 018dc0d5cfc1..a39461718c46 -- packages/core/src/utils/shell-utils.ts' returns exactly one commit, fa024133e (#22231, 'feat(core): integrate SandboxManager to sandbox all process-spawning tools', merged 2026-03-13, i.e. AFTER B), whose diff ('git show fa024133e -- packages/core/src/utils/shell-utils.ts packages/core/src/tools/grep.ts packages/core/src/tools/ripGrep.ts') added sandboxManager.prepareCommand \u2014 which returns a cleanup callback \u2014 to spawnAsync, execStreaming, grep.ts isCommandAvailable and the execStreaming call sites in grep.ts/ripGrep.ts, tool-registry.ts, and shellExecutionService.ts, without ever calling prepared.cleanup?.(). C (#24763, a39461718c46, 2026-04-08, 'fix(core): ensure robust sandbox cleanup in all process execution paths') then adds exactly those missing cleanup calls with try...finally wrappers in grep.ts, shell-utils.ts, sandboxedFileSystemService.ts, shellExecutionService.ts, and tool-registry.ts; I pulled C's full tool-registry diff and confirmed it is pure cleanup/re-indentation with no behavioral change to streaming or matching. C's description says 'The original implementation missed calling prepared.cleanup?.() in several execution paths, leading to resource leaks' and references only a review comment on PR #24480 \u2014 it never mentions B, grep streaming, OOM, or timeouts. The c_trace link (lines_of_B=1) arises because C's shell-utils.ts hunks rewrite the body of B's execStreaming function, but the repaired concern (sandbox sidecar/temp-file cleanup leak) originates from #22231's retrofit, not from B's change. Regression rejected: no behaviour worked before B and broke after B \u2014 before #22231 there was no cleanup mechanism to leak, and B's version of execStreaming had no sandbox involvement, so B could not have broken sandbox cleanup; C reports no problem with B's streaming/timeout/cap behaviour. incomplete_generalization rejected: C does not extend B's repair (streaming output to prevent OOM) to more call sites; it adds sandbox-cleanup calls orthogonal to B's streaming fix and changes no streaming behaviour. other_defect_in_B rejected: the missing-cleanup defect lives in code #22231 inserted around B's function, not in B's code as merged; B's execStreaming was not defective at B's merge. Hence unrelated: C concerns a later feature's resource-cleanup defect; the line overlap with B is coincidental.\", \"need_review_again\": true, \"review_note\": \"The attribution of the missing-cleanup defect to PR #22231 (fa024133e) rests on my own git archaeology (B's execStreaming had no sandbox code at 018dc0d5cfc1; fa024133e later added prepareCommand without cleanup calls), not on an explicit statement in C disclaiming B. A reviewer should verify: (1) 'git show 018dc0d5cfc1 -- packages/core/src/utils/shell-utils.ts' shows B's execStreaming without sandboxManager/prepareCommand/cleanup; (2) 'git show fa024133e' shows prepareCommand added to execStreaming/spawnAsync/grep.ts call sites with no cleanup call; (3) C's diff only adds cleanup invocations. The plausible alternative label is other_defect_in_B, on the view that C modifies B's function body; the counter-argument is that the buggy omission was introduced by #22231's sandbox retrofit, which postdates B by ~6 weeks.\"}",
+ "seconds": 132.9,
+ "tokens": {
+  "input": 622505,
+  "output": 3542,
+  "reasoning": 12175
+ },
+ "n_tool_calls": 16,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B17146__PR24763/input.md'}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B17146__PR24763/input.md', 'offset': 1450}"
+  },
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'offset': 2287, 'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B17146__PR24763/input.md'}"
+  },
+  {
+   "tool": "grep",
+   "status": "completed",
+   "input": "{'pattern': 'LINK|linked|c_trace|Part 3|How C', 'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B17146__PR24763/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat a39461718c46'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat 018dc0d5cfc1'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 018dc0d5cfc1 -- packages/core/src/utils/shell-utils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -S \"prepareCommand\" 018dc0d5cfc1..a39461718c46 -- packages/core/src/utils/shell-utils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline 018dc0d5cfc1..a39461718c46 -- packages/core/src/utils/shell-utils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show fa024133e -- packages/core/src/utils/shell-utils.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -S \"sandboxManager\" 018dc0d5cfc1..a39461718c46 -- packages/core/src/tools/grep.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 018dc0d5cfc1 -- packages/core/src/tools/grep.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show --stat fa024133e'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline 018dc0d5cfc1..a39461718c46 -- packages/core/src/tools/ripGrep.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show fa024133e -- packages/core/src/tools/ripGrep.ts packages/core/src/tools/grep.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show a39461718c46 -- packages/core/src/tools/tool-registry.ts'}"
+  }
+ ],
+ "error": null
+}

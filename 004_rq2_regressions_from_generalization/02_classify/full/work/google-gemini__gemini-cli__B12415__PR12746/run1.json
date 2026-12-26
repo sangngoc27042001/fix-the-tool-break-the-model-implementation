@@ -1,0 +1,113 @@
+{
+ "pair": "google-gemini__gemini-cli__B12415__PR12746",
+ "model": "arrhenius/qwen4",
+ "answer": {
+  "label": "unrelated",
+  "p": {
+   "regression": 0.02,
+   "incomplete_generalization": 0.1,
+   "other_defect_in_B": 0.08,
+   "unrelated": 0.8
+  },
+  "broken_behavior": "",
+  "reason": "B = PR #12415 (merge caf2ca1438c1, 2025-10-31, 'Add kitty support for function keys'). I verified B's complete diff with 'git show caf2ca1438c1 -- packages/cli/src/ui/contexts/KeypressContext.tsx': B only (a) extracted inline key-name maps into module constants LEGACY_FUNC_TO_NAME (A/B/C/D/H/F/P/Q/R/S) and TILDE_KEYCODE_TO_NAME, and (b) extended the tilde map from codes 1-6 (home/insert/delete/end/pageup/pagedown) to codes 11-15,17-21,23,24 (f1-f12). The refactor of the maps is behaviour-identical (arrowPrefix regex [ABCDHFPQSR] and legacyFuncKey regex [ABCDHF] both feed the same values as before). B's only behavioural change: tilde sequences ESC[11~..ESC[24~ now parse as f1-f12 instead of being flushed as raw text after the 50ms kitty timeout. B touched nothing related to mouse input, buffering, couldBeKittySequence, or the readline pipeline.\n\nC = PR #12746 (merge 9e4ae214a8c5, 2025-11-09, 'Revamp KeypressContext'), fixing issue #12613: 'ESC + mouse-scrolling leads to garbage input characters ... In alternate buffer mode ... It should just scroll without inputting characters.' C rewrites KeypressContext from the readline-based pipeline into a char-by-char state machine (emitKeys), adds explicit SGR-mouse ('ESC[<...M') and X11-mouse ('ESC[M...') sequence parsing, and adds nonKeyboardEventFilter which drops any key whose sequence parseMouseEvent() recognises (plus FOCUS_IN/OUT) before broadcasting. It also deletes B's LEGACY_FUNC_TO_NAME/TILDE_KEYCODE_TO_NAME constants, but reproduces the same f1-f12 tilde coverage in its switch (same intentional skips of 16 and 22), and drops the kittyProtocolEnabled gating entirely.\n\nWhy this is not a regression of B: the broken behaviour (mouse-scroll escape sequences leaking as input characters) could not exist before B, and was not caused by B. (1) At B's merge point, 'git grep -n -e 1006h -e 1002h -e 1015h -e enableMouse caf2ca1438c1 -- packages/cli/src packages/core/src' returned nothing, and 'git grep -e alternateBuffer -e useAlternateBuffer caf2ca1438c1' returned nothing: no mouse tracking was enabled anywhere and there was no alternate-buffer mode, so the terminal would not send mouse sequences to the app at all. (2) 'git log --oneline caf2ca1438c1..9e4ae214a8c5 -- packages/cli/src/ui/contexts/KeypressContext.tsx' shows the intermediate commits: 4fc9b1cde 'alternate buffer support (#12471)' (2025-11-03), b5315bfc2 'Fix alt+left on ghostty (#12503)' (11-03), f79665012 'Fix shift+tab keybinding when not in kitty mode (#12552)' (11-04). It was #12471 that added enableMouseEvents() writing 'ESC[?1002h ESC[?1006h' (packages/cli/src/ui/utils/mouse.ts), the useAlternateBuffer setting gating it in gemini.tsx, MouseContext/useMouse, and partial mouse buffering inside KeypressContext. Issue #12613 is explicitly scoped to 'alternate buffer mode', a feature that post-dates B by 3 days; its issue number (12613) is higher than #12552 (merged 11-04), so it was reported after #12471 landed. The garbage leak therefore lives in the #12471-era readline+buffer architecture, which C replaces. (3) B's code cannot even interact with mouse sequences: every regex in parseKittyPrefix is anchored at the buffer start and matches digits, [ABCDHFPQSR], [ABCDHF], Z or '1;', while mouse sequences start with 'ESC[M' or 'ESC[<' \u2014 no B pattern can match them. (4) C's description and its issue nowhere mention function keys, kitty function-key support, B, or #12400; C's stated goals are 'eliminate duplicate work and remove use of readline' and fixing #12613.\n\nWhy not the other labels: 'regression' fails the 'worked before B, broken after B, because of B' test \u2014 the situation (alternate-buffer mode with mouse tracking) did not exist at B's merge and was introduced by a different, later change (#12471). 'incomplete_generalization' fails because C does not extend B's repair: B's repair was function-key support in the kitty parser (#12400), and C discards that whole kitty-specific architecture (including A's design) rather than building on it; C's function-key coverage in the new switch is equivalent to B's, and the defect C actually fixes belongs to mouse handling from #12471. 'other_defect_in_B' fails because the defect C fixes is not in code B added or changed: B's map constants and their lookups are not on any path that mouse sequences take (shown above), and C does not alter the f1-f12 mapping \u2014 it preserves it. The link between C and B is a code-trace coincidence: C's diff deletes B's lines because C rewrites the whole file, while repairing a defect introduced by #12471. Per the rules, a later change that rewrites/reshuffles B's lines while fixing something unrelated to B's change is 'unrelated'.",
+  "need_review_again": true,
+  "review_note": "The label rests on my own git-based causal analysis rather than any statement in C or its issue (C's body never mentions B). A reviewer should verify: (1) B's full diff (git show caf2ca1438c1) is function-key-map only \u2014 no mouse/buffering changes; (2) mouse tracking and alternate-buffer mode were introduced by 4fc9b1cde (#12471, 2025-11-03), after B's 2025-10-31 merge, and are absent at caf2ca1438c1 (grep for 1002h/1006h/enableMouse/alternateBuffer returns nothing there); (3) issue #12613 is scoped to 'alternate buffer mode'. Remaining uncertainty: (a) I could not check issue #12613's creation date directly (no web access) \u2014 inferred from issue-number ordering relative to #12552; (b) I did not trace the exact mechanism by which the pre-C pipeline leaked mouse sequences as garbage (it is somewhere in the readline interaction / #12471 buffer logic, in code B never touched), so if a reviewer finds the leak actually runs through parseKittyPrefix on a B-added pattern, the label would change \u2014 but B's anchored regexes cannot match 'ESC[M' or 'ESC[<' starts; (c) classification judgement call: a reasonable annotator might instead pick 'incomplete_generalization' on the grounds that C's rewrite subsumes and broadens B's function-key work (more terminals, plus mouse), even though C's stated purpose and its only linked issue concern the mouse-scroll defect from #12471."
+ },
+ "final_text": "All the evidence is now in place. Let me summarize the investigation findings:\n\n**What B (#12415, merged October 31) changed** \u2014 verified via `git show caf2ca1438c1 -- packages/cli/src/ui/contexts/KeypressContext.tsx`: B only extracted the inline key-name maps into module-level constants `LEGACY_FUNC_TO_NAME` / `TILDE_KEYCODE_TO_NAME`, and extended the tilde map from codes 1\u20136 to also include 11\u201315, 17\u201321, 23, 24 (f1\u2013f12). Zero changes to mouse handling, buffering, or `couldBeKittySequence`.\n\n**Timeline of mouse functionality** \u2014 the issue that C fixes (#12613) is scoped to \"alternate buffer mode\":\n- At the point of B's merge, `git grep` for `1006h`/`1002h`/`enableMouse` and `alternateBuffer`/`useAlternateBuffer` across all of `packages/cli/src` + `packages/core/src` returned **nothing** \u2014 mouse tracking did not exist anywhere in the codebase, so at that point it was impossible for mouse scrolling to generate escape sequences.\n- `4fc9b1cde` \"alternate buffer support (#12471)\" (November 3, 3 days after B) added `enableMouseEvents()` (`ESC[?1002h ESC[?1006h`), the `useAlternateBuffer` setting, `MouseContext`, `mouse.ts` (`parseMouseEvent`, SGR+X11), and partial mouse buffering inside KeypressContext \u2014 this is what made mouse sequences start arriving, and this is where the garbage leak arose (the old readline-based pipeline).\n- C (#12746, November 9) rewrites KeypressContext as a character-level state machine, explicitly parses SGR/X11 mouse sequences, and adds `nonKeyboardEventFilter` which drops mouse/focus events \u2014 fixing #12613.\n\n**Causality with B**: B's regex is all anchored to the head of the buffer, and mouse sequences start with `ESC[M` (X10) or `ESC[<` (SGR) \u2014 neither matches any of B's patterns (digits, `[ABCDHFPQSR]`, `[ABCDHF]`, `Z`, `1;`). Therefore B's code cannot consume or misparse any mouse sequence whatsoever. The defect C fixes was introduced by #12471, not by B. C deletes B's map, but this is a wholesale architectural replacement (C's new parser preserves the same f1\u2013f12 tilde coverage), not a repair of B's code, nor an extension of B's fix.\n\n{\"label\": \"unrelated\", \"p\": {\"regression\": 0.02, \"incomplete_generalization\": 0.1, \"other_defect_in_B\": 0.08, \"unrelated\": 0.8}, \"broken_behavior\": \"\", \"reason\": \"B = PR #12415 (merge caf2ca1438c1, 2025-10-31, 'Add kitty support for function keys'). I verified B's complete diff with 'git show caf2ca1438c1 -- packages/cli/src/ui/contexts/KeypressContext.tsx': B only (a) extracted inline key-name maps into module constants LEGACY_FUNC_TO_NAME (A/B/C/D/H/F/P/Q/R/S) and TILDE_KEYCODE_TO_NAME, and (b) extended the tilde map from codes 1-6 (home/insert/delete/end/pageup/pagedown) to codes 11-15,17-21,23,24 (f1-f12). The refactor of the maps is behaviour-identical (arrowPrefix regex [ABCDHFPQSR] and legacyFuncKey regex [ABCDHF] both feed the same values as before). B's only behavioural change: tilde sequences ESC[11~..ESC[24~ now parse as f1-f12 instead of being flushed as raw text after the 50ms kitty timeout. B touched nothing related to mouse input, buffering, couldBeKittySequence, or the readline pipeline.\\n\\nC = PR #12746 (merge 9e4ae214a8c5, 2025-11-09, 'Revamp KeypressContext'), fixing issue #12613: 'ESC + mouse-scrolling leads to garbage input characters ... In alternate buffer mode ... It should just scroll without inputting characters.' C rewrites KeypressContext from the readline-based pipeline into a char-by-char state machine (emitKeys), adds explicit SGR-mouse ('ESC[<...M') and X11-mouse ('ESC[M...') sequence parsing, and adds nonKeyboardEventFilter which drops any key whose sequence parseMouseEvent() recognises (plus FOCUS_IN/OUT) before broadcasting. It also deletes B's LEGACY_FUNC_TO_NAME/TILDE_KEYCODE_TO_NAME constants, but reproduces the same f1-f12 tilde coverage in its switch (same intentional skips of 16 and 22), and drops the kittyProtocolEnabled gating entirely.\\n\\nWhy this is not a regression of B: the broken behaviour (mouse-scroll escape sequences leaking as input characters) could not exist before B, and was not caused by B. (1) At B's merge point, 'git grep -n -e 1006h -e 1002h -e 1015h -e enableMouse caf2ca1438c1 -- packages/cli/src packages/core/src' returned nothing, and 'git grep -e alternateBuffer -e useAlternateBuffer caf2ca1438c1' returned nothing: no mouse tracking was enabled anywhere and there was no alternate-buffer mode, so the terminal would not send mouse sequences to the app at all. (2) 'git log --oneline caf2ca1438c1..9e4ae214a8c5 -- packages/cli/src/ui/contexts/KeypressContext.tsx' shows the intermediate commits: 4fc9b1cde 'alternate buffer support (#12471)' (2025-11-03), b5315bfc2 'Fix alt+left on ghostty (#12503)' (11-03), f79665012 'Fix shift+tab keybinding when not in kitty mode (#12552)' (11-04). It was #12471 that added enableMouseEvents() writing 'ESC[?1002h ESC[?1006h' (packages/cli/src/ui/utils/mouse.ts), the useAlternateBuffer setting gating it in gemini.tsx, MouseContext/useMouse, and partial mouse buffering inside KeypressContext. Issue #12613 is explicitly scoped to 'alternate buffer mode', a feature that post-dates B by 3 days; its issue number (12613) is higher than #12552 (merged 11-04), so it was reported after #12471 landed. The garbage leak therefore lives in the #12471-era readline+buffer architecture, which C replaces. (3) B's code cannot even interact with mouse sequences: every regex in parseKittyPrefix is anchored at the buffer start and matches digits, [ABCDHFPQSR], [ABCDHF], Z or '1;', while mouse sequences start with 'ESC[M' or 'ESC[<' \u2014 no B pattern can match them. (4) C's description and its issue nowhere mention function keys, kitty function-key support, B, or #12400; C's stated goals are 'eliminate duplicate work and remove use of readline' and fixing #12613.\\n\\nWhy not the other labels: 'regression' fails the 'worked before B, broken after B, because of B' test \u2014 the situation (alternate-buffer mode with mouse tracking) did not exist at B's merge and was introduced by a different, later change (#12471). 'incomplete_generalization' fails because C does not extend B's repair: B's repair was function-key support in the kitty parser (#12400), and C discards that whole kitty-specific architecture (including A's design) rather than building on it; C's function-key coverage in the new switch is equivalent to B's, and the defect C actually fixes belongs to mouse handling from #12471. 'other_defect_in_B' fails because the defect C fixes is not in code B added or changed: B's map constants and their lookups are not on any path that mouse sequences take (shown above), and C does not alter the f1-f12 mapping \u2014 it preserves it. The link between C and B is a code-trace coincidence: C's diff deletes B's lines because C rewrites the whole file, while repairing a defect introduced by #12471. Per the rules, a later change that rewrites/reshuffles B's lines while fixing something unrelated to B's change is 'unrelated'.\", \"need_review_again\": true, \"review_note\": \"The label rests on my own git-based causal analysis rather than any statement in C or its issue (C's body never mentions B). A reviewer should verify: (1) B's full diff (git show caf2ca1438c1) is function-key-map only \u2014 no mouse/buffering changes; (2) mouse tracking and alternate-buffer mode were introduced by 4fc9b1cde (#12471, 2025-11-03), after B's 2025-10-31 merge, and are absent at caf2ca1438c1 (grep for 1002h/1006h/enableMouse/alternateBuffer returns nothing there); (3) issue #12613 is scoped to 'alternate buffer mode'. Remaining uncertainty: (a) I could not check issue #12613's creation date directly (no web access) \u2014 inferred from issue-number ordering relative to #12552; (b) I did not trace the exact mechanism by which the pre-C pipeline leaked mouse sequences as garbage (it is somewhere in the readline interaction / #12471 buffer logic, in code B never touched), so if a reviewer finds the leak actually runs through parseKittyPrefix on a B-added pattern, the label would change \u2014 but B's anchored regexes cannot match 'ESC[M' or 'ESC[<' starts; (c) classification judgement call: a reasonable annotator might instead pick 'incomplete_generalization' on the grounds that C's rewrite subsumes and broadens B's function-key work (more terminals, plus mouse), even though C's stated purpose and its only linked issue concern the mouse-scroll defect from #12471.\"}",
+ "seconds": 246.3,
+ "tokens": {
+  "input": 603940,
+  "output": 4531,
+  "reasoning": 25245
+ },
+ "n_tool_calls": 17,
+ "tools": [
+  {
+   "tool": "read",
+   "status": "completed",
+   "input": "{'path': '/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/004_rq2_regressions_from_generalization/02_classify/full/work/google-gemini__gemini-cli__B12415__PR12746/input.md'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show caf2ca1438c1 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline -5 caf2ca1438c1'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show caf2ca1438c1 -- packages/cli/src/ui/contexts/KeypressContext.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show caf2ca1438c1:packages/cli/src/ui/contexts/KeypressContext.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 9e4ae214a8c5 --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --oneline caf2ca1438c1..9e4ae214a8c5 -- packages/cli/src/ui/contexts/KeypressContext.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" log --format=\"%h %ad %s\" --date=short caf2ca1438c1..9e4ae214a8c5 -- packages/cli/src/ui/contexts/KeypressContext.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 4fc9b1cde --stat'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"1000h\" -e \"1006h\" -e \"1002h\" -e \"1003h\" -e \"mouse\" caf2ca1438c1 -- packages/cli/src/ui/utils/terminalSetup.ts packages/cli"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 4fc9b1cde -- packages/cli/src/ui/contexts/KeypressContext.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"1000h\" -e \"1006h\" -e \"1015h\" -e \"1006l\" -e \"1000l\" 4fc9b1cde -- packages/cli/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 4fc9b1cde -- packages/cli/src/gemini.tsx packages/cli/src/ui/utils/terminalSetup.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"1006h\" -e \"1002h\" -e \"1015h\" -e \"enableMouse\" caf2ca1438c1 -- packages/cli/src packages/core/src'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show 9e4ae214a8c5:packages/cli/src/ui/contexts/KeypressContext.tsx'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" show f79665012:packages/cli/src/ui/utils/mouse.ts'}"
+  },
+  {
+   "tool": "shell",
+   "status": "completed",
+   "input": "{'command': 'git -C \"/Users/ngocsang/Documents/Research/Fix the tool break the model/implementation_v2/001_data_crawling/data/raw/repos/google-gemini_gemini-cli.git\" grep -n -e \"alternateBuffer\" -e \"useAlternateBuffer\" caf2ca1438c1 -- packages/cli/src packages/core/src'}"
+  }
+ ],
+ "error": null
+}
