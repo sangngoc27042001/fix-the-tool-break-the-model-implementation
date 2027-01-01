@@ -32,7 +32,7 @@ Python 3 with numpy and matplotlib. `01` is resumable and only needs to run once
 | `results/t4_location*.csv`, `t5_basis*.csv` | prevalence, combinations and co-occurrence of each category |
 | `results/t6_location_x_basis.csv` | location × basis associations |
 | `results/t7_leaving_by_category.csv`, `t8_leaving_by_context.csv` | which categories and contexts go with dropping situations |
-| `figures/fig1_scope` … `fig6_lag` | figures; `fig1` and `fig4` are used in `RQ1_results.md` |
+| `figures/fig1_scope` … `fig6_lag` | figures; `fig1` is used in `RQ1_results.md` (`fig4` belonged to Finding 1d, now commented out) |
 
 ## Methods
 

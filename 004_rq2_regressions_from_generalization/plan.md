@@ -145,6 +145,12 @@ Two-sided Fisher's exact test, with Benjamini–Hochberg correction within each 
 
 **Output:** `results/t*_regression_by_*.csv`. **RQ2d result.**
 
+**Step 4 as run (2026-12-26):** `04_analysis.py` → `results/step4_tables.md` and `results/t4_regression_by_*.csv`.
+- **Families:** scope (5 tests), 18 categories, context (4 tests). Each is run on all 866 PRs and, as a robustness check, on the 614 with a full window.
+- **Scope:** situations leaving → 17.6% vs 9.1% (OR 2.16, q = 0.04); bidirectional 23.2% vs 9.1% (q = 0.01). Both hold on the 614.
+- **Size:** B larger than the median (297 lines) → 14.3% vs 5.8% (OR 2.7, q = 0.0002). It holds on the 614, and among regressions found without line tracing (26 of 31 are in large PRs), so it is not only a tracing artefact.
+- **Categories:** none is significant after BH. Configured settings (Finding 1d) gives 13.6% vs 9.0% (p = 0.06).
+
 ## Step 5. Reproduce a sample to check the cause
 
 Sample about 15–20 confirmed regressions, stratified by mechanism and scope position, including Qwen #7039 and Gemini #28509.

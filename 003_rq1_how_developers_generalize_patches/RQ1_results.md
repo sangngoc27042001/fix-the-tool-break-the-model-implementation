@@ -4,7 +4,7 @@ We characterize the 866 generalization PRs along three dimensions: how the set o
 
 ### 1a. Scope evolution
 
-For each PR, we compare the situations that run the repair before and after the generalizing merge. A situation *leaves* when it ran the repair before the merge and no longer does after it. In 81.6% of the PRs (95% CI 78.9–84.1%) situations only enter (expanded). In 10.5% (8.6–12.7%) some situations leave: 6.5% also gain new situations (bidirectional) and 4.0% gain none (contracted). In 6.9% the situations stay the same (preserved), and 0.9% cannot be determined from the code (Fig. 1). The share of expanded PRs ranges from 71% to 86% across the nine agents. The median time from the fix's merge to the generalization's merge is 39 days, and 77% of the generalizations are authored by a different developer than the fix.
+For each PR, we compare the situations that run the repair before and after the generalizing merge. A situation *leaves* when it ran the repair before the merge and no longer does after it. In 81.6% of the PRs (95% CI 78.9–84.1%) situations only enter (expanded). In 10.5% (8.6–12.7%) some situations leave: 6.5% also gain new situations (bidirectional) and 4.0% gain none (contracted). In 6.9% the situations stay the same (preserved), and 0.9% cannot be determined from the code (Fig. 1). Across the seven agents with at least 40 PRs, the share of expanded PRs ranges from 75.3% (OpenHands) to 86.5% (Qwen Code); Cline and Crush contribute only 9 and 5 PRs. The median time from the fix's merge to the generalization's merge is 39 days, and 77% of the generalizations are authored by a different developer than the fix.
 
 ![Fig. 1. Scope evolution of the 866 generalizations (95% Wilson CI)](figures/fig1_scope.png)
 
@@ -52,6 +52,8 @@ Where the decision sits is also linked to what it reads. When the decision is ma
 
 > **Finding 1c.** Generalized triggers most often look at the shape of data objects (34.5%) and the runtime state of the program (25.4%), while model or provider identity appears in 15.1%. Two in three decisions (68.2%) combine several kinds of information.
 
+<!-- 1d commented out (2026-12-26): no clear link to RQ2; kept for reference.
+
 ### 1d. Categories associated with situations leaving
 
 The two fields mined bottom-up give 18 categories in total: 6 for trigger location and 12 for trigger basis. For each category, we check whether its presence is related to some situations leaving (bidirectional or contracted). We split the PRs into those that have the category and those that do not, and compare the share of PRs in which some situations leave between the two groups (Fig. 2). The 8 PRs with unknown scope are excluded, leaving 858 PRs, 91 of them with situations leaving (10.6%). We test each difference with Fisher's exact test and correct for the 18 tests with the Benjamini–Hochberg procedure.
@@ -61,3 +63,5 @@ One category stands out. When the trigger reads configured settings and flags (1
 ![Fig. 2. Share of PRs in which some situations leave, for PRs with and without each of the 18 categories, grouped by field](figures/fig4_leaving_by_category.png)
 
 > **Finding 1d.** Generalizations whose trigger reads configured settings are more likely to let go of situations: 19.9% of them do (39 of 196), compared with 7.8% of the others (OR 2.9, q = 0.0001). No other category shows a significant difference.
+
+-->

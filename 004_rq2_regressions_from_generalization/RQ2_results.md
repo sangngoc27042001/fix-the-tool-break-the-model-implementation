@@ -46,6 +46,46 @@ A pair can carry several signals, so the rows add up to more than the total. The
 
 > **Finding 2a.** One in ten generalizations (10.0%, 87 of 866) breaks behaviour that worked before, within 90 days of the merge. Most of these regressions are corrected quickly (median 11 days).
 
+### 2b. Which characteristics are associated with regressions?
+
+We next examine which characteristics of a generalization PR are associated with a higher chance of regression. For each characteristic, we compare the share of PRs with a regression between PRs that have it and PRs that do not. The characteristics are:
+- scope evolution;
+- the 18 trigger location and basis categories;
+- the size of the PR (lines changed);
+- context: same author as the original fix, time since the fix, bot authorship.
+
+Each comparison uses Fisher's exact test, with Benjamini–Hochberg correction. Two characteristics are significant.
+
+**Table 3. Characteristics associated with regressions**
+
+| Characteristic | PRs | With a regression | Share | Others | OR | q-value (BH-corrected) |
+|---|---|---|---|---|---|---|
+| Bidirectional scope | 56 | 13 | 23.2% | 9.1% | 3.08 | 0.011 |
+| Size above the median (297 lines) | 433 | 62 | 14.3% | 5.8% | 2.70 | 0.0002 |
+
+OR: odds ratio. q-value: the p-value of Fisher's exact test after Benjamini–Hochberg correction for multiple comparisons.
+
+The share rises steadily with size (Table 4).
+
+**Table 4. Regressions by size of the generalization PR**
+
+| Lines changed | PRs | With a regression | Share |
+|---|---|---|---|
+| Up to 102 | 217 | 8 | 3.7% |
+| 103–298 | 218 | 17 | 7.8% |
+| 299–711 | 216 | 28 | 13.0% |
+| 712 or more | 215 | 34 | 15.8% |
+
+No other characteristic differs significantly. This covers the other scope classes, the 18 trigger location and basis categories, and the context characteristics.
+
+> **Finding 2b.** Bidirectional generalizations, which reach new situations and drop old ones at the same time, regress more than twice as often as others (23.2% vs 9.1%). The share of regressions also rises with the size of the generalization, from 3.7% for the smallest quarter to 15.8% for the largest. Neither where the trigger sits (trigger location) nor what it reads (trigger basis) is significantly associated with regressions.
+
+### 2c. Running both versions: preservation tests on G− and G+
+
+Based on B's diff from G− to G+, the agent generates test cases for behaviour B was not meant to change. Each test runs the same input on G− and G+ under comparable conditions; its expected result is G−'s behaviour.
+
+We have three layers. The generated test only proves that the behaviour differs between G− and G+ for that input (layer 1). It does not ensure that the input is realistic, i.e. that callers in the codebase actually pass such inputs (layer 2), or that the difference is unintended rather than B's purpose (layer 3).
+
 ### Threats to validity (for the threats section)
 
 - **Shorter observation of recent PRs.** 252 PRs were merged less than 90 days before the data cutoff (2026-12-09) and were observed for a median of 40 days, so the share is a lower bound.
